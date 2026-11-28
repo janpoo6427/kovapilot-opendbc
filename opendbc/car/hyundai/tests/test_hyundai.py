@@ -396,6 +396,26 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
     controller.always_on_lateral = False
     self.assertFalse(controller.lateral_hud_enabled(SimpleNamespace(enabled=False, latActive=True)))
 
+  def test_always_on_lateral_read_after_card_sets_flags(self):
+    # card sets CarParams.alternativeExperience after CarInterface (and its controller) exists
+    from opendbc.safety import ALTERNATIVE_EXPERIENCE
+    for alt_exp, expected in ((ALTERNATIVE_EXPERIENCE.DEFAULT, False), (ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, True),
+                              (ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC, True)):
+      CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, TestHyundaiFingerprint._ioniq9_fingerprint(),
+                                   TestHyundaiFingerprint._ioniq9_fw(), False, False, False)
+      CI = CarInterface(CP)
+      controller = CI.CC
+      assert isinstance(controller, CarController)
+      CP.alternativeExperience = alt_exp
+      self.assertFalse(controller.always_on_lateral)
+      CI.update([])
+      CI.apply(CarControl().as_reader(), 0)
+      self.assertEqual(expected, controller.always_on_lateral)
+      # read once per session, like panda safety
+      CP.alternativeExperience = ALTERNATIVE_EXPERIENCE.DEFAULT if expected else ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL
+      CI.apply(CarControl().as_reader(), 10_000_000)
+      self.assertEqual(expected, controller.always_on_lateral)
+
   def test_angle_engage_waits_for_stable_authority(self):
     frames = 0
     for _ in range(ANGLE_ENGAGE_GRACE_FRAMES - 1):

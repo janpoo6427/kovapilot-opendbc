@@ -271,7 +271,10 @@ class CarController(CarControllerBase):
     self.ccnc_161_nanos_last = 0
     self.lfa_stock_nanos_last = 0
     self.nav_road_nanos_last = 0
+    # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
+    # CarParams after the controller exists, so the value here is the one before card set the flags.
     self.always_on_lateral = bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    self.always_on_lateral_checked = False
     # KOVA: stock camera MAIN/LFA follow openpilot (stock_hda_sync.py), only with ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC.
     # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
     self.stock_hda_sync = None
@@ -281,6 +284,9 @@ class CarController(CarControllerBase):
     self.cancel_counter = 0
 
   def update(self, CC, CS, now_nanos):
+    if not self.always_on_lateral_checked:
+      self.always_on_lateral_checked = True
+      self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
     actuators = CC.actuators
     hud_control = CC.hudControl
     angle_steering = bool(self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
