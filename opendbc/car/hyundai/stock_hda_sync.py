@@ -29,6 +29,7 @@ from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 DT_CTRL = 0.01
 TARGET_STABLE_S = 0.5      # openpilot target and camera mismatch must last this long
+LAT_OFF_HOLD_S = 2.0       # always-on lateral pauses (brake, steering, standstill) are not an off
 DRIVER_HOLDOFF_S = 1.0     # after the last driver cruise button frame
 VERIFY_S = 1.5             # camera reacts in 0.1 s (MAIN) and 0.2-0.4 s (LFA) in rlogs
 MAX_TRIES = 3              # presses per round for one unchanged target
@@ -78,6 +79,8 @@ class _Button:
     self.tries = 0
     self.rounds = 0
     self.next_frame = 0
+    self.driver_check = False
+    self.driver_owned = False
 
   def reset(self):
     self.tries = 0
@@ -90,7 +93,9 @@ class StockHdaSync:
     self.always_on_lateral = always_on_lateral
     self.buttons = {MAIN: _Button(), LFA: _Button()}
     self.lat_target = False
+    self.lat_off_frame = None
     self.driver_frame = None
+    self.driver_start = 0
     self.press_frame = None
     self.last_button = None
     self.presses = []  # (frame, button, turn_on) for tests and replay
@@ -110,12 +115,23 @@ class StockHdaSync:
       return None
     return {MAIN: int(CS.cruise_info["MainMode_ACC"]) == 1, LFA: int(CS.ccnc_161["LFA_ICON"]) != 0}
 
-  def targets(self, CC, CS):
+  def targets(self, frame, CC, CS, driver_recent=False):
     long_on = bool(CC.enabled)
     lat_on = bool(CC.enabled or (self.always_on_lateral and CC.latActive))
-    # lateral pauses at standstill; keep the target over the stop
-    if not lat_on and self.lat_target and CS.out.standstill:
-      lat_on = True
+    # always-on lateral pauses while braking, while the driver steers and at standstill: keep the target over the pause,
+    # and turn it off only after LAT_OFF_HOLD_S without lateral and without a pause reason. A driver button (LFA off, cancel)
+    # within LAT_OFF_HOLD_S ends the hold: the real press already went to the camera.
+    paused = self.always_on_lateral and bool(CS.out.standstill or getattr(CS.out, "brakePressed", False) or
+                                             getattr(CS.out, "steeringPressed", False))
+    if lat_on or paused:
+      self.lat_off_frame = None
+    if not lat_on and self.lat_target and self.always_on_lateral and not driver_recent:
+      if paused:
+        lat_on = True
+      else:
+        if self.lat_off_frame is None:
+          self.lat_off_frame = frame
+        lat_on = frame - self.lat_off_frame < self._frames(LAT_OFF_HOLD_S)
     self.lat_target = lat_on
     if LFA_OFF_WITH_LONG:
       lat_on = lat_on and long_on
@@ -123,23 +139,37 @@ class StockHdaSync:
 
   def update(self, frame, CC, CS, now_nanos):
     """Returns MAIN, LFA or None: the button to press towards the camera in this frame."""
-    targets = self.targets(CC, CS)
+    driver_pressed = self._driver_pressed(CS)
+    driver_recent = driver_pressed or (self.driver_frame is not None and frame - self.driver_frame < self._frames(LAT_OFF_HOLD_S))
+    targets = self.targets(frame, CC, CS, driver_recent)
     for name, b in self.buttons.items():
       if targets[name] != b.target:
         b.target = targets[name]
         b.target_frame = frame
         b.mismatch_frame = None
+        b.driver_owned = False
         b.reset()
 
-    if self._driver_pressed(CS):
+    if driver_pressed:
       if self.driver_frame is None or frame - self.driver_frame > 1:
+        self.driver_start = frame
         for b in self.buttons.values():
           b.reset()
           b.mismatch_frame = None
+      # only the MAIN or LFA button the driver pressed becomes the driver choice (SET, RES, CANCEL, GAP do not)
+      self.buttons[MAIN].driver_check |= bool(CS.main_buttons[-1])
+      self.buttons[LFA].driver_check |= bool(CS.lda_button)
       self.driver_frame = frame
       return None
     if self.driver_frame is not None and frame - self.driver_frame < self._frames(DRIVER_HOLDOFF_S):
       return None
+    # A driver press that did not change the openpilot target is the driver choice for the camera (for example MAIN
+    # or LFA pressed while openpilot stays off): leave that button alone until the openpilot target changes.
+    for b in self.buttons.values():
+      if b.driver_check:
+        if b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
+          b.driver_owned = True
+        b.driver_check = False
 
     camera = self._camera(CS, now_nanos)
     if camera is None:
@@ -164,7 +194,7 @@ class StockHdaSync:
         continue
       if b.target and turn_on_blocked:
         continue
-      if frame < b.next_frame or b.rounds >= MAX_ROUNDS:
+      if frame < b.next_frame or b.rounds >= MAX_ROUNDS or b.driver_owned:
         continue
       b.tries += 1
       if b.tries >= MAX_TRIES:

@@ -42,6 +42,8 @@ class Drive:
     self.enabled = False
     self.lat_active = False
     self.standstill = False
+    self.brake = False
+    self.steer = False
     self.gear = GearShifter.drive
     self.driver = None  # (start, end, button) real press: reaches the camera and toggles openpilot
     self.camera_fresh = True
@@ -55,7 +57,7 @@ class Drive:
       lda_button=1 if button == hs.LFA else 0,
       cruise_info={"MainMode_ACC": int(self.camera.state[hs.MAIN])}, ccnc_161={"LFA_ICON": int(self.camera.state[hs.LFA])},
       ccnc_161_nanos=self.frame * NS_PER_FRAME if self.camera_fresh else 1,
-      out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear))
+      out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear, brakePressed=self.brake, steeringPressed=self.steer))
 
   def run(self, seconds):
     for _ in range(int(seconds * 100)):
@@ -221,6 +223,66 @@ class TestStockHdaSync(unittest.TestCase):
     d.lat_active = False  # always-on lateral pauses at standstill
     d.run(30)
     self.assertEqual(d.ours, [])
+
+  def test_always_on_lateral_pauses_are_not_an_off(self):
+    for pause in ("brake", "steer"):
+      d = Drive(always_on_lateral=True)
+      d.lat_active = True
+      d.run(10)
+      d.ours.clear()
+      setattr(d, pause, True)
+      d.lat_active = False  # always-on lateral pauses while braking or steering
+      d.run(5)
+      setattr(d, pause, False)
+      d.run(1.5)  # comes back within LAT_OFF_HOLD_S
+      d.lat_active = True
+      d.run(10)
+      self.assertEqual(d.ours, [], pause)
+
+  def test_always_on_driver_lfa_off_needs_no_press(self):
+    d = Drive(always_on_lateral=True)
+    d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+
+    def off():
+      d.lat_active = False
+    d.driver_press(hs.LFA, off)  # the real press turns both openpilot lateral and the camera LFA off
+    d.run(10)
+    self.assertEqual(d.ours, [])
+
+  def test_driver_choice_while_openpilot_off_is_kept(self):
+    d = Drive().run(2)
+    d.driver_press(hs.MAIN, lambda: None)  # driver turns the camera MAIN on, openpilot stays off
+    d.run(1)
+    d.driver_press(hs.LFA, lambda: None)
+    d.run(60)
+    self.assertEqual(d.ours, [])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+    d.enabled = d.lat_active = True  # openpilot engages: camera already on, nothing to press
+    d.run(10)
+    d.enabled = d.lat_active = False  # openpilot disengages: the target changed, so the camera follows again
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+
+  def test_other_cruise_buttons_do_not_stop_the_sync(self):
+    d = Drive(camera=FakeCamera(reacts=False))
+    d.enabled = d.lat_active = True
+    d.run(0.3)
+    d.driver_press("set", lambda: None)  # speed button while engaged, camera still off
+    d.run(10)
+    self.assertEqual(d.names()[:2], [hs.MAIN, hs.LFA])
+
+  def test_lateral_off_without_pause_after_hold(self):
+    d = Drive(always_on_lateral=True)
+    d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.lat_active = False
+    d.run(hs.LAT_OFF_HOLD_S + hs.TARGET_STABLE_S - 0.05)
+    self.assertEqual(d.ours, [])
+    d.run(1)
+    self.assertEqual(d.names(), [hs.LFA])
 
   def test_stale_camera_no_press(self):
     d = Drive()
