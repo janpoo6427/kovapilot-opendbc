@@ -227,9 +227,31 @@ struct CarState {
   rightBlindspot @34 :Bool; # Is there something blocking the right lane change
   blindspotFresh @62 :Bool; # KOVA: the blindspot frame arrived recently (false: no BSM or its frame stopped, values are stale)
   pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
+  sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
+
+  # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162, camera bus, 20 Hz) and the stock HDA state
+  # they depend on (CCNC_0x161 HDA_ICON). Filled only on cars with the Hyundai flag CANFD_SIDE_CELLS (CCNC_0x162 with
+  # 32 bytes on the camera bus in the fingerprint); all false / 0 otherwise. IONIQ 9 rlogs 2026-11-27/28: the camera
+  # fills the cells only while its own HDA is on (HDA_ICON >= 1); the rear distance stops at 25.0 m and has no speed.
+  struct SideCells {
+    available @0 :Bool;  # the car sends the cells (flag); the values below are decoded
+    fresh @1 :Bool;      # CCNC_0x161 and CCNC_0x162 both arrived within 0.2 s
+    hdaIcon @2 :UInt8;   # CCNC_0x161 HDA_ICON: 0 hidden (stock HDA off), 1 gray, 2 green, 3 white, 5 cyan
+    leftFront @3 :SideCell;
+    rightFront @4 :SideCell;
+    leftRear @5 :SideCell;
+    rightRear @6 :SideCell;
+  }
+
+  struct SideCell {
+    status @0 :UInt8;     # the raw stock status
+    detected @1 :Bool;    # status 1: a vehicle in the cell
+    distance @2 :Float32; # m as the stock camera reports it (rear cells end at 25.0 m)
+    lateral @3 :Float32;  # m, raw
+  }
 
   struct WheelSpeeds {
     # optional wheel speeds

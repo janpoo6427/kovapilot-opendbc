@@ -165,6 +165,9 @@ class HyundaiFlags(IntFlag):
   # The front radar object list (group 3, 0x400-0x41D, 24 bytes) is on the A-CAN.
   # Set from the fingerprint only; radar points are then parsed and radarUnavailable is False.
   CANFD_RADAR_GROUP3 = 2 ** 30
+  # The stock camera's surrounding-vehicle cells (CCNC_0x162, 32 bytes) are on the camera bus. Set from the
+  # fingerprint only; carState.sideCells is then filled (read only, nothing is sent).
+  CANFD_SIDE_CELLS = 2 ** 31
 
 
 @dataclass

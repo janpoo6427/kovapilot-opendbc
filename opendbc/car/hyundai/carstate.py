@@ -16,6 +16,17 @@ PREV_BUTTON_SAMPLES = 8
 # 50 ms on the IONIQ 9 camera bus (largest gap 62 ms in two 60 s drive segments, 2026-11-27).
 BLINDSPOT_FRESH_NS = 500_000_000
 CLUSTER_SAMPLE_RATE = 20  # frames
+# KOVA: the stock camera's surrounding-vehicle cells (CCNC_0x162, camera bus, 20 Hz; flag CANFD_SIDE_CELLS) with the
+# stock HDA state they depend on (CCNC_0x161 HDA_ICON). Read only. carState.sideCells.fresh: both frames arrived
+# within SIDE_CELLS_FRESH_NS (4 frames). Status 1 is a vehicle in the cell (IONIQ 9 rlogs 2026-11-27/28).
+SIDE_CELLS_FRESH_NS = 200_000_000
+SIDE_CELL_DETECTED = 1
+SIDE_CELL_SIGNALS = (  # carState.sideCells field, CCNC_0x162 status, distance, lateral
+  ("leftFront", "LEAD_LEFT", "LEAD_LEFT_DISTANCE", "LEAD_LEFT_LATERAL"),
+  ("rightFront", "LEAD_RIGHT", "LEAD_RIGHT_DISTANCE", "LEAD_RIGHT_LATERAL"),
+  ("leftRear", "LEAD_LEFT_REAR_STATUS", "LEAD_LEFT_REAR_DISTANCE", "LEAD_LEFT_REAR_LATERAL"),
+  ("rightRear", "LEAD_RIGHT_REAR_STATUS", "LEAD_RIGHT_REAR_DISTANCE", "LEAD_RIGHT_REAR_LATERAL"),
+)
 # KOVA: CAN-FD cluster speed. CRUISE_BUTTONS_ALT CLUSTER_SPEED is the integer km/h shown on the instrument cluster
 # (IONIQ 9 rlogs 2026-11-27/28, ECAN every 20 ms: 3.0 km/h over the wheel speed at 70 km/h, 3.35 at 80-89, 3.6 at 90).
 # It is trusted only after it matched the wheel speed while moving, and dropped (wheel speed again) when it is
@@ -85,6 +96,23 @@ class CarState(CarStateBase):
   def blindspot_fresh(cp, msg: str, sig: str) -> bool:
     seen = cp.ts_nanos[msg][sig]
     return seen > 0 and 0 <= cp._last_update_nanos - seen <= BLINDSPOT_FRESH_NS
+
+  @staticmethod
+  def update_side_cells(cp_cam, ret) -> None:
+    """KOVA: carState.sideCells from CCNC_0x162 and CCNC_0x161 HDA_ICON on the camera bus (flag CANFD_SIDE_CELLS)."""
+    cells = ret.sideCells
+    cells.available = True
+    now = cp_cam._last_update_nanos
+    seen = (cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"], cp_cam.ts_nanos["CCNC_0x162"]["COUNTER"])
+    cells.fresh = all(t > 0 and 0 <= now - t <= SIDE_CELLS_FRESH_NS for t in seen)
+    cells.hdaIcon = int(cp_cam.vl["CCNC_0x161"]["HDA_ICON"])
+    frame = cp_cam.vl["CCNC_0x162"]
+    for field, status, distance, lateral in SIDE_CELL_SIGNALS:
+      cell = getattr(cells, field)
+      cell.status = int(frame[status])
+      cell.detected = cell.status == SIDE_CELL_DETECTED
+      cell.distance = float(frame[distance])
+      cell.lateral = float(frame[lateral])
 
   def canfd_cluster_speed(self, cp, ret) -> float:
     """KOVA: vEgoCluster on CAN-FD from CRUISE_BUTTONS_ALT CLUSTER_SPEED, else the wheel speed (as before)."""
@@ -357,6 +385,9 @@ class CarState(CarStateBase):
       self.ccnc_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.ccnc_161_nanos = cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"]
 
+    if self.CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+      self.update_side_cells(cp_cam, ret)
+
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
                         *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas})]
@@ -384,6 +415,11 @@ class CarState(CarStateBase):
       cam_msgs.append(("LFA_ALT", 100))
       # Stock cluster frame, copied while openpilot steers. Never part of CAN validity.
       cam_msgs.append(("CCNC_0x161", math.nan))
+    if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+      # Stock surrounding-vehicle cells and the HDA state, read only. Never part of CAN validity.
+      if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+        cam_msgs.append(("CCNC_0x161", math.nan))
+      cam_msgs.append(("CCNC_0x162", math.nan))
     if CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
       # The replacement SCC_CONTROL is built from the live stock camera frame.
       # Make loss of that template invalidate CAN instead of silently emitting
@@ -397,6 +433,10 @@ class CarState(CarStateBase):
       # A counter gap in this display frame must not invalidate the camera bus either. Checksum failures still
       # keep a corrupt frame from being copied.
       parsers[Bus.cam].message_states[0x161].ignore_counter = True
+    if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+      # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
+      for addr in (0x161, 0x162):
+        parsers[Bus.cam].message_states[addr].ignore_counter = True
     return parsers
 
   def get_can_parsers(self, CP):

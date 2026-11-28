@@ -25,6 +25,15 @@ ENABLE_CANFD_LATERAL_STAGING = True
 ENABLE_CANFD_LONGITUDINAL_STAGING = True
 
 
+SIDE_CELLS_ADDR = 0x162  # CCNC_0x162, the stock camera's surrounding-vehicle cells
+SIDE_CELLS_LEN = 32
+
+
+def side_cells_present(cam_fingerprint) -> bool:
+  """CCNC_0x162 with its CAN-FD length on the camera bus (flag CANFD_SIDE_CELLS)."""
+  return isinstance(cam_fingerprint, dict) and cam_fingerprint.get(SIDE_CELLS_ADDR) == SIDE_CELLS_LEN
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -70,6 +79,10 @@ class CarInterface(CarInterfaceBase):
       # front radar object list (group 3): only when every slot was seen with its CAN-FD length
       if group3_present(fingerprint.get(CAN.ACAN, {})):
         ret.flags |= HyundaiFlags.CANFD_RADAR_GROUP3.value
+
+      # stock surrounding-vehicle cells: only when CCNC_0x162 was seen on the camera bus with its CAN-FD length
+      if side_cells_present(fingerprint.get(CAN.CAM, {})):
+        ret.flags |= HyundaiFlags.CANFD_SIDE_CELLS.value
 
       if 0x1ba in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value
