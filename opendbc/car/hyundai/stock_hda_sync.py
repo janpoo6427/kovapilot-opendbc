@@ -19,8 +19,10 @@ one press edge; the next forwarded driver frame (no button) is the release. Only
 
 Never presses while the driver uses any cruise button and for DRIVER_HOLDOFF_S after (the real press reaches
 the camera first and toggles both sides), one press at a time with VERIFY_S to see the camera react,
-MAX_TRIES presses per round, one BACKOFF_S pause and one more round, then nothing until the target or the
-driver changes something. No turn-on presses in P or R. The presses go to the camera bus only, so neither
+MAX_TRIES presses per round, one BACKOFF_S pause and one more round, then nothing until the openpilot target
+changes. The count belongs to one openpilot target value: driver presses and camera changes do not reset it, so a
+driver who keeps turning the camera MAIN or LFA on while openpilot is off gets at most MAX_TRIES * MAX_ROUNDS
+presses back and the two never keep toggling. No turn-on presses in P or R. The presses go to the camera bus only, so neither
 this CarState (car bus buttons) nor panda (car bus rx) reads them as driver buttons.
 """
 from opendbc.car import structs
@@ -154,7 +156,6 @@ class StockHdaSync:
       if self.driver_frame is None or frame - self.driver_frame > 1:
         self.driver_start = frame
         for b in self.buttons.values():
-          b.reset()
           b.mismatch_frame = None
       # only the MAIN or LFA button the driver pressed becomes the driver choice (SET, RES, CANCEL, GAP do not)
       self.buttons[MAIN].driver_check |= bool(CS.main_buttons[-1])
@@ -163,11 +164,13 @@ class StockHdaSync:
       return None
     if self.driver_frame is not None and frame - self.driver_frame < self._frames(DRIVER_HOLDOFF_S):
       return None
-    # A driver press that did not change the openpilot target is the driver choice for the camera (for example MAIN
-    # or LFA pressed while openpilot stays off): leave that button alone until the openpilot target changes.
+    # A driver MAIN or LFA press that did not change the openpilot target: while the target is on (openpilot drives or
+    # steers), a camera button the driver turned off is the driver choice and stays alone until the target changes.
+    # While the target is off (openpilot off), a camera MAIN or LFA the driver turned on is turned off again after
+    # DRIVER_HOLDOFF_S, within the per-target press limit.
     for b in self.buttons.values():
       if b.driver_check:
-        if b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
+        if b.target and b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
           b.driver_owned = True
         b.driver_check = False
 
@@ -178,7 +181,6 @@ class StockHdaSync:
     for b_name, b in self.buttons.items():
       if camera[b_name] == b.target:
         b.mismatch_frame = None
-        b.reset()
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
 

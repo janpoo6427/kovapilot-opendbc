@@ -126,6 +126,32 @@ class TestStockHdaSync(unittest.TestCase):
     self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
     self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
 
+  def test_brake_without_always_on_lateral_turns_lfa_off(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.brake = True  # brake cancel without always-on lateral: openpilot longitudinal and lateral both end
+    d.enabled = d.lat_active = False
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+
+  def test_brake_with_always_on_lateral_keeps_lfa_on(self):
+    d = Drive(always_on_lateral=True)
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.brake = True  # brake cancel: longitudinal ends, always-on lateral pauses while the brake is held
+    d.enabled = d.lat_active = False
+    d.run(5)
+    d.brake = False
+    d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN])
+    self.assertFalse(d.camera.state[hs.MAIN])
+    self.assertTrue(d.camera.state[hs.LFA])
+
   def test_lfa_off_with_long_constant(self):
     with mock.patch.object(hs, "LFA_OFF_WITH_LONG", True):
       d = Drive(always_on_lateral=True)
@@ -251,19 +277,48 @@ class TestStockHdaSync(unittest.TestCase):
     d.run(10)
     self.assertEqual(d.ours, [])
 
-  def test_driver_choice_while_openpilot_off_is_kept(self):
+  def test_driver_camera_on_while_openpilot_off_is_turned_off(self):
     d = Drive().run(2)
     d.driver_press(hs.MAIN, lambda: None)  # driver turns the camera MAIN on, openpilot stays off
-    d.run(1)
-    d.driver_press(hs.LFA, lambda: None)
+    d.run(0.5)
+    d.driver_press(hs.LFA, lambda: None)  # and the camera LFA
+    release = d.driver[1]
     d.run(60)
-    self.assertEqual(d.ours, [])
-    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
-    d.enabled = d.lat_active = True  # openpilot engages: camera already on, nothing to press
-    d.run(10)
-    d.enabled = d.lat_active = False  # openpilot disengages: the target changed, so the camera follows again
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])  # both turned off again, one each
+    hold = int((hs.DRIVER_HOLDOFF_S + hs.TARGET_STABLE_S) * 100) - 1
+    self.assertGreaterEqual(d.ours[0][0] - release, hold)
+    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+    d.ours.clear()
+    d.enabled = d.lat_active = True  # openpilot engages: the camera follows again
     d.run(10)
     self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+
+  def test_driver_keeps_turning_camera_on_while_openpilot_off_is_bounded(self):
+    d = Drive().run(2)
+    releases = []
+    for _ in range(40):
+      if not d.camera.state[hs.MAIN]:
+        d.driver_press(hs.MAIN, lambda: None)  # the driver turns the camera MAIN on again every time
+        releases.append(d.driver[1])
+      d.run(3)
+    self.assertEqual(d.names(), [hs.MAIN] * (hs.MAX_TRIES * hs.MAX_ROUNDS))
+    self.assertTrue(d.camera.state[hs.MAIN])  # after the limit the driver choice stays
+    self.assertEqual(len(releases), hs.MAX_TRIES * hs.MAX_ROUNDS + 1)
+    for frame, _ in d.ours:
+      self.assertFalse(any(0 <= frame - r < hs.DRIVER_HOLDOFF_S * 100 for r in releases))
+    frames = [f for f, _ in d.ours]
+    self.assertGreaterEqual(frames[hs.MAX_TRIES] - frames[hs.MAX_TRIES - 1], int(hs.BACKOFF_S * 100))
+
+  def test_driver_choice_while_openpilot_on_is_kept(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.driver_press(hs.LFA, lambda: None)  # driver turns the camera LFA off, openpilot keeps steering
+    d.run(60)
+    self.assertEqual(d.ours, [])
+    self.assertFalse(d.camera.state[hs.LFA])
 
   def test_other_cruise_buttons_do_not_stop_the_sync(self):
     d = Drive(camera=FakeCamera(reacts=False))
@@ -356,6 +411,8 @@ class TestStockHdaSyncCarController(unittest.TestCase):
     self.assertEqual({bus for _, bus, _ in sent}, {controller.CAN.CAM})
     self.assertEqual(sorted({(dat[2], dat[1] >> 4) for _, _, dat in sent}), [(0x08, 7), (0x80, 7)])
     self.assertEqual(sorted({frame for frame, _, _ in sent})[0], 50)
+    controller, _ = self._drive(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, frames=2)
+    self.assertTrue(controller.stock_hda_sync.always_on_lateral)  # read at the first frame, after card set the flags
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.DEFAULT)
     self.assertEqual(sent, [])
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIENCE.PEDAL_RESUME)
