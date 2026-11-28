@@ -1293,5 +1293,122 @@ class TestHyundaiCanfdLFASteeringLongPedalResume(HyundaiCanfdPedalResumeBase, Te
       raise unittest.SkipTest
 
 
+def _hda_btn(packer, bus=2, **values):
+  return packer.make_can_msg_safety("CRUISE_BUTTONS", bus, {"SET_ME_1": 1, **values})
+
+
+def _hda_blocked_buttons(packer):
+  msgs = [_hda_btn(packer),  # release (no button): not sent by openpilot, blocked
+          _hda_btn(packer, ADAPTIVE_CRUISE_MAIN_BTN=1, LDA_BTN=1),
+          _hda_btn(packer, SET_ME_1=0, ADAPTIVE_CRUISE_MAIN_BTN=1),
+          _hda_btn(packer, NORMAL_CRUISE_MAIN_BTN=1),
+          _hda_btn(packer, LEFT_PADDLE=1), _hda_btn(packer, RIGHT_PADDLE=1),
+          _hda_btn(packer, ADAPTIVE_CRUISE_MAIN_BTN=1, LEFT_PADDLE=1), _hda_btn(packer, LDA_BTN=1, RIGHT_PADDLE=1),
+          _hda_btn(packer, ADAPTIVE_CRUISE_MAIN_BTN=1, NORMAL_CRUISE_MAIN_BTN=1)]
+  for btn in range(1, 8):  # RES, SET, GAP, CANCEL and the rest, alone and with MAIN or LFA
+    msgs += [_hda_btn(packer, CRUISE_BUTTONS=btn), _hda_btn(packer, CRUISE_BUTTONS=btn, ADAPTIVE_CRUISE_MAIN_BTN=1),
+             _hda_btn(packer, CRUISE_BUTTONS=btn, LDA_BTN=1)]
+  return msgs
+
+
+class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteeringLong):
+  """ALT_EXP_STOCK_HDA_SYNC: openpilot may press only MAIN or LFA towards the camera (bus 2)."""
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
+
+  def test_stock_hda_main_lfa_press_allowed(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for counter in range(16):
+        self.assertTrue(self._tx(_hda_btn(self.packer, COUNTER=counter, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+        self.assertTrue(self._tx(_hda_btn(self.packer, COUNTER=counter, LDA_BTN=1)))
+
+  def test_stock_hda_other_buttons_blocked(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.safety.set_cruise_engaged_prev(controls_allowed)
+      for msg in _hda_blocked_buttons(self.packer):
+        self.assertFalse(self._tx(msg))
+
+  def test_stock_hda_raw_bytes_checked(self):
+    for button in (0x08, 0x80):
+      dat = bytearray([0x5A, 0x30, button, 0x20, 0, 0, 0, 0])  # checksum and counter are free
+      self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(dat))))
+      for idx, value in ((1, 0x01), (1, 0x08), (3, 0x21), (3, 0x00), (4, 0x01), (5, 0x80), (6, 0x01), (7, 0x01), (2, button | 0x10), (2, button | 0x40)):
+        bad = bytearray(dat)
+        bad[idx] = value
+        self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(bad))), (idx, value))
+
+  def test_stock_hda_press_only_towards_camera(self):
+    for bus in (0, 1):
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
+
+  def test_stock_hda_needs_flag(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, ALTERNATIVE_EXPERIENCE.PEDAL_RESUME):
+      self.safety.set_alternative_experience(alt_exp)
+      self.assertFalse(self._tx(_hda_btn(self.packer, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+      self.assertFalse(self._tx(_hda_btn(self.packer, LDA_BTN=1)))
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    self.assertTrue(self._tx(_hda_btn(self.packer, LDA_BTN=1)))
+
+  def test_stock_hda_cancel_resume_still_blocked(self):
+    self.safety.set_controls_allowed(True)
+    self.safety.set_cruise_engaged_prev(True)
+    for bus in (0, 1, 2):
+      for btn in (Buttons.CANCEL, Buttons.RESUME):
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=btn)))
+
+  def test_stock_hda_press_does_not_change_safety_state(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for _ in range(20):
+        self._tx(_hda_btn(self.packer, ADAPTIVE_CRUISE_MAIN_BTN=1))
+        self._tx(_hda_btn(self.packer, LDA_BTN=1))
+      self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
+      # the driver still disengages with the real buttons on the car bus
+      if controls_allowed:
+        self._rx(self._button_msg(Buttons.CANCEL))
+        self.assertFalse(self.safety.get_controls_allowed())
+        self._rx(self._button_msg(Buttons.NONE))
+
+
+class TestHyundaiCanfdAngleSteeringStockHdaSyncNoLong(TestHyundaiCanfdAngleSteering):
+  """Without openpilot longitudinal the flag allows nothing."""
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
+
+  def test_stock_hda_press_blocked_without_longitudinal(self):
+    self.safety.set_controls_allowed(True)
+    for bus in (0, 1, 2):
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
+
+
+@parameterized_class(ALL_GAS_EV_HYBRID_COMBOS)
+class TestHyundaiCanfdLFASteeringLongStockHdaSyncFlag(TestHyundaiCanfdLFASteeringLongBase):
+  """Other CAN FD configurations ignore the flag: MAIN/LFA presses stay blocked, cancel/resume as before."""
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    if cls.__name__ == "TestHyundaiCanfdLFASteeringLongStockHdaSyncFlag":
+      raise unittest.SkipTest
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
+
+  def test_stock_hda_press_blocked_on_other_configs(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for bus in (0, 1, 2):
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -74,6 +74,21 @@ static uint8_t hyundai_canfd_camera_mdps_state(uint8_t camera_state, uint8_t mdp
   return (camera_operational && mdps_operational) ? camera_state : mdps_state;
 }
 
+// ALT_EXP_STOCK_HDA_SYNC: CRUISE_BUTTONS (0x1CF) towards the camera. Only the angle steering longitudinal TX list
+// has 0x1CF (bus 2 only) and only the angle steering branch of the TX hook asks for this flag.
+static bool hyundai_canfd_stock_hda_sync_enabled(void) {
+  return (((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_HDA_SYNC) != 0U;
+}
+
+// exactly one of ADAPTIVE_CRUISE_MAIN_BTN (bit 19) or LDA_BTN (bit 23) with SET_ME_1 (bit 29): no CRUISE_BUTTONS
+// (bits 16-18, SET/RES/CANCEL/GAP), no NORMAL_CRUISE_MAIN_BTN, paddles or other bits. Byte 0 checksum and the
+// counter (bits 12-15) are free.
+static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
+  bool other_bits_clear = ((msg->data[1] & 0x0FU) == 0U) && (msg->data[3] == 0x20U) &&
+                          (msg->data[4] == 0U) && (msg->data[5] == 0U) && (msg->data[6] == 0U) && (msg->data[7] == 0U);
+  return other_bits_clear && ((msg->data[2] == 0x08U) || (msg->data[2] == 0x80U));
+}
+
 static bool hyundai_canfd_pedal_resume_enabled(void) {
   return safety_setup.hyundai_longitudinal &&
          ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_PEDAL_RESUME) != 0U);
@@ -427,6 +442,10 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool is_resume = (button == HYUNDAI_BTN_RESUME);
 
     bool allowed = (is_cancel && safety.cruise_engaged_prev) || (is_resume && safety.controls_allowed);
+    // angle steering sends 0x1CF only for stock HDA sync (bus 2 only, see the TX list), never cancel or resume
+    if (safety_setup.hyundai_canfd_angle_steering) {
+      allowed = hyundai_canfd_stock_hda_sync_enabled() && hyundai_canfd_stock_hda_button_press(msg);
+    }
     if (!allowed) {
       tx = false;
     }
@@ -528,6 +547,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0xEA,  2, 24, .check_relay = true},   // camera MDPS mirror
     {0x1A0, 0, 32, .check_relay = true},   // SCC_CONTROL
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
+    {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS MAIN/LFA press, only with ALT_EXP_STOCK_HDA_SYNC
   };
 
   // ADRV_0x160 is checked for radar liveness

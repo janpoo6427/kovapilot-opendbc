@@ -9,6 +9,7 @@ from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torqu
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.stock_hda_sync import PRESS_COPIES, StockHdaSync, create_stock_hda_button, stock_hda_sync_enabled
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
@@ -267,6 +268,10 @@ class CarController(CarControllerBase):
     self.angle_engage_frames = 0
     self.ccnc_161_nanos_last = 0
     self.always_on_lateral = bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    # KOVA: stock camera MAIN/LFA follow openpilot (stock_hda_sync.py), only with ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC.
+    # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
+    self.stock_hda_sync = None
+    self.stock_hda_sync_checked = False
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
@@ -454,6 +459,15 @@ class CarController(CarControllerBase):
           lead_followed=long_engaged and hud_control.leadVisible,
           navigation_active=long_engaged and hud_control.navigationActive))
       self.ccnc_161_nanos_last = ccnc_161_nanos
+
+      if not self.stock_hda_sync_checked:
+        self.stock_hda_sync_checked = True
+        if stock_hda_sync_enabled(self.CP):
+          self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL))
+      if self.stock_hda_sync is not None:
+        hda_button = self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
+        if hda_button is not None:
+          can_sends.extend([create_stock_hda_button(self.packer, self.CAN, CS.buttons_counter + 1, hda_button)] * PRESS_COPIES)
     else:
       can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, self.lateral_hud_enabled(CC),
                                                              apply_steer_req, apply_torque))

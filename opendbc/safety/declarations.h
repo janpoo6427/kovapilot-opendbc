@@ -262,6 +262,11 @@ void safety_alternative_experience(int alt_exp);
 // CANCEL since the last SET/RES. Brake, CANCEL and cruise unavailable still exit controls at once.
 #define ALT_EXP_PEDAL_RESUME 2048U
 
+// Stock HDA sync (Hyundai CAN FD angle steering, camera SCC, openpilot longitudinal): the host may press only the
+// adaptive cruise MAIN or the LFA button towards the camera so the camera keeps its own MAIN and LFA in step with
+// openpilot. No other button, no release frame, and never on other Hyundai CAN FD configurations.
+#define ALT_EXP_STOCK_HDA_SYNC 4096U
+
 typedef enum {
   CHRYSLER_RAM_DT,
   CHRYSLER_RAM_HD,

@@ -1,0 +1,304 @@
+"""KOVA stock HDA sync: the stock camera MAIN/LFA follow openpilot by pressing the buttons towards the camera."""
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.hyundai import stock_hda_sync as hs
+from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.tests.test_canfd_angle_capability import angle_fingerprint
+from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.safety import ALTERNATIVE_EXPERIENCE
+
+GearShifter = structs.CarState.GearShifter
+NS_PER_FRAME = 10_000_000
+
+
+class FakeCamera:
+  """Camera that toggles its own MAIN/LFA after a press, like the rlogs (MAIN 0.1 s, LFA 0.3 s)."""
+  def __init__(self, main=False, lfa=False, main_delay=10, lfa_delay=30, reacts=True):
+    self.state = {hs.MAIN: main, hs.LFA: lfa}
+    self.delay = {hs.MAIN: main_delay, hs.LFA: lfa_delay}
+    self.reacts = reacts
+    self.pending = []
+
+  def press(self, frame, button):
+    if self.reacts and button in self.delay:
+      self.pending.append((frame + self.delay[button], button))
+
+  def step(self, frame):
+    for item in [p for p in self.pending if p[0] <= frame]:
+      self.state[item[1]] = not self.state[item[1]]
+      self.pending.remove(item)
+
+
+class Drive:
+  def __init__(self, always_on_lateral=False, camera=None):
+    self.sync = hs.StockHdaSync(None, always_on_lateral)
+    self.camera = camera or FakeCamera()
+    self.frame = 0
+    self.enabled = False
+    self.lat_active = False
+    self.standstill = False
+    self.gear = GearShifter.drive
+    self.driver = None  # (start, end, button) real press: reaches the camera and toggles openpilot
+    self.camera_fresh = True
+    self.ours = []
+
+  def cs(self):
+    pressed = self.driver is not None and self.driver[0] <= self.frame < self.driver[1]
+    button = self.driver[2] if pressed else None
+    return SimpleNamespace(
+      cruise_buttons=[1 if button == "set" else 0], main_buttons=[1 if button == hs.MAIN else 0],
+      lda_button=1 if button == hs.LFA else 0,
+      cruise_info={"MainMode_ACC": int(self.camera.state[hs.MAIN])}, ccnc_161={"LFA_ICON": int(self.camera.state[hs.LFA])},
+      ccnc_161_nanos=self.frame * NS_PER_FRAME if self.camera_fresh else 1,
+      out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear))
+
+  def run(self, seconds):
+    for _ in range(int(seconds * 100)):
+      self.frame += 1
+      if self.driver is not None and self.frame == self.driver[0]:
+        self.camera.press(self.frame, self.driver[2])
+      self.camera.step(self.frame)
+      CC = SimpleNamespace(enabled=self.enabled, latActive=self.lat_active)
+      button = self.sync.update(self.frame, CC, self.cs(), self.frame * NS_PER_FRAME)
+      if button is not None:
+        self.ours.append((self.frame, button))
+        self.camera.press(self.frame, button)
+    return self
+
+  def driver_press(self, button, toggle):
+    self.driver = (self.frame + 1, self.frame + 11, button)
+    self.run(0.05)
+    toggle()
+    self.run(0.1)
+
+  def names(self):
+    return [b for _, b in self.ours]
+
+
+class TestStockHdaSync(unittest.TestCase):
+  def test_engage_presses_main_then_lfa_once(self):
+    d = Drive().run(2)
+    self.assertEqual(d.ours, [])
+    d.enabled = d.lat_active = True
+    start = d.frame
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertEqual(d.ours[0][0] - start - 1, 50)  # after 0.5 s of mismatch (first frame is start + 1)
+    self.assertGreaterEqual(d.ours[1][0] - d.ours[0][0], 150)  # one press at a time
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+
+  def test_lateral_only_presses_lfa_only(self):
+    d = Drive(always_on_lateral=True)
+    d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.LFA])
+
+  def test_brake_cancel_presses_main_off_and_reengage_presses_on(self):
+    d = Drive(always_on_lateral=True)
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.enabled = False  # brake: longitudinal off, always-on lateral stays
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN])
+    self.assertFalse(d.camera.state[hs.MAIN])
+    self.assertTrue(d.camera.state[hs.LFA])
+    d.ours.clear()
+    d.enabled = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+
+  def test_brake_cancel_without_always_on_lateral_turns_both_off(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.enabled = d.lat_active = False
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+
+  def test_lfa_off_with_long_constant(self):
+    with mock.patch.object(hs, "LFA_OFF_WITH_LONG", True):
+      d = Drive(always_on_lateral=True)
+      d.enabled = d.lat_active = True
+      d.run(10)
+      d.ours.clear()
+      d.enabled = False
+      d.run(10)
+      self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+
+  def test_driver_real_presses_need_no_press(self):
+    d = Drive().run(1)
+
+    def on():
+      d.enabled = d.lat_active = True
+    d.driver_press(hs.MAIN, on)
+    d.run(0.5)
+    d.driver_press(hs.LFA, lambda: None)
+    d.run(10)
+    self.assertEqual(d.ours, [])
+
+    def off():
+      d.enabled = d.lat_active = False
+    d.driver_press(hs.MAIN, off)
+    d.driver_press(hs.LFA, lambda: None)
+    d.run(10)
+    self.assertEqual(d.ours, [])
+
+  def test_no_press_while_driver_presses_and_holdoff(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.driver = (1, 100_000, "set")  # driver keeps a cruise button down
+    d.run(5)
+    self.assertEqual(d.ours, [])
+    d.driver = (1, d.frame + 1, "set")
+    end = d.frame + 1
+    d.run(10)
+    self.assertGreaterEqual(d.ours[0][0] - end, 100)
+
+  def test_driver_press_during_mismatch_converges_without_double_press(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)  # camera MAIN and LFA on
+    d.ours.clear()
+    # driver turns openpilot lateral off with LFA: the real press also turns the camera LFA off -> nothing to do
+    d.enabled = False
+    d.lat_active = False
+    d.driver_press(hs.LFA, lambda: None)
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN])
+
+  def test_slow_camera_gets_one_press(self):
+    d = Drive(camera=FakeCamera(main_delay=120, lfa_delay=120))
+    d.enabled = d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+
+  def test_press_count_limit_when_camera_never_reacts(self):
+    d = Drive(camera=FakeCamera(reacts=False))
+    d.enabled = d.lat_active = True
+    d.run(600)
+    names = d.names()
+    self.assertEqual(names.count(hs.MAIN), hs.MAX_TRIES * hs.MAX_ROUNDS)
+    self.assertEqual(names.count(hs.LFA), hs.MAX_TRIES * hs.MAX_ROUNDS)
+    frames = [f for f, b in d.ours if b == hs.MAIN]
+    self.assertGreaterEqual(frames[hs.MAX_TRIES] - frames[hs.MAX_TRIES - 1], int(hs.BACKOFF_S * 100))
+
+  def test_short_target_flaps_are_ignored(self):
+    d = Drive()
+    for _ in range(20):
+      d.enabled = d.lat_active = True
+      d.run(0.3)
+      d.enabled = d.lat_active = False
+      d.run(0.3)
+    self.assertEqual(d.ours, [])
+
+  def test_no_turn_on_press_in_park_or_reverse(self):
+    for gear in (GearShifter.park, GearShifter.reverse):
+      d = Drive()
+      d.gear = gear
+      d.enabled = d.lat_active = True
+      d.run(10)
+      self.assertEqual(d.ours, [])
+      d.camera.state = {hs.MAIN: True, hs.LFA: True}
+      d.enabled = d.lat_active = False
+      d.run(10)
+      self.assertEqual(d.names(), [hs.MAIN, hs.LFA])  # turning off is still allowed
+
+  def test_standstill_keeps_lateral_target(self):
+    d = Drive(always_on_lateral=True)
+    d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.standstill = True
+    d.lat_active = False  # always-on lateral pauses at standstill
+    d.run(30)
+    self.assertEqual(d.ours, [])
+
+  def test_stale_camera_no_press(self):
+    d = Drive()
+    d.camera_fresh = False
+    d.enabled = d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.ours, [])
+
+
+def ioniq9_cp(long=True, alt_exp=ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC):
+  CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, angle_fingerprint(), [], long, False, False)
+  CP.alternativeExperience = alt_exp
+  return CP
+
+
+class TestStockHdaSyncGate(unittest.TestCase):
+  def test_enabled_only_with_flag_and_angle_long(self):
+    self.assertTrue(hs.stock_hda_sync_enabled(ioniq9_cp()))
+    self.assertFalse(hs.stock_hda_sync_enabled(ioniq9_cp(alt_exp=0)))
+    self.assertFalse(hs.stock_hda_sync_enabled(ioniq9_cp(alt_exp=ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)))
+    self.assertFalse(hs.stock_hda_sync_enabled(ioniq9_cp(long=False)))
+
+  def test_other_hyundai_canfd_configs_unchanged(self):
+    for platform in CAR:
+      if not platform.config.flags & HyundaiFlags.CANFD:
+        continue
+      CP = CarInterface.get_params(platform, gen_empty_fingerprint(), [], True, False, False)
+      CP.alternativeExperience = ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC
+      if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+        self.assertFalse(hs.stock_hda_sync_enabled(CP), platform)
+
+  def test_press_message(self):
+    CP = ioniq9_cp()
+    CAN = CanBus(CP)
+    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+    for button, main in ((hs.MAIN, 1), (hs.LFA, 0)):
+      addr, dat, bus = hs.create_stock_hda_button(packer, CAN, 15 + 1, button)
+      self.assertEqual((addr, bus), (0x1CF, CAN.CAM))
+      self.assertEqual(dat[2], 0x08 if main else 0x80)
+      self.assertEqual(dat[3], 0x20)
+      self.assertEqual(bytes(dat[4:8]), bytes(4))
+      self.assertEqual(dat[1] >> 4, 0)  # counter wraps
+
+
+class TestStockHdaSyncCarController(unittest.TestCase):
+  def _drive(self, alt_exp, frames=300):
+    from opendbc.car.hyundai.carcontroller import CarController
+    from opendbc.car.hyundai.tests.test_hyundai import TestHyundaiFingerprint
+    CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, TestHyundaiFingerprint._ioniq9_fingerprint(), TestHyundaiFingerprint._ioniq9_fw(),
+                                 True, False, False)
+    controller = CarController(DBC[CP.carFingerprint], CP)
+    CP.alternativeExperience = alt_exp  # card sets the flags after the controller exists
+    CS = SimpleNamespace(
+      out=SimpleNamespace(steeringPressed=False, steeringAngleDeg=0.0, standstill=False, gearShifter=GearShifter.drive),
+      lfa_alt={}, mdps={"COUNTER": 0, "MDPS_ADASAciActvSta_Lv2": 1, "MDPS_ADAS_AciFltSig_Lv2": 0},
+      cruise_info={"COUNTER": 0x20, "MainMode_ACC": 0}, ccnc_161={"LFA_ICON": 0}, ccnc_161_nanos=5_000_000_000,
+      cruise_buttons=[0], main_buttons=[0], lda_button=0, buttons_counter=6)
+    hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False)
+    CC = SimpleNamespace(enabled=True, latActive=True, cruiseControl=SimpleNamespace(override=False))
+    sent = []
+    for frame in range(frames):
+      controller.frame = frame
+      for address, dat, bus in controller.create_canfd_msgs(True, 0, 80, 0.1, False, hud_control, CS, CC, CS.ccnc_161_nanos):
+        if address == 0x1CF:
+          sent.append((frame, bus, bytes(dat)))
+    return controller, sent
+
+  def test_carcontroller_presses_only_with_flag(self):
+    controller, sent = self._drive(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
+    self.assertEqual(len(sent), hs.PRESS_COPIES * 2)  # MAIN, then LFA after VERIFY_S (camera here never reacts)
+    self.assertEqual({bus for _, bus, _ in sent}, {controller.CAN.CAM})
+    self.assertEqual(sorted({(dat[2], dat[1] >> 4) for _, _, dat in sent}), [(0x08, 7), (0x80, 7)])
+    self.assertEqual(sorted({frame for frame, _, _ in sent})[0], 50)
+    _, sent = self._drive(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertEqual(sent, [])
+    _, sent = self._drive(ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIENCE.PEDAL_RESUME)
+    self.assertEqual(sent, [])
+
+
+if __name__ == "__main__":
+  unittest.main()
