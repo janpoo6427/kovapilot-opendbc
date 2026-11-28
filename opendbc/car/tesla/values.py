@@ -45,6 +45,11 @@ class TeslaFlags(IntFlag):
   LONG_CONTROL = 1
   MISSING_DAS_SETTINGS = 4
   PASSIVE_ONLY = 8
+  # Gen2 bus layout observed in the fingerprint: DAS_status is sent as 0x399 instead of 0x39b,
+  # UI_warning (0x311) is absent and DAS_settings is read from the party bus.
+  GEN2_LAYOUT = 16
+  # Vehicle CAN is connected on bus 1 and carries the front lighting message used for turn signals.
+  GEN2_VEHICLE_BUS = 32
 
   # deprecated flags
   # old 2-bit FW is now dashcammed
@@ -69,9 +74,12 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.890, steerRatio=12.0),
     {Bus.party: 'tesla_model3_party', Bus.radar: 'tesla_radar_continental_generated'},
   )
+  # Uses the regular Model Y specs (wheelbase 2.890 m). The long-wheelbase Model Y L (3.040 m) is a
+  # different vehicle and is not identified by this platform.
   TESLA_MODEL_Y_HW45 = TeslaPlatformConfig(
     [],
     TESLA_MODEL_Y.specs,
+    {Bus.party: "tesla_model3_party", Bus.adas: "tesla_model3_vehicle"},
     flags=TeslaFlags.PASSIVE_ONLY,
   )
   TESLA_MODEL_X = TeslaPlatformConfig(
@@ -125,10 +133,40 @@ class CarControllerParams:
 
 class TeslaSafetyFlags(IntFlag):
   LONG_CONTROL = 1
+  # Gen2 bus layout: panda does not expect UI_warning (0x311)
+  GEN2_LAYOUT = 4
 
   # deprecated flags
   DAS_STEERING_3_BIT_DEPRECATED = 2
 
+
+# Gen2 bus layout markers
+GEN2_DAS_STATUS_ADDR = 0x399
+UI_WARNING_ADDR = 0x311
+
+# Messages that must be present in the fingerprint before the Gen2 layout is configured with the
+# steering safety model. Missing any of them keeps the vehicle on the receive-only configuration.
+GEN2_REQUIRED_MSGS: dict[int, tuple[int, ...]] = {
+  CANBUS.party: (
+    0x118,  # DI_systemStatus: gear, accelerator
+    0x145,  # ESP_status: brake
+    0x155,  # ESP_B: standstill, 2nd speed
+    0x1E5,  # VehicleStatus: doors
+    0x257,  # DI_speed
+    0x286,  # DI_state: cruise, autopark
+    0x293,  # DAS_settings: stock Autosteer setting
+    0x370,  # EPAS3S_sysStatus: steering angle, hands on, EPS status
+  ),
+  CANBUS.vehicle: (
+    0x3F5,  # VCFRONT_lighting: turn signals
+  ),
+  CANBUS.autopilot_party: (
+    0x129,  # SCCM_steeringAngleSensor: steering rate
+    0x2B9,  # DAS_control: stock ACC, AEB
+    0x399,  # DAS_statusGen2: blind spot
+    0x488,  # DAS_steeringControl: stock LKAS
+  ),
+}
 
 DBC = CAR.create_dbc_map()
 

@@ -292,6 +292,17 @@ BO_ 785 UI_warning: 7 XXX
  SG_ UI_warningCounter : 8|4@1+ (1,0) [0|15] "" XXX
  SG_ UI_warningChecksum : 0|8@1+ (1,0) [0|255] "" XXX
 
+BO_ 485 VehicleStatus: 8 XXX
+ SG_ VehicleStatusChecksum : 56|8@1+ (1,0) [0|255] "" XXX
+ SG_ VehicleStatusCounter : 53|2@1+ (1,0) [0|3] "" XXX
+ SG_ allDoorsClosed : 18|1@1+ (1,0) [0|1] "" XXX
+
+BO_ 921 DAS_statusGen2: 8 PARTY
+ SG_ DAS_statusGen2Checksum : 56|8@1+ (1,0) [0|255] "" aps
+ SG_ DAS_statusGen2Counter : 52|4@1+ (1,0) [0|15] "" aps
+ SG_ DAS_blindSpotRearRight : 6|2@1+ (1,0) [0|3] "" aps
+ SG_ DAS_blindSpotRearLeft : 4|2@1+ (1,0) [0|3] "" aps
+
 BO_ 923 DAS_status: 8 PARTY
  SG_ DAS_statusChecksum : 56|8@1+ (1,0) [0|255] ""  aps
  SG_ DAS_statusCounter : 52|4@1+ (1,0) [0|15] ""  aps
@@ -518,3 +529,8 @@ VAL_ 325 ESP_ptcTargetState 0 "FAULT" 1 "BACKUP" 2 "ON" 3 "SNA";
 VAL_ 325 ESP_stabilityControlSts2 0 "INIT" 1 "ON" 2 "ENGAGED" 3 "FAULTED";
 VAL_ 325 ESP_steeringAngleQF 0 "UNDEFINABLE_ACCURACY" 1 "IN_SPEC";
 VAL_ 325 ESP_yawRateQF 0 "UNDEFINABLE_ACCURACY" 1 "IN_SPEC";
+CM_ BO_ 485 "Gen2 layout only. Signal positions are from public fork observations and are not yet verified on a target vehicle log.";
+CM_ BO_ 921 "Gen2 layout replacement for DAS_status (0x39b). Signal positions are from public fork observations and are not yet verified on a target vehicle log.";
+VAL_ 485 allDoorsClosed 1 "CLOSED" 0 "OPEN" ;
+VAL_ 921 DAS_blindSpotRearRight 3 "SNA" 2 "WARNING_LEVEL_2" 1 "WARNING_LEVEL_1" 0 "NO_WARNING" ;
+VAL_ 921 DAS_blindSpotRearLeft 3 "SNA" 2 "WARNING_LEVEL_2" 1 "WARNING_LEVEL_1" 0 "NO_WARNING" ;

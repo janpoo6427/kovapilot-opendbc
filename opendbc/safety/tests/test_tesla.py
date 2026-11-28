@@ -5,6 +5,8 @@ import numpy as np
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.tesla.values import CarControllerParams, TeslaSafetyFlags
 from opendbc.car.tesla.carcontroller import get_safety_CP
+from opendbc.car.tesla.tests.test_gen2_layout import gen2_fingerprint, get_params
+from opendbc.car.tesla.values import CAR
 from opendbc.car.structs import CarParams
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.can import CANDefine
@@ -440,6 +442,33 @@ class TestTeslaLongitudinalSafety(TestTeslaSafetyBase):
     self.assertFalse(self._tx(self._long_control_msg(set_speed=10, accel_limits=(-1.1, -0.6))))
     self.assertFalse(self._tx(self._long_control_msg(set_speed=0, accel_limits=(-0.6, -1.1))))
     self.assertFalse(self._tx(self._long_control_msg(set_speed=0, accel_limits=(-0.1, -0.1))))
+
+
+class TestTeslaGen2StockSafety(TestTeslaStockSafety):
+  # Gen2 layout: UI_warning (0x311) is not sent and is not an RX check.
+  # Brake, cancel, steering override and RX timeout tests are inherited unchanged.
+  SAFETY_PARAM = TeslaSafetyFlags.GEN2_LAYOUT
+
+  def test_gen2_rx_checks(self):
+    self.assertEqual(self.safety.get_rx_checks_len(), 8)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, 0)
+    self.assertEqual(self.safety.get_rx_checks_len(), 9)
+
+  def test_car_params_match_panda(self):
+    CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint())
+    self.assertEqual(len(CP.safetyConfigs), 1)
+    config = CP.safetyConfigs[0]
+    self.assertEqual(config.safetyModel, CarParams.SafetyModel.tesla)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, int(config.safetyParam))
+    self.assertEqual(self.safety.get_current_safety_param(), TeslaSafetyFlags.GEN2_LAYOUT)
+    self.assertEqual(self.safety.get_rx_checks_len(), 8)
+
+
+class TestTeslaGen2LongitudinalSafety(TestTeslaLongitudinalSafety):
+  SAFETY_PARAM = TeslaSafetyFlags.LONG_CONTROL | TeslaSafetyFlags.GEN2_LAYOUT
+
+  def test_gen2_rx_checks(self):
+    self.assertEqual(self.safety.get_rx_checks_len(), 8)
 
 
 class TestTeslaIgnition(common.SafetyTestBase):
