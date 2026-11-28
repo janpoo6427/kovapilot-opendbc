@@ -226,6 +226,12 @@ BO_ 298 LFA: 16 ADRV
  SG_ FCA_ESA_WrnSta : 93|1@1+ (1,0) [0|7] "" ADRV
  SG_ FCA_ESA_CtrlSta : 101|1@1+ (1,0) [0|7] "" ADRV
  SG_ Damping_Gain : 104|8@1+ (1,0) [0|255] "" CGW
+ SG_ RESERVED_65 : 65|3@1+ (1,0) [0|7] "" XXX
+ SG_ RESERVED_69 : 69|3@1+ (1,0) [0|7] "" XXX
+ SG_ RESERVED_74 : 74|6@1+ (1,0) [0|63] "" XXX
+ SG_ RESERVED_94 : 94|7@1+ (1,0) [0|127] "" XXX
+ SG_ RESERVED_102 : 102|2@1+ (1,0) [0|3] "" XXX
+ SG_ RESERVED_112 : 112|16@1+ (1,0) [0|65535] "" XXX
 
 BO_ 304 GEAR_SHIFTER: 16 XXX
  SG_ CHECKSUM : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -751,6 +757,17 @@ BO_ 1151 HVAC_TOUCH_BUTTONS: 8 XXX
  SG_ DRIVER_ONLY_BUTTON : 44|1@0+ (1,0) [0|1] "" XXX
  SG_ RECIRC_BUTTON : 48|1@0+ (1,0) [0|1] "" XXX
  SG_ HEAT_BUTTON : 52|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 1187 NAV_0x4A3: 8 XXX
+ SG_ LINK_CLASS : 0|3@1+ (1,0) [0|7] "" XXX
+ SG_ BYTE0_REST : 3|5@1+ (1,0) [0|31] "" XXX
+ SG_ BYTE1 : 8|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE2 : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE3 : 24|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE4 : 32|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE5 : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE6 : 48|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE7 : 56|8@1+ (1,0) [0|255] "" XXX
 
 BO_ 1240 CLUSTER_INFO: 8 XXX
  SG_ DISTANCE_UNIT : 0|1@1+ (1,0) [0|1] "" XXX

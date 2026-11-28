@@ -267,6 +267,18 @@ void safety_alternative_experience(int alt_exp);
 // openpilot. No other button, no release frame, and never on other Hyundai CAN FD configurations.
 #define ALT_EXP_STOCK_HDA_SYNC 4096U
 
+// Stock HDA road class (Hyundai CAN FD angle steering, openpilot longitudinal): the host may send the navigation road
+// info frame 0x4A3 of the car towards the camera with the road class (byte 0 bits 0-2) set to 1 (highway), or the all
+// bits set no road info frame, one copy in place of each stock frame held back while a fresh host copy replaces it.
+// The host copies the other bits; panda does not see the stock 0x4A3 (not RX checked).
+#define ALT_EXP_STOCK_HDA_ROAD 8192U
+
+// Stock hands-off warning clear (Hyundai CAN FD angle steering): while lateral control is allowed the host may send the
+// stock camera LFA frame 0x12A towards the car with only the hands-off sound (LKA_HndsoffSnd) and the hands-off warning
+// (LKA_SysWrn 4-6) cleared, every other bit as the last stock frame. The stock frame is forwarded otherwise. With the
+// flag set before the safety mode, the stock camera LFA 0x12A is RX checked (100 Hz) like LFA_ALT.
+#define ALT_EXP_STOCK_HANDS_OFF_CLEAR 16384U
+
 typedef enum {
   CHRYSLER_RAM_DT,
   CHRYSLER_RAM_HD,
@@ -361,6 +373,14 @@ typedef struct {
   uint8_t hyundai_ccnc_stock[32];   // last stock CCNC_0x161 frame from the camera
   bool hyundai_ccnc_stock_valid;
   bool hyundai_ccnc_host_display;   // the last valid host copy changed only the cruise display (no control needed)
+  bool hyundai_nav_host_seen;       // host sent a valid 0x4A3 road class copy and has not fallen behind since
+  uint32_t hyundai_nav_host_ts;     // last valid host 0x4A3 copy
+  bool hyundai_nav_stock_pending;   // the last stock 0x4A3 from the car was held back and waits for its host copy
+  bool hyundai_lfa_host_seen;       // host sent a valid LFA 0x12A copy and has not fallen behind since
+  uint32_t hyundai_lfa_host_ts;     // last valid host LFA 0x12A copy
+  bool hyundai_lfa_stock_pending;   // the last stock LFA 0x12A from the camera was held back and waits for its host copy
+  uint8_t hyundai_lfa_stock[16];    // last stock LFA 0x12A frame from the camera
+  bool hyundai_lfa_stock_valid;
   bool hyundai_pedal_resume_blocked;  // CANCEL pressed since the last SET/RES; blocks pedal resume
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:

@@ -118,6 +118,10 @@ static uint32_t hyundai_common_canfd_compute_checksum(const CANPacket_t *msg) {
   crc = (crc << 8U) ^ hyundai_canfd_crc_lut[((uint32_t)crc >> 8U) ^ ((address >> 0U) & 0xFFU)];
   crc = (crc << 8U) ^ hyundai_canfd_crc_lut[((uint32_t)crc >> 8U) ^ ((address >> 8U) & 0xFFU)];
 
+  // 16 byte frames (stock camera LFA 0x12A copy, see hyundai_canfd.h), same constant as opendbc hkg_can_fd_checksum
+  if (len == 16U) {
+    crc ^= 0x041dU;
+  }
   if (len == 24U) {
     crc ^= 0x819dU;
   }

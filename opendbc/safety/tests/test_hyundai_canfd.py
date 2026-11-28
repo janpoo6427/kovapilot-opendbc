@@ -1410,5 +1410,336 @@ class TestHyundaiCanfdLFASteeringLongStockHdaSyncFlag(TestHyundaiCanfdLFASteerin
         self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
 
 
+# *** KOVA: 0x4A3 road class copy (ALT_EXP_STOCK_HDA_ROAD) and LFA 0x12A hands-off clear (ALT_EXP_STOCK_HANDS_OFF_CLEAR) ***
+
+def _nav_dat(link_class, speed_limit=80, byte0_rest=0x08):
+  # byte 0: LINK_CLASS bits 0-2, the rest as logged (Frwinfo, km/h); 0xFF everywhere means no road info
+  return bytes([(byte0_rest << 3) | link_class, speed_limit, 0x9A, 0x41, 0x26, 0x00, 0x01, 0x00])
+
+
+NAV_NONE = bytes([0xFF] * 8)
+
+
+class StockHdaRoadBase(common.SafetyTest):
+  NAV_PERIOD_US = 200000  # the car sends 0x4A3 at 5 Hz
+  NAV_HOST_DELAY_US = 20000
+
+  def _nav_stock(self, t_us, dat):
+    self.safety.set_timer(t_us)
+    forwarded = self.safety.safety_fwd_hook(0, 0x4A3) == 2
+    self._rx(libsafety_py.make_CANPacket(0x4A3, 0, dat))
+    return forwarded
+
+  def _nav_copy(self, t_us, dat, bus=2):
+    self.safety.set_timer(t_us)
+    return self._tx(libsafety_py.make_CANPacket(0x4A3, bus, dat))
+
+  def _nav_cycles(self, start, frames, stock=None, copy=None, send=True):
+    out = []
+    for frame in range(start, start + frames):
+      t = frame * self.NAV_PERIOD_US
+      stock_dat = _nav_dat((0, 2, 5)[frame % 3]) if stock is None else stock
+      forwarded = self._nav_stock(t, stock_dat)
+      copy_dat = (bytes([(stock_dat[0] & 0xF8) | 1]) + stock_dat[1:]) if copy is None else copy
+      out.append((forwarded, self._nav_copy(t + self.NAV_HOST_DELAY_US, copy_dat) if send else None))
+    return out
+
+
+class TestHyundaiCanfdAngleSteeringLongStockHdaRoad(StockHdaRoadBase, TestHyundaiCanfdAngleSteeringLong):
+  """ALT_EXP_STOCK_HDA_ROAD: a 0x4A3 copy with only the road class set to highway replaces the stock frame to the camera."""
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD)
+
+  def test_nav_copy_replaces_stock(self):
+    for controls_allowed in (False, True):  # no control authority needed: the camera SCC and steering never reach the car
+      self._reset_safety_hooks()
+      self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD)
+      self.safety.set_controls_allowed(controls_allowed)
+      cycles = self._nav_cycles(1, 30)
+      # the first stock frame goes out before the host is known, its late copy is dropped
+      self.assertEqual(cycles[0], (True, False))
+      self.assertEqual(cycles[1:], [(False, True)] * 29)
+
+  def test_nav_unchanged_copy_allowed(self):
+    # highway already and no road info (all bits set): the copy equals stock
+    for stock in (_nav_dat(1), NAV_NONE, _nav_dat(1, speed_limit=0)):
+      self.assertEqual(self._nav_cycles(1, 5, stock=stock, copy=stock)[1:], [(False, True)] * 4)
+
+  def test_nav_copy_road_class_checked(self):
+    self._nav_cycles(1, 3)
+    t = 4 * self.NAV_PERIOD_US
+    stock = _nav_dat(0)
+    self.assertFalse(self._nav_stock(t, stock))
+    bad = [bytes([(stock[0] & 0xF8) | link_class]) + stock[1:] for link_class in (0, 2, 3, 4, 5, 6, 7)]
+    bad += [bytes([0xFF] * 7 + [0xFE]), bytes([0xFE] + [0xFF] * 7), bytes([0x7F] + [0xFF] * 7)]  # not the no road info frame
+    for dat in bad:
+      self.assertFalse(self._nav_copy(t + 10000, dat), dat.hex())
+    # panda does not see the stock frame: the host copies the other bits (stock_hda_road.py, rlog replay)
+    self.assertTrue(self._nav_copy(t + 20000, _nav_dat(1, speed_limit=100)))
+
+  def test_nav_copy_once_per_stock_frame(self):
+    self._nav_cycles(1, 3)
+    t = 4 * self.NAV_PERIOD_US
+    self.assertFalse(self._nav_stock(t, _nav_dat(0)))
+    self.assertTrue(self._nav_copy(t + 10000, _nav_dat(1)))
+    self.assertFalse(self._nav_copy(t + 20000, _nav_dat(1)))
+
+  def test_nav_copy_without_held_stock_blocked(self):
+    self.assertFalse(self._nav_copy(10000, _nav_dat(1)))
+
+  def test_nav_stock_when_host_stops(self):
+    self._nav_cycles(1, 5)
+    # one held frame is not replaced, then stock again until a new copy arrives
+    self.assertEqual(self._nav_cycles(6, 4, send=False), [(False, None)] + [(True, None)] * 3)
+    self.assertEqual(self._nav_cycles(10, 3), [(True, False)] + [(False, True)] * 2)
+
+  def test_nav_stale_host_copy(self):
+    self._nav_cycles(1, 5)
+    # the next stock frame arrives 300 ms or more after the last host copy: stock
+    t = 5 * self.NAV_PERIOD_US + self.NAV_HOST_DELAY_US + 300000
+    self.assertTrue(self._nav_stock(t, _nav_dat(0)))
+    self.assertFalse(self._nav_copy(t + 10000, _nav_dat(1)))
+
+  def test_nav_needs_flag(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC, ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR,
+                    ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL):
+      self._reset_safety_hooks()
+      self.safety.set_alternative_experience(alt_exp)
+      self.assertEqual(self._nav_cycles(1, 5), [(True, False)] * 5)
+    # flag cleared while a host copy is fresh: stock again
+    self._reset_safety_hooks()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD)
+    self._nav_cycles(1, 3)
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertEqual(self._nav_cycles(4, 3), [(True, False)] * 3)
+
+  def test_nav_copy_only_towards_camera(self):
+    self._nav_cycles(1, 3)
+    t = 4 * self.NAV_PERIOD_US
+    self._nav_stock(t, _nav_dat(0))
+    for bus in (0, 1):
+      self.assertFalse(self._nav_copy(t + 10000, _nav_dat(1), bus=bus))
+
+
+class TestHyundaiCanfdAngleSteeringStockHdaRoadNoLong(StockHdaRoadBase, TestHyundaiCanfdAngleSteering):
+  """Stock longitudinal (the camera SCC reaches the car): the flag allows no 0x4A3 copy and stock is always forwarded."""
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD)
+
+  def test_nav_copy_blocked_without_longitudinal(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(self._nav_cycles(1, 10), [(True, False)] * 10)
+      for bus in (0, 1, 2):
+        self.assertFalse(self._nav_copy(0, _nav_dat(1), bus=bus))
+
+
+@parameterized_class(ALL_GAS_EV_HYBRID_COMBOS)
+class TestHyundaiCanfdLFASteeringLongStockHdaRoadFlag(StockHdaRoadBase, TestHyundaiCanfdLFASteeringLongBase):
+  """Other CAN FD configurations ignore both flags: no 0x4A3 or LFA copy, stock forwarded."""
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    if cls.__name__ == "TestHyundaiCanfdLFASteeringLongStockHdaRoadFlag":
+      raise unittest.SkipTest
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD | ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR)
+
+  def test_copies_blocked_on_other_configs(self):
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._nav_cycles(1, 5), [(True, False)] * 5)
+    for bus in (1, 2):
+      self.assertFalse(self._nav_copy(0, _nav_dat(1), bus=bus))
+
+
+class StockHandsOffClearBase(HyundaiAlwaysOnLateralBase):
+  LFA_PERIOD_US = 10000  # the stock camera sends LFA at 100 Hz
+  LFA_HOST_DELAY_US = 3000
+
+  def _hands_off_on(self, alt_exp=ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR):
+    # pandad sets the alternative experience before the safety mode: the flag adds the stock LFA RX check
+    self.safety.set_alternative_experience(alt_exp)
+    self._reset_safety_hooks()
+    self._after_safety_reset()
+
+  def _lfa_values(self, counter, sound=0, warning=0, **values):
+    return {"COUNTER": counter & 0xFF, "LKA_OptUsmSta": 2, "LKA_RcgSta": 3, "LKA_SysIndReq": 2, "StrTqReqVal": -1024,
+            "LKA_UsmMod": 1, "Damping_Gain": 100, "LKA_HndsoffSnd": sound, "LKA_SysWrn": warning, **values}
+
+  def _lfa_stock(self, t_us, values):
+    self.safety.set_timer(t_us)
+    forwarded = self.safety.safety_fwd_hook(2, 0x12A) == 0
+    self._rx(self.packer.make_can_msg_safety("LFA", 2, values))
+    return forwarded
+
+  def _lfa_copy(self, t_us, values, bus=0):
+    self.safety.set_timer(t_us)
+    return self._tx(self.packer.make_can_msg_safety("LFA", bus, values))
+
+  def _lfa_cycles(self, start, frames, sound=1, warning=4, send=True, **copy_values):
+    out = []
+    for frame in range(start, start + frames):
+      t = frame * self.LFA_PERIOD_US
+      forwarded = self._lfa_stock(t, self._lfa_values(frame, sound=sound, warning=warning))
+      copy = self._lfa_values(frame, **copy_values)
+      out.append((forwarded, self._lfa_copy(t + self.LFA_HOST_DELAY_US, copy) if send else None))
+    return out
+
+  def _lfa_try(self, start, stock, copy):
+    # two good cycles so the host is known, then one stock frame and the candidate copy
+    self._lfa_cycles(start, 2, sound=0, warning=0)
+    t = (start + 2) * self.LFA_PERIOD_US
+    self.assertFalse(self._lfa_stock(t, self._lfa_values(start + 2, **stock)))
+    return self._lfa_copy(t + self.LFA_HOST_DELAY_US, self._lfa_values(start + 2, **copy))
+
+  def test_lfa_copy_replaces_stock_while_steering(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    cycles = self._lfa_cycles(1, 40)
+    self.assertEqual(cycles[0], (True, False))
+    self.assertEqual(cycles[1:], [(False, True)] * 39)
+
+  def test_lfa_stock_when_not_steering(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(self._lfa_cycles(1, 20), [(True, False)] * 20)
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._lfa_cycles(21, 5, send=False), [(True, None)] * 5)
+
+  def test_lfa_stock_after_disengage(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._lfa_cycles(1, 5)[1:], [(False, True)] * 4)
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(self._lfa_cycles(6, 10), [(True, False)] * 10)
+
+  def test_lfa_stock_when_host_stops(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 5)
+    self.assertEqual(self._lfa_cycles(6, 4, send=False), [(False, None)] + [(True, None)] * 3)
+
+  def test_lfa_stale_host_copy(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 5)
+    t = 5 * self.LFA_PERIOD_US + self.LFA_HOST_DELAY_US + 50000
+    self.assertTrue(self._lfa_stock(t, self._lfa_values(6, sound=1, warning=4)))
+
+  def test_lfa_copy_once_per_stock_frame(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 3)
+    t = 4 * self.LFA_PERIOD_US
+    self.assertFalse(self._lfa_stock(t, self._lfa_values(4, sound=1, warning=5)))
+    self.assertTrue(self._lfa_copy(t + 2000, self._lfa_values(4)))
+    self.assertFalse(self._lfa_copy(t + 4000, self._lfa_values(4)))
+
+  def test_lfa_copy_before_stock_blocked(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._lfa_copy(1000, self._lfa_values(0)))
+
+  def test_lfa_needs_flag(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC, ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD):
+      self._hands_off_on(alt_exp)
+      self.safety.set_controls_allowed(True)
+      self.assertEqual(self._lfa_cycles(1, 5), [(True, False)] * 5)
+    # flag set only after the safety mode: no stock LFA reference, no copy passes
+    self._hands_off_on(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR)
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._lfa_cycles(1, 5), [(True, False)] * 5)
+    # flag cleared while a host copy is fresh: stock again
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 3)
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertEqual(self._lfa_cycles(4, 3), [(True, False)] * 3)
+
+  def test_lfa_allowed_changes(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    ok = [({"sound": 1, "warning": 4}, {}), ({"sound": 1, "warning": 5}, {"sound": 1}), ({"sound": 1, "warning": 6}, {"warning": 6}),
+          ({"sound": 1, "warning": 5}, {"sound": 1, "warning": 5}), ({"warning": 9}, {"warning": 9}), ({"sound": 1, "warning": 9}, {"warning": 9})]
+    bad = [({"warning": 9}, {}), ({"warning": 2}, {}), ({"warning": 7}, {}), ({"warning": 3}, {}), ({"sound": 1, "warning": 4}, {"warning": 5}),
+           ({}, {"sound": 1}), ({}, {"sound": 2}), ({"sound": 1}, {"sound": 2}), ({}, {"warning": 4}),
+           ({}, {"StrTqReqVal": 0}), ({}, {"LKA_RcgSta": 0}), ({}, {"LKA_LHLnWrnSta": 1}), ({}, {"FCA_LO_WrnSta": 1}),
+           ({}, {"ELK_SymbDisp": 3}), ({}, {"LKA_StrSnd": 1}), ({}, {"ActToiSta": 1}), ({}, {"Damping_Gain": 0}),
+           ({}, {"LFA_BUTTON": 1}), ({}, {"LKA_SysIndReq": 0}), ({}, {"COUNTER": 0x77})]
+    start = 1
+    for stock, copy in ok:
+      self.assertTrue(self._lfa_try(start, stock, copy), (stock, copy))
+      start += 10
+    for stock, copy in bad:
+      self.assertFalse(self._lfa_try(start, stock, copy), (stock, copy))
+      start += 10
+
+  def test_lfa_raw_bits_checked(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    start = 1
+    for byte in range(2, 16):
+      for bit in range(8):
+        if (byte == 4 and bit in (2, 3)) or (byte == 7 and bit >= 4):
+          continue
+        self._lfa_cycles(start, 2, sound=0, warning=0)
+        t = (start + 2) * self.LFA_PERIOD_US
+        self.assertFalse(self._lfa_stock(t, self._lfa_values(start + 2)))
+        dat = bytearray(self.packer.make_can_msg_safety("LFA", 0, self._lfa_values(start + 2)).data[0:16])
+        dat[byte] ^= 1 << bit
+        self.assertFalse(self._lfa_copy_raw(t + self.LFA_HOST_DELAY_US, dat), (byte, bit))
+        start += 10
+
+  def _lfa_copy_raw(self, t_us, dat):
+    # recompute the CAN FD checksum so only the flipped bit differs
+    from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+    dat = bytearray(dat)
+    crc = hkg_can_fd_checksum(0x12A, None, dat)
+    dat[0], dat[1] = crc & 0xFF, crc >> 8
+    self.safety.set_timer(t_us)
+    return self._tx(libsafety_py.make_CANPacket(0x12A, 0, bytes(dat)))
+
+  def test_lfa_bad_checksum_blocked(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 2, sound=0, warning=0)
+    t = 3 * self.LFA_PERIOD_US
+    self.assertFalse(self._lfa_stock(t, self._lfa_values(3, sound=1, warning=4)))
+    dat = bytearray(self.packer.make_can_msg_safety("LFA", 0, self._lfa_values(3)).data[0:16])
+    dat[0] ^= 0x01
+    self.safety.set_timer(t + 2000)
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x12A, 0, bytes(dat))))
+
+  def test_lfa_copy_only_towards_car(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 3)
+    t = 4 * self.LFA_PERIOD_US
+    self._lfa_stock(t, self._lfa_values(4, sound=1, warning=4))
+    for bus in (1, 2):
+      self.assertFalse(self._lfa_copy(t + 2000, self._lfa_values(4), bus=bus))
+
+  def test_lfa_copy_with_always_on_lateral(self):
+    self._hands_off_on(ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    self._rx(self._moving_msg(True))
+    self._engage_without_cruise()
+    self.assertEqual(self._lfa_cycles(1, 5)[1:], [(False, True)] * 4)
+
+
+class TestHyundaiCanfdAngleSteeringStockHandsOff(StockHandsOffClearBase, TestHyundaiCanfdAngleSteering):
+  pass
+
+
+class TestHyundaiCanfdAngleSteeringLongStockHandsOff(StockHandsOffClearBase, TestHyundaiCanfdAngleSteeringLong):
+  pass
+
+
 if __name__ == "__main__":
   unittest.main()

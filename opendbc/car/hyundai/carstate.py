@@ -84,6 +84,10 @@ class CarState(CarStateBase):
     self.mdps = {}
     self.ccnc_161 = {}
     self.ccnc_161_nanos = 0
+    self.lfa_stock = {}
+    self.lfa_stock_nanos = 0
+    self.nav_road = {}
+    self.nav_road_nanos = 0
 
     # On some cars, CLU15->CF_Clu_VehicleSpeed can oscillate faster than the dash updates. Sample at 5 Hz
     self.cluster_speed = 0
@@ -384,6 +388,11 @@ class CarState(CarStateBase):
       self.mdps = copy.copy(cp.vl["MDPS"])
       self.ccnc_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.ccnc_161_nanos = cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"]
+      # KOVA: stock camera LFA (hands-off warning) and the car's navigation road info, copied (stock_hda_road.py)
+      self.lfa_stock = copy.copy(cp_cam.vl["LFA"])
+      self.lfa_stock_nanos = cp_cam.ts_nanos["LFA"]["COUNTER"]
+      self.nav_road = copy.copy(cp.vl["NAV_0x4A3"])
+      self.nav_road_nanos = cp.ts_nanos["NAV_0x4A3"]["LINK_CLASS"]
 
     if self.CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       self.update_side_cells(cp_cam, ret)
@@ -408,6 +417,9 @@ class CarState(CarStateBase):
       # This frame is bursty on the observed HDA2 topology. Decode blind-spot
       # state without making the entire powertrain parser invalid while quiet.
       msgs.append(("ADAS_CMD_50_50ms", math.nan))
+    if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      # KOVA: navigation road info, copied towards the camera (stock_hda_road.py). Never part of CAN validity.
+      msgs.append(("NAV_0x4A3", math.nan))
     cam_msgs = []
     if CP.flags & HyundaiFlags.HAS_BSM:
       cam_msgs.append(("ADAS_CMD_50_50ms", math.nan))
@@ -415,6 +427,8 @@ class CarState(CarStateBase):
       cam_msgs.append(("LFA_ALT", 100))
       # Stock cluster frame, copied while openpilot steers. Never part of CAN validity.
       cam_msgs.append(("CCNC_0x161", math.nan))
+      # KOVA: stock LFA frame, copied without the hands-off warning while openpilot steers. Never part of CAN validity.
+      cam_msgs.append(("LFA", math.nan))
     if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       # Stock surrounding-vehicle cells and the HDA state, read only. Never part of CAN validity.
       if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
@@ -433,6 +447,7 @@ class CarState(CarStateBase):
       # A counter gap in this display frame must not invalidate the camera bus either. Checksum failures still
       # keep a corrupt frame from being copied.
       parsers[Bus.cam].message_states[0x161].ignore_counter = True
+      parsers[Bus.cam].message_states[0x12A].ignore_counter = True
     if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):

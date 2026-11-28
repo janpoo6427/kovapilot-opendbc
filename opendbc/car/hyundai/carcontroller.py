@@ -10,6 +10,8 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.stock_hda_sync import PRESS_COPIES, StockHdaSync, create_stock_hda_button, stock_hda_sync_enabled
+from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
+                                                stock_hands_off_clear_enabled, stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
@@ -267,6 +269,8 @@ class CarController(CarControllerBase):
     self.angle_active = False
     self.angle_engage_frames = 0
     self.ccnc_161_nanos_last = 0
+    self.lfa_stock_nanos_last = 0
+    self.nav_road_nanos_last = 0
     self.always_on_lateral = bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
     # KOVA: stock camera MAIN/LFA follow openpilot (stock_hda_sync.py), only with ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC.
     # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
@@ -459,6 +463,18 @@ class CarController(CarControllerBase):
           lead_followed=long_engaged and hud_control.leadVisible,
           navigation_active=long_engaged and hud_control.navigationActive))
       self.ccnc_161_nanos_last = ccnc_161_nanos
+
+      # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
+      # hands-off warning, and with openpilot longitudinal one copy of each new navigation road info frame with the
+      # highway road class. CarParams.alternativeExperience is read here: the host sets it after the controller exists.
+      lfa_nanos = getattr(CS, "lfa_stock_nanos", 0)
+      if CC.latActive and stock_hands_off_clear_enabled(self.CP) and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
+        can_sends.append(create_lfa_hands_off_cleared(self.packer, self.CAN, CS.lfa_stock))
+      self.lfa_stock_nanos_last = lfa_nanos
+      nav_nanos = getattr(CS, "nav_road_nanos", 0)
+      if stock_hda_road_enabled(self.CP) and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
+        can_sends.append(create_nav_road_highway(self.packer, self.CAN, CS.nav_road))
+      self.nav_road_nanos_last = nav_nanos
 
       if not self.stock_hda_sync_checked:
         self.stock_hda_sync_checked = True

@@ -52,6 +52,10 @@ static unsigned int hyundai_canfd_get_lka_addr(void) {
 
 // A host CCNC_0x161 copy older than this no longer replaces the stock camera frame
 #define HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US 150000U
+// The car sends 0x4A3 (navigation road info) at 5 Hz: a host copy older than this no longer replaces the stock frame
+#define HYUNDAI_CANFD_NAV_HOST_MAX_AGE_US 300000U
+// The stock camera sends LFA 0x12A at 100 Hz: a host copy older than this no longer replaces the stock frame
+#define HYUNDAI_CANFD_LFA_HOST_MAX_AGE_US 50000U
 
 static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
   uint8_t ret = 0;
@@ -87,6 +91,51 @@ static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
   bool other_bits_clear = ((msg->data[1] & 0x0FU) == 0U) && (msg->data[3] == 0x20U) &&
                           (msg->data[4] == 0U) && (msg->data[5] == 0U) && (msg->data[6] == 0U) && (msg->data[7] == 0U);
   return other_bits_clear && ((msg->data[2] == 0x08U) || (msg->data[2] == 0x80U));
+}
+
+// ALT_EXP_STOCK_HDA_ROAD: 0x4A3 towards the camera. Only the angle steering longitudinal TX list has 0x4A3 (bus 2 only).
+static bool hyundai_canfd_stock_hda_road_enabled(void) {
+  return (((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_HDA_ROAD) != 0U;
+}
+
+// ALT_EXP_STOCK_HANDS_OFF_CLEAR: LFA 0x12A towards the car (bus 0 only), angle steering TX lists only.
+static bool hyundai_canfd_stock_hands_off_clear_enabled(void) {
+  return (((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_HANDS_OFF_CLEAR) != 0U;
+}
+
+// The host 0x4A3 copy has the highway road class (byte 0 bits 0-2 = 1) or is the no road info frame (all bits set).
+// panda cannot compare the other bits with the stock frame: the mode RX hook only sees RX checked messages, and 0x4A3
+// (5 Hz, from the car) cannot be one (RX checks are 10 Hz or more and their loss stops controls). The host copies them.
+static bool hyundai_canfd_nav_road_copy(const CANPacket_t *msg) {
+  bool no_road_info = true;
+  for (uint8_t i = 0U; i < 8U; i++) {
+    no_road_info = no_road_info && (msg->data[i] == 0xFFU);
+  }
+  return ((msg->data[0] & 0x7U) == 1U) || no_road_info;
+}
+
+// The host LFA 0x12A copy may differ from the last stock camera frame only in CHECKSUM (bytes 0-1, checked on its own),
+// LKA_HndsoffSnd (byte 4 bits 2-3), only cleared to 0, and LKA_SysWrn (byte 7 bits 4-7), only cleared to 0 from a
+// hands-off warning (4-6). The COUNTER, the steering torque request, lane, FCA and ELK signals stay stock.
+static bool hyundai_canfd_lfa_hands_off_copy(const CANPacket_t *msg) {
+  uint8_t diff = 0U;
+  for (uint8_t i = 2U; i < 16U; i++) {
+    uint8_t mask = 0xFFU;
+    if (i == 4U) {
+      mask = 0xF3U;
+    }
+    if (i == 7U) {
+      mask = 0x0FU;
+    }
+    diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_lfa_stock[i]) & mask);
+  }
+  const uint8_t sound = (msg->data[4] >> 2U) & 0x3U;
+  const uint8_t stock_sound = (safety.hyundai_lfa_stock[4] >> 2U) & 0x3U;
+  const uint8_t warning = msg->data[7] >> 4U;
+  const uint8_t stock_warning = safety.hyundai_lfa_stock[7] >> 4U;
+  const bool sound_ok = (sound == stock_sound) || (sound == 0U);
+  const bool warning_ok = (warning == stock_warning) || ((warning == 0U) && (stock_warning >= 4U) && (stock_warning <= 6U));
+  return safety.hyundai_lfa_stock_valid && (diff == 0U) && sound_ok && warning_ok;
 }
 
 static bool hyundai_canfd_pedal_resume_enabled(void) {
@@ -136,6 +185,14 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       safety.hyundai_ccnc_stock[i] = msg->data[i];
     }
     safety.hyundai_ccnc_stock_valid = true;
+  }
+
+  // RX checked only with ALT_EXP_STOCK_HANDS_OFF_CLEAR (see hyundai_canfd_init)
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x12AU, 2U, 16U)) {
+    for (uint8_t i = 0U; i < 16U; i++) {
+      safety.hyundai_lfa_stock[i] = msg->data[i];
+    }
+    safety.hyundai_lfa_stock_valid = true;
   }
 
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xCBU, 2U)) {
@@ -424,9 +481,42 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // 0x4A3 (navigation road info, car to camera): the host copy with only the road class changed to highway goes out
+  // only in place of the stock frame that the forwarding hook held back for it, once (ALT_EXP_STOCK_HDA_ROAD).
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x4A3U, 2U)) {
+    const bool valid_copy = hyundai_canfd_stock_hda_road_enabled() && hyundai_canfd_nav_road_copy(msg);
+    if (valid_copy) {
+      safety.hyundai_nav_host_seen = true;
+      safety.hyundai_nav_host_ts = safety_ts;
+    }
+    if (!valid_copy || !safety.hyundai_nav_stock_pending) {
+      tx = false;
+    } else {
+      safety.hyundai_nav_stock_pending = false;
+    }
+  }
+
+  // LFA 0x12A (stock camera to car): the host copy with only the hands-off sound and warning cleared goes out only in
+  // place of the stock frame that the forwarding hook held back for it, once, while lateral control is allowed
+  // (ALT_EXP_STOCK_HANDS_OFF_CLEAR). Angle steering never sends its own 0x12A steering command.
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x12AU, 0U)) {
+    const bool valid_copy = hyundai_canfd_stock_hands_off_clear_enabled() && lateral_controls_allowed() &&
+                            hyundai_canfd_lfa_hands_off_copy(msg) &&
+                            (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+    if (valid_copy) {
+      safety.hyundai_lfa_host_seen = true;
+      safety.hyundai_lfa_host_ts = safety_ts;
+    }
+    if (!valid_copy || !safety.hyundai_lfa_stock_pending) {
+      tx = false;
+    } else {
+      safety.hyundai_lfa_stock_pending = false;
+    }
+  }
+
   // steering
   const unsigned int steer_addr = (safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal) ? hyundai_canfd_get_lka_addr() : 0x12aU;
-  if (msg->addr == steer_addr) {
+  if (!safety_setup.hyundai_canfd_angle_steering && (msg->addr == steer_addr)) {
     int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
     bool steer_req = GET_BIT(msg, 52U);
 
@@ -501,6 +591,25 @@ static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
     block_msg = host_fresh && (lateral_controls_allowed() || safety.hyundai_ccnc_host_display);
     safety.hyundai_ccnc_stock_pending = block_msg;
   }
+  if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x4A3)) {
+    if (safety.hyundai_nav_stock_pending) {
+      // the previous held-back stock frame was never replaced: forward stock until a new host copy arrives
+      safety.hyundai_nav_host_seen = false;
+    }
+    const bool host_fresh = safety.hyundai_nav_host_seen &&
+                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_nav_host_ts) < HYUNDAI_CANFD_NAV_HOST_MAX_AGE_US);
+    block_msg = host_fresh && hyundai_canfd_stock_hda_road_enabled();
+    safety.hyundai_nav_stock_pending = block_msg;
+  }
+  if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 2) && (addr == 0x12A)) {
+    if (safety.hyundai_lfa_stock_pending) {
+      safety.hyundai_lfa_host_seen = false;
+    }
+    const bool host_fresh = safety.hyundai_lfa_host_seen &&
+                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfa_host_ts) < HYUNDAI_CANFD_LFA_HOST_MAX_AGE_US);
+    block_msg = host_fresh && lateral_controls_allowed() && hyundai_canfd_stock_hands_off_clear_enabled();
+    safety.hyundai_lfa_stock_pending = block_msg;
+  }
   return block_msg;
 }
 
@@ -540,6 +649,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0xCB, 0, 24, .check_relay = true},    // LFA_ALT
     {0xEA, 2, 24, .check_relay = true},    // camera MDPS mirror
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
+    {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
@@ -548,6 +658,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1A0, 0, 32, .check_relay = true},   // SCC_CONTROL
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
     {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS MAIN/LFA press, only with ALT_EXP_STOCK_HDA_SYNC
+    {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
+    {0x4A3, 2,  8, .check_relay = false},  // navigation road info copy (highway class), only with ALT_EXP_STOCK_HDA_ROAD
   };
 
   // ADRV_0x160 is checked for radar liveness
@@ -593,8 +705,28 @@ static safety_config hyundai_canfd_init(uint16_t param) {
       {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x161, 2, 32, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
-    if (safety_setup.hyundai_longitudinal) {
+    // ALT_EXP_STOCK_HANDS_OFF_CLEAR (set before the safety mode) also reads the stock camera LFA 0x12A (100 Hz), the
+    // reference for the host copy without the hands-off warning. Without the flag at init no copy can pass.
+    static const RxCheck hyundai_canfd_angle_hands_off_rx_checks[] = {
+      HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+    static const RxCheck hyundai_canfd_angle_long_hands_off_rx_checks[] = {
+      HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x161, 2, 32, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+    const bool hands_off_clear = hyundai_canfd_stock_hands_off_clear_enabled();
+    if (safety_setup.hyundai_longitudinal && hands_off_clear) {
+      ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_long_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
+    } else if (safety_setup.hyundai_longitudinal) {
       ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_long_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
+    } else if (hands_off_clear) {
+      ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_TX_MSGS);
     } else {
       ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_TX_MSGS);
     }
