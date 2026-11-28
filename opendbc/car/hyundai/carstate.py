@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.stock_hda_road import lfa_frames
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 
@@ -390,6 +391,7 @@ class CarState(CarStateBase):
       self.ccnc_161_nanos = cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"]
       # KOVA: stock camera LFA (hands-off warning) and the car's navigation road info, copied (stock_hda_road.py)
       self.lfa_stock = copy.copy(cp_cam.vl["LFA"])
+      self.lfa_stock_frames = lfa_frames(cp_cam.vl_all["LFA"], cp_cam.vl["LFA"])
       self.lfa_stock_nanos = cp_cam.ts_nanos["LFA"]["COUNTER"]
       self.nav_road = copy.copy(cp.vl["NAV_0x4A3"])
       self.nav_road_nanos = cp.ts_nanos["NAV_0x4A3"]["LINK_CLASS"]

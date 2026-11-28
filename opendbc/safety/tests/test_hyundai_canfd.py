@@ -1623,7 +1623,93 @@ class StockHandsOffClearBase(HyundaiAlwaysOnLateralBase):
     self._hands_off_on()
     self.safety.set_controls_allowed(True)
     self._lfa_cycles(1, 5)
-    self.assertEqual(self._lfa_cycles(6, 4, send=False), [(False, None)] + [(True, None)] * 3)
+    # two stock frames wait for their copies, the third goes out stock and so does every next one
+    self.assertEqual(self._lfa_cycles(6, 4, send=False), [(False, None)] * 2 + [(True, None)] * 2)
+    self.assertFalse(self._lfa_copy(9 * self.LFA_PERIOD_US + 1000, self._lfa_values(6)))
+    self.assertFalse(self._lfa_copy(9 * self.LFA_PERIOD_US + 2000, self._lfa_values(7)))
+
+  def _lfa_burst(self, start, n, gap_us=1000, **stock):
+    # n stock frames before the host copy of the first one (several frames in one pandad read)
+    self._lfa_cycles(1, start - 1, sound=0, warning=0)
+    t = start * self.LFA_PERIOD_US
+    forwarded = [self._lfa_stock(t + i * gap_us, self._lfa_values(start + i, sound=1, warning=5, **stock)) for i in range(n)]
+    return t + n * gap_us + self.LFA_HOST_DELAY_US, forwarded
+
+  def test_lfa_two_stock_frames_together(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    t, forwarded = self._lfa_burst(5, 2)
+    self.assertEqual(forwarded, [False, False])
+    # one copy each, in the stock order (COUNTER), then nothing more
+    self.assertTrue(self._lfa_copy(t, self._lfa_values(5)))
+    self.assertTrue(self._lfa_copy(t + 100, self._lfa_values(6)))
+    self.assertFalse(self._lfa_copy(t + 200, self._lfa_values(6)))
+    self.assertFalse(self._lfa_copy(t + 300, self._lfa_values(5)))
+    # back to one frame and one copy
+    self.assertEqual(self._lfa_cycles(8, 5), [(False, True)] * 5)
+
+  def test_lfa_two_stock_frames_copies_in_order(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    t, forwarded = self._lfa_burst(5, 2)
+    self.assertEqual(forwarded, [False, False])
+    self.assertFalse(self._lfa_copy(t, self._lfa_values(6)))  # the newer copy first: not the oldest held frame
+    self.assertTrue(self._lfa_copy(t + 100, self._lfa_values(5)))
+    self.assertTrue(self._lfa_copy(t + 200, self._lfa_values(6)))
+
+  def test_lfa_two_stock_frames_each_copy_checked(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    for second in ({"LKA_SysWrn": 3}, {"LKA_HndsoffSnd": 2}, {"StrTqReqVal": -1000}, {"LKA_RcgSta": 2}, {"COUNTER": 5}):
+      self._reset_safety_hooks()
+      self._after_safety_reset()
+      self.safety.set_controls_allowed(True)
+      t, forwarded = self._lfa_burst(5, 2)
+      self.assertEqual(forwarded, [False, False])
+      self.assertTrue(self._lfa_copy(t, self._lfa_values(5)))
+      self.assertFalse(self._lfa_copy(t + 100, self._lfa_values(6, **second)), second)
+    # bad checksum on the second copy
+    self._reset_safety_hooks()
+    self._after_safety_reset()
+    self.safety.set_controls_allowed(True)
+    t, _ = self._lfa_burst(5, 2)
+    self.assertTrue(self._lfa_copy(t, self._lfa_values(5)))
+    msg = self.packer.make_can_msg_safety("LFA", 0, self._lfa_values(6))
+    msg[0].data[0] ^= 0xFF
+    self.safety.set_timer(t + 100)
+    self.assertFalse(self._tx(msg))
+
+  def test_lfa_three_stock_frames_together(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    t, forwarded = self._lfa_burst(5, 3)
+    # only two frames wait: the third goes out stock, the held two are dropped and their copies blocked
+    self.assertEqual(forwarded, [False, False, True])
+    for counter in (5, 6, 7):
+      self.assertFalse(self._lfa_copy(t + counter, self._lfa_values(counter)))
+    # the valid copy of the newest frame (7) marks the host as back: the next frame waits for its copy again
+    self.assertEqual(self._lfa_cycles(8, 3), [(False, True)] * 3)
+
+  def test_lfa_two_stock_frames_control_lost_between(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    self._lfa_cycles(1, 4, sound=0, warning=0)
+    t = 5 * self.LFA_PERIOD_US
+    self.assertFalse(self._lfa_stock(t, self._lfa_values(5, sound=1, warning=5)))
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._lfa_stock(t + 1000, self._lfa_values(6, sound=1, warning=5)))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._lfa_copy(t + 4000, self._lfa_values(5)))
+    self.assertFalse(self._lfa_copy(t + 4100, self._lfa_values(6)))
+
+  def test_lfa_two_stock_frames_need_flag(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD):
+      self._hands_off_on(alt_exp)
+      self.safety.set_controls_allowed(True)
+      t, forwarded = self._lfa_burst(5, 2)
+      self.assertEqual(forwarded, [True, True])
+      self.assertFalse(self._lfa_copy(t, self._lfa_values(5)))
+      self.assertFalse(self._lfa_copy(t + 100, self._lfa_values(6)))
 
   def test_lfa_stale_host_copy(self):
     self._hands_off_on()

@@ -15,10 +15,13 @@ Hands-off warning (ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR, setting steerin
 stock camera keeps its own hands-off timer while openpilot steers and asks the cluster for the warning in LFA 0x12A
 (LKA_SysWrn 4/5, LKA_HndsoffSnd 1) about 0.07-0.09 s before CCNC_0x161 ALERTS_2 1/2 (rlogs: 8 of 8 warnings, all while
 openpilot steered). While CC.latActive a copy of each new stock LFA frame goes to the car with only LKA_HndsoffSnd cleared and
-LKA_SysWrn 4-6 cleared; COUNTER, StrTqReqVal, lane, FCA and ELK signals stay stock, the checksum is recomputed. The CCNC_0x161
+LKA_SysWrn 4-6 cleared; COUNTER, StrTqReqVal, lane, FCA and ELK signals stay stock, the checksum is recomputed. Every stock
+frame read in this controller frame gets its copy, in the stock order: in 1.9% of the reads two LFA frames came together
+and before only the newest was copied, so the older one reached the car with the warning (111 of 2,087 warning frames). The CCNC_0x161
 ALERTS_2 removal (create_ccnc_hands_on_cleared) stays as it is. openpilot's own driver monitoring alerts are not touched.
 
 panda (hyundai_canfd.h) holds a stock frame back only while a fresh valid host copy replaces it and forwards stock otherwise.
+For LFA it holds up to the two newest stock frames, each copy must match the oldest held frame.
 """
 from opendbc.car.hyundai.stock_hda_sync import stock_hda_sync_supported
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -61,6 +64,14 @@ def create_nav_road_highway(packer, CAN, nav):
   if values["LINK_CLASS"] != NAV_LINK_CLASS_NONE:
     values["LINK_CLASS"] = NAV_LINK_CLASS_HIGHWAY
   return packer.make_can_msg(NAV_MSG, CAN.CAM, values)
+
+
+def lfa_frames(vl_all_lfa, vl_lfa) -> list[dict]:
+  """Every LFA frame read in the last CANParser update, oldest first (the newest values if none were read)."""
+  n = len(vl_all_lfa.get("COUNTER", ()))
+  if n == 0:
+    return [dict(vl_lfa)]
+  return [{name: vals[i] for name, vals in vl_all_lfa.items() if len(vals) == n} for i in range(n)]
 
 
 def create_lfa_hands_off_cleared(packer, CAN, lfa):

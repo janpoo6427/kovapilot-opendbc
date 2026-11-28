@@ -378,9 +378,9 @@ typedef struct {
   bool hyundai_nav_stock_pending;   // the last stock 0x4A3 from the car was held back and waits for its host copy
   bool hyundai_lfa_host_seen;       // host sent a valid LFA 0x12A copy and has not fallen behind since
   uint32_t hyundai_lfa_host_ts;     // last valid host LFA 0x12A copy
-  bool hyundai_lfa_stock_pending;   // the last stock LFA 0x12A from the camera was held back and waits for its host copy
-  uint8_t hyundai_lfa_stock[16];    // last stock LFA 0x12A frame from the camera
-  bool hyundai_lfa_stock_valid;
+  uint8_t hyundai_lfa_stock_held;   // newest stock LFA 0x12A frames from the camera held back for their host copies (0-2)
+  uint8_t hyundai_lfa_stock[2][16]; // last two stock LFA 0x12A frames from the camera, [0] the newest
+  uint8_t hyundai_lfa_stock_count;  // stock LFA 0x12A frames received, up to 2
   bool hyundai_pedal_resume_blocked;  // CANCEL pressed since the last SET/RES; blocks pedal resume
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:

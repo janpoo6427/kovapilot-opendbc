@@ -56,6 +56,9 @@ static unsigned int hyundai_canfd_get_lka_addr(void) {
 #define HYUNDAI_CANFD_NAV_HOST_MAX_AGE_US 300000U
 // The stock camera sends LFA 0x12A at 100 Hz: a host copy older than this no longer replaces the stock frame
 #define HYUNDAI_CANFD_LFA_HOST_MAX_AGE_US 50000U
+// At most this many newest stock LFA 0x12A frames wait for their host copies: the camera can send two frames before
+// the host copy of the first arrives (two frames in one pandad read)
+#define HYUNDAI_CANFD_LFA_MAX_HELD 2U
 
 static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
   uint8_t ret = 0;
@@ -114,10 +117,14 @@ static bool hyundai_canfd_nav_road_copy(const CANPacket_t *msg) {
   return ((msg->data[0] & 0x7U) == 1U) || no_road_info;
 }
 
-// The host LFA 0x12A copy may differ from the last stock camera frame only in CHECKSUM (bytes 0-1, checked on its own),
+// The host LFA 0x12A copy may differ from its stock camera frame only in CHECKSUM (bytes 0-1, checked on its own),
 // LKA_HndsoffSnd (byte 4 bits 2-3), only cleared to 0, and LKA_SysWrn (byte 7 bits 4-7), only cleared to 0 from a
 // hands-off warning (4-6). The COUNTER, the steering torque request, lane, FCA and ELK signals stay stock.
+// Its stock frame is the oldest held-back frame (the held frames are always the newest ones, so copies go out in the
+// stock order), or the newest stock frame when none is held.
 static bool hyundai_canfd_lfa_hands_off_copy(const CANPacket_t *msg) {
+  const uint8_t held = safety.hyundai_lfa_stock_held;
+  const uint8_t ref = (held > 0U) ? (uint8_t)(held - 1U) : 0U;
   uint8_t diff = 0U;
   for (uint8_t i = 2U; i < 16U; i++) {
     uint8_t mask = 0xFFU;
@@ -127,15 +134,15 @@ static bool hyundai_canfd_lfa_hands_off_copy(const CANPacket_t *msg) {
     if (i == 7U) {
       mask = 0x0FU;
     }
-    diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_lfa_stock[i]) & mask);
+    diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_lfa_stock[ref][i]) & mask);
   }
   const uint8_t sound = (msg->data[4] >> 2U) & 0x3U;
-  const uint8_t stock_sound = (safety.hyundai_lfa_stock[4] >> 2U) & 0x3U;
+  const uint8_t stock_sound = (safety.hyundai_lfa_stock[ref][4] >> 2U) & 0x3U;
   const uint8_t warning = msg->data[7] >> 4U;
-  const uint8_t stock_warning = safety.hyundai_lfa_stock[7] >> 4U;
+  const uint8_t stock_warning = safety.hyundai_lfa_stock[ref][7] >> 4U;
   const bool sound_ok = (sound == stock_sound) || (sound == 0U);
   const bool warning_ok = (warning == stock_warning) || ((warning == 0U) && (stock_warning >= 4U) && (stock_warning <= 6U));
-  return safety.hyundai_lfa_stock_valid && (diff == 0U) && sound_ok && warning_ok;
+  return (safety.hyundai_lfa_stock_count > ref) && (diff == 0U) && sound_ok && warning_ok;
 }
 
 static bool hyundai_canfd_pedal_resume_enabled(void) {
@@ -190,9 +197,12 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   // RX checked only with ALT_EXP_STOCK_HANDS_OFF_CLEAR (see hyundai_canfd_init)
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x12AU, 2U, 16U)) {
     for (uint8_t i = 0U; i < 16U; i++) {
-      safety.hyundai_lfa_stock[i] = msg->data[i];
+      safety.hyundai_lfa_stock[1][i] = safety.hyundai_lfa_stock[0][i];
+      safety.hyundai_lfa_stock[0][i] = msg->data[i];
     }
-    safety.hyundai_lfa_stock_valid = true;
+    if (safety.hyundai_lfa_stock_count < 2U) {
+      safety.hyundai_lfa_stock_count++;
+    }
   }
 
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xCBU, 2U)) {
@@ -497,7 +507,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   }
 
   // LFA 0x12A (stock camera to car): the host copy with only the hands-off sound and warning cleared goes out only in
-  // place of the stock frame that the forwarding hook held back for it, once, while lateral control is allowed
+  // place of the oldest stock frame that the forwarding hook held back for it, once, while lateral control is allowed
   // (ALT_EXP_STOCK_HANDS_OFF_CLEAR). Angle steering never sends its own 0x12A steering command.
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x12AU, 0U)) {
     const bool valid_copy = hyundai_canfd_stock_hands_off_clear_enabled() && lateral_controls_allowed() &&
@@ -507,10 +517,10 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       safety.hyundai_lfa_host_seen = true;
       safety.hyundai_lfa_host_ts = safety_ts;
     }
-    if (!valid_copy || !safety.hyundai_lfa_stock_pending) {
+    if (!valid_copy || (safety.hyundai_lfa_stock_held == 0U)) {
       tx = false;
     } else {
-      safety.hyundai_lfa_stock_pending = false;
+      safety.hyundai_lfa_stock_held--;
     }
   }
 
@@ -602,13 +612,19 @@ static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
     safety.hyundai_nav_stock_pending = block_msg;
   }
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 2) && (addr == 0x12A)) {
-    if (safety.hyundai_lfa_stock_pending) {
+    if (safety.hyundai_lfa_stock_held >= HYUNDAI_CANFD_LFA_MAX_HELD) {
+      // the host fell more than two frames behind: the held frames are dropped, stock until a new host copy arrives
       safety.hyundai_lfa_host_seen = false;
     }
     const bool host_fresh = safety.hyundai_lfa_host_seen &&
                             (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfa_host_ts) < HYUNDAI_CANFD_LFA_HOST_MAX_AGE_US);
     block_msg = host_fresh && lateral_controls_allowed() && hyundai_canfd_stock_hands_off_clear_enabled();
-    safety.hyundai_lfa_stock_pending = block_msg;
+    // a forwarded stock frame drops the held ones: their late copies no longer match and stay blocked
+    if (block_msg) {
+      safety.hyundai_lfa_stock_held++;
+    } else {
+      safety.hyundai_lfa_stock_held = 0U;
+    }
   }
   return block_msg;
 }

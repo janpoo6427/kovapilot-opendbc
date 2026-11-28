@@ -82,7 +82,7 @@ class TestStockHdaRoadMessages(unittest.TestCase):
 
 
 class TestStockHdaRoadCarController(unittest.TestCase):
-  def _drive(self, alt_exp, lat_active=True, long=True, nav=True, frames=100):
+  def _drive(self, alt_exp, lat_active=True, long=True, nav=True, frames=100, lfa_frames=0):
     from opendbc.car.hyundai.carcontroller import CarController
     from opendbc.car.hyundai.tests.test_hyundai import TestHyundaiFingerprint
     CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, TestHyundaiFingerprint._ioniq9_fingerprint(), TestHyundaiFingerprint._ioniq9_fw(),
@@ -97,6 +97,8 @@ class TestStockHdaRoadCarController(unittest.TestCase):
       cruise_buttons=[0], main_buttons=[0], lda_button=0, buttons_counter=6,
       lfa_stock={"COUNTER": 3, "LKA_HndsoffSnd": 1, "LKA_SysWrn": 4, "StrTqReqVal": -1024}, lfa_stock_nanos=0,
       nav_road={"LINK_CLASS": 0, "BYTE0_REST": 8, **{f"BYTE{i}": 0 for i in range(1, 8)}}, nav_road_nanos=0)
+    if lfa_frames:
+      CS.lfa_stock_frames = [{**CS.lfa_stock, "COUNTER": 3 + i} for i in range(lfa_frames)]
     hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False)
     CC = SimpleNamespace(enabled=lat_active, latActive=lat_active, cruiseControl=SimpleNamespace(override=False))
     sent = {0x12A: [], 0x4A3: []}
@@ -123,6 +125,25 @@ class TestStockHdaRoadCarController(unittest.TestCase):
     self.assertEqual((len(sent[0x12A]), len(sent[0x4A3])), (100, 0))
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.DEFAULT)
     self.assertEqual(sent, {0x12A: [], 0x4A3: []})
+
+  def test_lfa_frames_every_frame_in_order(self):
+    packer = CANPacker(DBC[CAR.HYUNDAI_IONIQ_9][Bus.pt])
+    cp = CANParser(DBC[CAR.HYUNDAI_IONIQ_9][Bus.pt], [("LFA", float("nan"))], 2)
+    frames = [packer.make_can_msg("LFA", 2, {"COUNTER": c, "LKA_HndsoffSnd": c % 2, "LKA_SysWrn": 4}) for c in (7, 8)]
+    cp.update([(1_000_000, [(addr, bytes(dat), bus) for addr, dat, bus in frames])])
+    out = hr.lfa_frames(cp.vl_all["LFA"], cp.vl["LFA"])
+    self.assertEqual([(f["COUNTER"], f["LKA_HndsoffSnd"]) for f in out], [(7, 1), (8, 0)])
+    self.assertEqual(out[-1], dict(cp.vl["LFA"]))
+    cp.update([(2_000_000, [])])
+    self.assertEqual(hr.lfa_frames(cp.vl_all["LFA"], cp.vl["LFA"]), [dict(cp.vl["LFA"])])
+
+  def test_hands_off_copy_for_every_frame(self):
+    from opendbc.car.hyundai.carcontroller import CarController
+    controller, _ = self._drive(ROAD | HANDS_OFF, frames=1)
+    assert isinstance(controller, CarController)
+    _, sent = self._drive(ROAD | HANDS_OFF, frames=10, lfa_frames=2)
+    counters = [_decode("LFA", 0, dat, 0x12A)[0]["COUNTER"] for _, _, dat in sent[0x12A]]
+    self.assertEqual(counters, [3, 4] * 10)
 
   def test_hands_off_copy_only_while_steering(self):
     _, sent = self._drive(ROAD | HANDS_OFF, lat_active=False)

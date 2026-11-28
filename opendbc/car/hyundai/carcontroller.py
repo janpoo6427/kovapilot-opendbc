@@ -465,11 +465,13 @@ class CarController(CarControllerBase):
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
-      # hands-off warning, and with openpilot longitudinal one copy of each new navigation road info frame with the
-      # highway road class. CarParams.alternativeExperience is read here: the host sets it after the controller exists.
+      # hands-off warning (every frame read in this controller frame, in the stock order), and with openpilot
+      # longitudinal one copy of each new navigation road info frame with the highway road class.
+      # CarParams.alternativeExperience is read here: the host sets it after the controller exists.
       lfa_nanos = getattr(CS, "lfa_stock_nanos", 0)
       if CC.latActive and stock_hands_off_clear_enabled(self.CP) and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
-        can_sends.append(create_lfa_hands_off_cleared(self.packer, self.CAN, CS.lfa_stock))
+        for lfa in getattr(CS, "lfa_stock_frames", None) or [CS.lfa_stock]:
+          can_sends.append(create_lfa_hands_off_cleared(self.packer, self.CAN, lfa))
       self.lfa_stock_nanos_last = lfa_nanos
       nav_nanos = getattr(CS, "nav_road_nanos", 0)
       if stock_hda_road_enabled(self.CP) and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
