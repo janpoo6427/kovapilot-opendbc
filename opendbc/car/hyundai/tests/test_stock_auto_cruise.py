@@ -370,7 +370,9 @@ class TestStockAutoCruiseCarController(unittest.TestCase):
       lfa_alt={}, mdps={"COUNTER": 0, "MDPS_ADASAciActvSta_Lv2": 1, "MDPS_ADAS_AciFltSig_Lv2": 0},
       cruise_info={"COUNTER": 0x20, "MainMode_ACC": 1}, ccnc_161={"LFA_ICON": 0}, ccnc_161_nanos=5_000_000_000,
       cruise_buttons=[0], main_buttons=[0], lda_button=0, buttons_counter=6)
-    hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False)
+    hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False,
+                                  leftLaneLineSeen=False, rightLaneLineSeen=False, leftLaneChangeAvailable=False,
+                                  rightLaneChangeAvailable=False)
     CC = SimpleNamespace(enabled=False, latActive=False, cruiseControl=SimpleNamespace(override=False), hudControl=hud_control)
     sent = []
     for frame in range(frames):

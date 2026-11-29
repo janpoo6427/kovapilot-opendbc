@@ -113,6 +113,15 @@ static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
   return hyundai_canfd_buttons_other_bits_idle(msg) && ((msg->data[2] == 0x08U) || (msg->data[2] == 0x80U));
 }
 
+// ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal: the idle driver frame with SET (CRUISE_BUTTONS 2) only while controls
+// are allowed. It takes the camera cruise out of standby (ACCMode 4 after a brake) so the cluster HDA icon is green again
+// while openpilot drives (rlog 000007ab 2026-11-29: a driver SET did this in 0.2 s). With openpilot longitudinal panda sends
+// its own SCC_CONTROL to the car (relay checked), so the camera cruise state only draws the cluster; the copy goes to the
+// camera bus only and is not a driver button for the rx hook (car bus).
+static bool hyundai_canfd_stock_hda_set_press(const CANPacket_t *msg) {
+  return hyundai_canfd_buttons_other_bits_idle(msg) && (msg->data[2] == HYUNDAI_BTN_SET) && safety.controls_allowed;
+}
+
 // ALT_EXP_STOCK_AUTO_CRUISE: only with stock longitudinal (angle steering, see hyundai_canfd_tx_hook)
 static bool hyundai_canfd_stock_auto_cruise_enabled(void) {
   return !safety_setup.hyundai_longitudinal &&
@@ -615,7 +624,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     // longitudinal (bus 2 only, see the TX lists), never cancel or resume
     if (safety_setup.hyundai_canfd_angle_steering) {
       const bool hda_press = safety_setup.hyundai_longitudinal && hyundai_canfd_stock_hda_sync_enabled() &&
-                             hyundai_canfd_stock_hda_button_press(msg);
+                             (hyundai_canfd_stock_hda_button_press(msg) || hyundai_canfd_stock_hda_set_press(msg));
       const bool auto_cruise_press = hyundai_canfd_stock_auto_cruise_enabled() && hyundai_canfd_stock_auto_cruise_press(msg);
       allowed = (hda_press || auto_cruise_press) && hyundai_canfd_stock_hda_press_copy(msg);
       // an accepted SET or MAIN copy is the recent cruise button for the camera cruise state rising, like the driver SET or

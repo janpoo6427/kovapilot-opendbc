@@ -7,6 +7,7 @@ from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.stock_hda_road import lfa_frames
+from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 
@@ -81,6 +82,8 @@ class CarState(CarStateBase):
     self.buttons_counter = 0
 
     self.cruise_info = {}
+    # KOVA: the driver turned the cruise MAIN off (driver_main_off_supported): cruise unavailable until the next MAIN press
+    self.driver_main_off = False
     self.lfa_alt = {}
     self.mdps = {}
     self.ccnc_161 = {}
@@ -404,6 +407,21 @@ class CarState(CarStateBase):
                         *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas})]
 
     ret.blockPcmEnable = not self.recent_button_interaction()
+
+    # KOVA: with openpilot longitudinal the driver MAIN press does not end openpilot cruise by itself (TCS ACCEnable stays 0),
+    # so the stock camera MAIN went off while openpilot kept driving and pedal resume and the MAIN sync turned it on again
+    # (IONIQ 9 rlog 000007ab 2026-11-29: 9 driver MAIN presses turned the camera MAIN off with openpilot engaged, none
+    # disengaged it; after one a brake and pedal resume engaged again and the camera MAIN was pressed on 1.5 s later).
+    # A driver MAIN press while the camera MAIN is on or openpilot cruise is engaged turns the cruise off: cruise is
+    # unavailable (openpilot disengages, pedal resume and the automatic cruise wait) until the driver presses MAIN again
+    # (vault 10-Rules/FEATURE_DEFINITIONS.md: the driver MAIN off always wins).
+    if driver_main_off_supported(self.CP):
+      if any(be.type == ButtonType.mainCruise and be.pressed for be in ret.buttonEvents):
+        self.driver_main_off = bool(int(self.cruise_info.get("MainMode_ACC", 0)) == 1 or ret.cruiseState.enabled)
+      if self.driver_main_off:
+        ret.cruiseState.available = False
+    else:
+      self.driver_main_off = False
 
     return ret
 

@@ -41,6 +41,19 @@ changes. The count belongs to one openpilot target value: driver presses and cam
 driver who keeps turning the camera MAIN or LFA on while openpilot is off gets at most MAX_TRIES * MAX_ROUNDS
 presses back and the two never keep toggling. No turn-on presses in P or R. The presses go to the camera bus only, so neither
 this CarState (car bus buttons) nor panda (car bus rx) reads them as driver buttons.
+
+The camera LFA follows openpilot lateral also after a driver LFA press while openpilot cruise keeps steering: the press
+turns always-on lateral off (vault 10-Rules/FEATURE_DEFINITIONS.md) but cruise still steers, and with the camera LFA off
+the camera leaves the cluster surrounding cars, the HDA icon and the LCA icons off (rlog 000007ab 2026-11-29: driver LFA
+presses at 109.6 s and 184.3 s with openpilot engaged, camera LFA, HDA and LCA off until the driver pressed LFA again).
+A driver MAIN press is the driver choice (CarState.driver_main_off makes the cruise unavailable, so openpilot disengages).
+
+After a brake the camera cruise goes to standby (SCC_CONTROL ACCMode 4, MAIN on) and draws the HDA icon gray; with openpilot
+cruise engaged again (pedal resume, automatic cruise, SET) it stayed in standby until a driver SET or MAIN press (rlog
+000007ab: brake at 304.3 s, pedal resume at 305.1 s, camera ACCMode 4 and HDA gray for 282 s, until the driver pressed
+MAIN off and on again at 586.6 s; a driver SET at 58.2 s brought ACCMode 1 and HDA green 0.2 s later). While openpilot cruise is engaged and the camera
+MAIN is on in standby, press SET (CRUISE_BUTTONS 2) towards the camera, like that driver SET. With openpilot longitudinal
+panda sends its own SCC_CONTROL to the car, so the camera cruise state only draws the cluster.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -79,6 +92,11 @@ def stock_hda_sync_supported(CP) -> bool:
               CP.openpilotLongitudinalControl)
 
 
+def driver_main_off_supported(CP) -> bool:
+  """The cars where a driver MAIN press turns openpilot cruise off (CarState.driver_main_off): the same cars as the sync."""
+  return stock_hda_sync_supported(CP)
+
+
 def stock_hda_sync_enabled(CP) -> bool:
   return stock_hda_sync_supported(CP) and bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
 
@@ -88,7 +106,8 @@ def next_button_counter(counter):
 
 
 SET = "set"
-# SET: CRUISE_BUTTONS SET_DECEL (2), used by stock_auto_cruise.py with stock longitudinal
+# SET: CRUISE_BUTTONS SET_DECEL (2), used by stock_auto_cruise.py with stock longitudinal and here for the camera standby
+CAMERA_STANDBY = 4  # SCC_CONTROL ACCMode 4: camera cruise MAIN on, not engaged (after a brake)
 BUTTON_SIGNALS = {MAIN: ("ADAPTIVE_CRUISE_MAIN_BTN", 1), LFA: ("LDA_BTN", 1), SET: ("CRUISE_BUTTONS", 2)}
 
 
@@ -149,7 +168,7 @@ class _Button:
 class StockHdaSync:
   def __init__(self, CP, always_on_lateral: bool):
     self.always_on_lateral = always_on_lateral
-    self.buttons = {MAIN: _Button(), LFA: _Button()}
+    self.buttons = {MAIN: _Button(), LFA: _Button(), SET: _Button()}
     self.lat_target = False
     self.lat_off_frame = None
     self.main_held = False      # MAIN stays on over a short disengagement
@@ -175,7 +194,10 @@ class StockHdaSync:
       return None
     if "MainMode_ACC" not in CS.cruise_info or "LFA_ICON" not in CS.ccnc_161:
       return None
-    return {MAIN: int(CS.cruise_info["MainMode_ACC"]) == 1, LFA: int(CS.ccnc_161["LFA_ICON"]) != 0}
+    main = int(CS.cruise_info["MainMode_ACC"]) == 1
+    # SET: the camera cruise is not in standby (MAIN off, engaged or overridden); only standby is pressed (see targets)
+    return {MAIN: main, LFA: int(CS.ccnc_161["LFA_ICON"]) != 0,
+            SET: not (main and int(CS.cruise_info.get("ACCMode", 0)) == CAMERA_STANDBY)}
 
   def targets(self, frame, CC, CS, driver_recent=False):
     long_on = bool(CC.enabled)
@@ -212,7 +234,7 @@ class StockHdaSync:
     self.lat_target = lat_on
     if LFA_OFF_WITH_LONG:
       lat_on = lat_on and bool(CC.enabled)
-    return {MAIN: long_on, LFA: lat_on}
+    return {MAIN: long_on, LFA: lat_on, SET: bool(CC.enabled)}
 
   def update(self, frame, CC, CS, now_nanos):
     """Returns MAIN, LFA or None: the button to press towards the camera in this frame."""
@@ -245,7 +267,7 @@ class StockHdaSync:
     # DRIVER_HOLDOFF_S, within the per-target press limit.
     for b in self.buttons.values():
       if b.driver_check:
-        if b.target and b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
+        if b is not self.buttons[LFA] and b.target and b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
           b.driver_owned = True
         b.driver_check = False
 
@@ -265,11 +287,14 @@ class StockHdaSync:
     stable = self._frames(TARGET_STABLE_S)
     turn_on_blocked = CS.out.gearShifter in (GearShifter.park, GearShifter.reverse)
     # the other button first after a press, so a camera that ignores one button does not starve the other
-    for name in ((LFA, MAIN) if self.last_button == MAIN else (MAIN, LFA)):
+    for name in ((LFA, MAIN, SET) if self.last_button == MAIN else (MAIN, LFA, SET)):
       b = self.buttons[name]
       if b.mismatch_frame is None or frame - b.target_frame < stable or frame - b.mismatch_frame < stable:
         continue
       if b.target and turn_on_blocked:
+        continue
+      # SET only brings the camera cruise out of standby while openpilot cruise is engaged, never turns anything off
+      if name == SET and (not b.target or not camera[MAIN]):
         continue
       if frame < b.next_frame or b.rounds >= MAX_ROUNDS or b.driver_owned:
         continue

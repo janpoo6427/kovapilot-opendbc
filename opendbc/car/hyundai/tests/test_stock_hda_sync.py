@@ -23,6 +23,7 @@ class FakeCamera:
     self.delay = {hs.MAIN: main_delay, hs.LFA: lfa_delay}
     self.reacts = reacts
     self.pending = []
+    self.acc_mode: int | None = None  # SCC_CONTROL ACCMode, only StandbyCamera draws it
 
   def press(self, frame, button):
     if self.reacts and button in self.delay:
@@ -80,6 +81,88 @@ class Drive:
 
   def names(self):
     return [b for _, b in self.ours]
+
+
+class StandbyCamera(FakeCamera):
+  """The camera cruise after a brake: MAIN on, ACCMode 4 (standby). A SET press engages it 0.2 s later (rlog 000007ab)."""
+  def __init__(self, acc_mode: int = 4, reacts_to_set=True, **kwargs):
+    super().__init__(main=True, lfa=True, **kwargs)
+    self.acc_mode = acc_mode
+    self.reacts_to_set = reacts_to_set
+    self.set_pending = []
+
+  def press(self, frame, button):
+    if button == hs.SET:
+      if self.reacts_to_set:
+        self.set_pending.append(frame + 20)
+    else:
+      super().press(frame, button)
+
+  def step(self, frame):
+    super().step(frame)
+    if any(f <= frame for f in self.set_pending):
+      self.set_pending = [f for f in self.set_pending if f > frame]
+      if self.state[hs.MAIN]:
+        self.acc_mode = 1
+    if not self.state[hs.MAIN]:
+      self.acc_mode = 0
+
+
+class StandbyDrive(Drive):
+  def cs(self):
+    cs = super().cs()
+    cs.cruise_info["ACCMode"] = self.camera.acc_mode
+    return cs
+
+
+class TestStockHdaSyncStandby(unittest.TestCase):
+  def test_set_press_brings_camera_out_of_standby(self):
+    d = StandbyDrive(always_on_lateral=True, camera=StandbyCamera())
+    d.enabled = d.lat_active = True  # pedal resume engaged again after the brake, camera still in standby
+    d.run(10)
+    self.assertEqual(d.names(), [hs.SET])
+    self.assertEqual(d.camera.acc_mode, 1)
+    self.assertGreaterEqual(d.ours[0][0], int(hs.TARGET_STABLE_S * 100))
+
+  def test_no_set_press_while_openpilot_cruise_off(self):
+    # always-on lateral alone (after the brake): the camera standby is right, no SET
+    d = StandbyDrive(always_on_lateral=True, camera=StandbyCamera())
+    d.lat_active = True
+    d.run(60)
+    self.assertNotIn(hs.SET, d.names())
+
+  def test_no_set_press_with_camera_main_off(self):
+    # the camera MAIN off: MAIN first (the IONIQ 9 MAIN press engages the camera cruise), never SET
+    d = StandbyDrive(camera=StandbyCamera())
+    d.camera.state[hs.MAIN] = False
+    d.camera.acc_mode = 0
+    d.enabled = d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN])
+
+  def test_no_set_press_when_camera_engaged(self):
+    for acc_mode in (1, 2):  # engaged, overridden by the accelerator
+      d = StandbyDrive(camera=StandbyCamera(acc_mode=acc_mode))
+      d.enabled = d.lat_active = True
+      d.run(60)
+      self.assertEqual(d.ours, [], acc_mode)
+
+  def test_set_press_limit_when_camera_never_reacts(self):
+    d = StandbyDrive(camera=StandbyCamera(reacts_to_set=False))
+    d.enabled = d.lat_active = True
+    d.run(120)
+    self.assertEqual(d.names(), [hs.SET] * (hs.MAX_TRIES * hs.MAX_ROUNDS))
+
+  def test_no_set_press_while_driver_presses(self):
+    d = StandbyDrive(camera=StandbyCamera(reacts_to_set=False))
+    d.enabled = d.lat_active = True
+    d.driver_press("set", lambda: None)  # a driver button: no press during it and DRIVER_HOLDOFF_S after
+    assert d.driver is not None
+    release = d.driver[1]
+    d.run(10)
+    self.assertTrue(d.ours)
+    for frame, _ in d.ours:
+      self.assertGreaterEqual(frame - release, int(hs.DRIVER_HOLDOFF_S * 100))
 
 
 class TestStockHdaSync(unittest.TestCase):
@@ -310,12 +393,43 @@ class TestStockHdaSync(unittest.TestCase):
     frames = [f for f, _ in d.ours]
     self.assertGreaterEqual(frames[hs.MAX_TRIES] - frames[hs.MAX_TRIES - 1], int(hs.BACKOFF_S * 100))
 
-  def test_driver_choice_while_openpilot_on_is_kept(self):
+  def test_driver_lfa_off_while_cruise_steers_is_pressed_on_again(self):
+    # rlog 000007ab: a driver LFA press with openpilot engaged turned always-on lateral and the camera LFA off while cruise
+    # kept steering, and the camera left the cluster HDA, LCA icons and surrounding cars off. The camera LFA follows
+    # openpilot lateral: pressed on again once after the driver holdoff.
     d = Drive()
     d.enabled = d.lat_active = True
     d.run(10)
     d.ours.clear()
     d.driver_press(hs.LFA, lambda: None)  # driver turns the camera LFA off, openpilot keeps steering
+    assert d.driver is not None
+    release = d.driver[1]
+    d.run(60)
+    self.assertEqual(d.names(), [hs.LFA])
+    self.assertTrue(d.camera.state[hs.LFA])
+    self.assertGreaterEqual(d.ours[0][0] - release, int((hs.DRIVER_HOLDOFF_S + hs.TARGET_STABLE_S) * 100) - 1)
+
+  def test_driver_main_choice_while_openpilot_on_is_kept(self):
+    # MAIN stays the driver choice (CarState.driver_main_off then makes cruise unavailable, so openpilot disengages)
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.driver_press(hs.MAIN, lambda: None)
+    d.run(60)
+    self.assertEqual(d.ours, [])
+    self.assertFalse(d.camera.state[hs.MAIN])
+
+  def test_driver_lfa_off_while_always_on_alone_turns_both_off(self):
+    # always-on lateral alone: the LFA press turns openpilot lateral off too, nothing to press
+    d = Drive(always_on_lateral=True)
+    d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+
+    def off():
+      d.lat_active = False
+    d.driver_press(hs.LFA, off)
     d.run(60)
     self.assertEqual(d.ours, [])
     self.assertFalse(d.camera.state[hs.LFA])
@@ -395,7 +509,9 @@ class TestStockHdaSyncCarController(unittest.TestCase):
       lfa_alt={}, mdps={"COUNTER": 0, "MDPS_ADASAciActvSta_Lv2": 1, "MDPS_ADAS_AciFltSig_Lv2": 0},
       cruise_info={"COUNTER": 0x20, "MainMode_ACC": 0}, ccnc_161={"LFA_ICON": 0}, ccnc_161_nanos=5_000_000_000,
       cruise_buttons=[0], main_buttons=[0], lda_button=0, buttons_counter=6)
-    hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False)
+    hud_control = SimpleNamespace(leadDistanceBars=2, setSpeed=20.0, leadVisible=False, navigationActive=False,
+                                  leftLaneLineSeen=False, rightLaneLineSeen=False, leftLaneChangeAvailable=False,
+                                  rightLaneChangeAvailable=False)
     CC = SimpleNamespace(enabled=True, latActive=True, cruiseControl=SimpleNamespace(override=False))
     sent = []
     for frame in range(frames):

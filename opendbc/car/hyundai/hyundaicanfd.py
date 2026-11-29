@@ -127,9 +127,32 @@ CCNC_DISTANCE_LEAD_FOLLOWED = 2
 CCNC_NAV_ICON_ACTIVE = 2
 CCNC_NAV_ICON_READY = 1
 
+# CCNC_0x161 LANELINE_LEFT / LANELINE_RIGHT (DBC VAL_ 353: 0 GRAY, 1 HIDDEN, 2 WHITE, 4 ORANGE, 6 GREEN) and
+# LCA_LEFT_ICON / LCA_RIGHT_ICON (0 HIDDEN, 1 GRAY, 2 GREEN, 4 WHITE). The IONIQ 9 stock camera drew the lane lines gray (0)
+# or white (2) and the LCA icons gray (1) with its HDA on, never green (rlog 000007ab 2026-11-29, 10 segments: lane lines
+# 0 or 2 only, LCA icons 0 or 1 only; the left line gray in 11,005 frames with the model seeing it at 0.9 or more).
+# carrot-wip befd9965 (hyundaicanfd.py create_ccnc_messages) sends the same codes to the IONIQ 9: line 2 white when the
+# line is seen, 6 green when the model allows a lane change there, 0 when not seen; LCA icon 2 green, 1 gray with a car in
+# the blind spot. While openpilot steers the copy shows openpilot's view (janpoo 11/29 17:44): not seen gray, seen white,
+# lane change allowed to that side green; LCA icon green when a lane change to that side is allowed, else gray.
+CCNC_LANE_LINE_UNSEEN = 0
+CCNC_LANE_LINE_SEEN = 2
+CCNC_LANE_LINE_CHANGE = 6
+CCNC_LCA_ICON_BLOCKED = 1
+CCNC_LCA_ICON_AVAILABLE = 2
+
+
+def ccnc_lane_line(seen, change_available):
+  return CCNC_LANE_LINE_CHANGE if change_available else CCNC_LANE_LINE_SEEN if seen else CCNC_LANE_LINE_UNSEEN
+
+
+def ccnc_lca_icon(change_available):
+  return CCNC_LCA_ICON_AVAILABLE if change_available else CCNC_LCA_ICON_BLOCKED
+
 
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
-                                 cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False):
+                                 cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
+                                 lanes=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -155,6 +178,13 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
     values["NAV_ICON"] = CCNC_NAV_ICON_ACTIVE if navigation_active else CCNC_NAV_ICON_READY
   if lateral_active:
     values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
+    # lanes: (left seen, right seen, left lane change allowed, right lane change allowed), see CCNC_LANE_LINE_*
+    if lanes is not None:
+      left_seen, right_seen, left_change, right_change = lanes
+      values["LANELINE_LEFT"] = ccnc_lane_line(left_seen, left_change)
+      values["LANELINE_RIGHT"] = ccnc_lane_line(right_seen, right_change)
+      values["LCA_LEFT_ICON"] = ccnc_lca_icon(left_change)
+      values["LCA_RIGHT_ICON"] = ccnc_lca_icon(right_change)
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)

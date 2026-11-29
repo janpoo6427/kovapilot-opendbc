@@ -1333,7 +1333,8 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
 
   def _press(self, t_us, counter=0, button="ADAPTIVE_CRUISE_MAIN_BTN"):
     self.safety.set_timer(t_us)
-    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, **{button: 1}))
+    value = Buttons.SET if button == "CRUISE_BUTTONS" else 1
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, **{button: value}))
 
   def test_stock_hda_main_lfa_press_allowed(self):
     t = 0
@@ -1488,6 +1489,57 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     self.assertFalse(self._press(25000, counter=2, button="LDA_BTN"))
     self.assertTrue(self._driver(5000 + HYUNDAI_HDA_PRESS_HOLD_US, counter=2))  # the refused copy holds nothing back
     self.assertTrue(self._press(50000, counter=3))
+
+  def test_stock_hda_set_press_only_with_controls(self):
+    # SET towards the camera (its cruise standby after a brake) only while controls are allowed (kova_cluster_1129)
+    t = 0
+    self._driver(t)
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for counter in range(16):
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        self.assertEqual(self._press(t, counter, "CRUISE_BUTTONS"), controls_allowed, (controls_allowed, counter))
+    self.safety.set_controls_allowed(True)
+    for bad in (_hda_btn(self.packer, CRUISE_BUTTONS=Buttons.SET, ADAPTIVE_CRUISE_MAIN_BTN=1),
+                _hda_btn(self.packer, CRUISE_BUTTONS=Buttons.SET, LDA_BTN=1),
+                _hda_btn(self.packer, CRUISE_BUTTONS=Buttons.SET, SET_ME_1=0),
+                _hda_btn(self.packer, CRUISE_BUTTONS=Buttons.SET, LEFT_PADDLE=1),
+                _hda_btn(self.packer, CRUISE_BUTTONS=Buttons.SET, NORMAL_CRUISE_MAIN_BTN=1),
+                _hda_btn(self.packer, bus=0, CRUISE_BUTTONS=Buttons.SET), _hda_btn(self.packer, bus=1, CRUISE_BUTTONS=Buttons.SET)):
+      t += HYUNDAI_HDA_PRESS_GAP_US
+      self.safety.set_timer(t)
+      self.assertFalse(self._tx(bad))
+    for btn in (1, 3, 4, 5, 6, 7):  # only SET: RES, GAP, CANCEL and the rest stay blocked
+      t += HYUNDAI_HDA_PRESS_GAP_US
+      self.safety.set_timer(t)
+      self.assertFalse(self._tx(_hda_btn(self.packer, CRUISE_BUTTONS=btn)), btn)
+
+  def test_stock_hda_set_press_raw_bytes_checked(self):
+    self._driver(0)
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(HYUNDAI_HDA_PRESS_GAP_US)
+    dat = bytearray([0x5A, 0x30, 0x02, 0x20, 0, 0, 0, 0])  # SET, checksum and counter are free
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(dat))))
+    for idx, value in ((1, 0x01), (3, 0x21), (3, 0x00), (4, 0x01), (5, 0x80), (6, 0x01), (7, 0x01), (2, 0x0A), (2, 0x82), (2, 0x12)):
+      bad = bytearray(dat)
+      bad[idx] = value
+      self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(bad))), (idx, value))
+
+  def test_stock_hda_set_press_keeps_controls(self):
+    # a SET copy goes to the camera bus only: it neither allows nor ends controls (the rx hook reads the car bus)
+    t, counter = 0, 0
+    self._driver(t)
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      accepted = 0
+      for _ in range(3):
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        accepted += self._press(t, counter + 1, "CRUISE_BUTTONS")
+        t += 20000
+        counter += 1
+        self._driver(t, counter)
+      self.assertEqual(accepted, 3 if controls_allowed else 0)
+      self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
 
   def test_stock_hda_cancel_resume_still_blocked(self):
     self.safety.set_controls_allowed(True)

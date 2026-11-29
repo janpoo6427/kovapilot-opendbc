@@ -437,6 +437,12 @@ struct CarControl {
     leftLaneDepart @9: Bool;
     leadDistanceBars @10: Int8;  # 1-3: 1 is closest, 3 is farthest. some ports may utilize 2-4 bars instead
     navigationActive @11: Bool;  # KOVA: navigation info is being received (car navigation or a navigation app)
+    # KOVA: the driving model sees the left / right lane line (modelV2.laneLineProbs, kovapilot/hud/lane_display.py)
+    leftLaneLineSeen @12: Bool;
+    rightLaneLineSeen @13: Bool;
+    # KOVA: a lane change to that side would be allowed now (lane change mode and side-lane checks, modelV2.meta)
+    leftLaneChangeAvailable @14: Bool;
+    rightLaneChangeAvailable @15: Bool;
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

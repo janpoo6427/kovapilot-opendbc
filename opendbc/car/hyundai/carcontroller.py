@@ -464,6 +464,12 @@ class CarController(CarControllerBase):
       ccnc_fresh = now_nanos is not None and 0 <= now_nanos - ccnc_161_nanos <= CCNC_COPY_MAX_AGE_NS
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)
       long_ready = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and CS.out.cruiseState.available)
+      # KOVA: with the stock MAIN sync the cluster MAIN is the camera MAIN: the cruise icons (set speed, my car, gap, lead,
+      # NAV) only while it is on, as the stock camera draws them (rlog 000007ab 2026-11-29 segments 0-9: camera MAIN off in
+      # 1,544 stock frames, 1,528 of them without HDA, NAV, my car, lead and set speed; all 1,546 copies sent then kept the
+      # gray or engaged NAV, my car and set speed).
+      if stock_hda_sync_enabled(self.CP) and int(CS.cruise_info.get("MainMode_ACC", 0)) != 1:
+        long_engaged = long_ready = False
       if (CC.latActive or long_engaged or long_ready) and ccnc_161_nanos != self.ccnc_161_nanos_last and ccnc_fresh:
         cruise_icons = (hyundaicanfd.CCNC_CRUISE_ENGAGED if long_engaged else
                         hyundaicanfd.CCNC_CRUISE_READY if long_ready else None)
@@ -474,7 +480,9 @@ class CarController(CarControllerBase):
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
           cruise_icons=cruise_icons, distance_bars=hud_control.leadDistanceBars,
           lead_followed=long_engaged and hud_control.leadVisible,
-          navigation_active=long_engaged and hud_control.navigationActive))
+          navigation_active=long_engaged and hud_control.navigationActive,
+          lanes=(hud_control.leftLaneLineSeen, hud_control.rightLaneLineSeen,
+                 hud_control.leftLaneChangeAvailable, hud_control.rightLaneChangeAvailable)))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
