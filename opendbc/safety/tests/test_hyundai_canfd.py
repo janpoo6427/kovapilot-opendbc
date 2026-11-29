@@ -35,7 +35,7 @@ ALL_GAS_EV_HYBRID_COMBOS = [
 
 class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
   """
-    ALT_EXP_PEDAL_RESUME: the driver's brake release or accelerator press or release re-allows controls while
+    ALT_EXP_PEDAL_RESUME: the driver's brake release or accelerator press, hold or release re-allows controls while
     TCS reports cruise available (ACCEnable 0) and no CANCEL was pressed since the last SET/RES.
     Brake, CANCEL and cruise unavailable still exit controls. Needs openpilot longitudinal.
   """
@@ -95,14 +95,17 @@ class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
 
   def test_pedal_resume_gas_release_allows(self):
     # the accelerator release is a resume moment too (janpoo 11/28): a press whose controls were
-    # cleared while held (the host did not engage) allows again at the release, only at that frame
+    # cleared while held (the host did not engage) allows again at the release, not while released.
+    # KOVA 11/30 (janpoo 07:52): the held pedal allows them again too (was: only at the release), so the
+    # host can start the moment it becomes ready with the pedal still held
     self._rx(self._tcs_msg(0))
     self._rx(self._user_gas_msg(1))
     self.assertTrue(self.safety.get_controls_allowed())
-    self.safety.set_controls_allowed(False)
     for _ in range(10):
+      self.safety.set_controls_allowed(False)
       self._rx(self._user_gas_msg(1))
-    self.assertFalse(self.safety.get_controls_allowed())
+      self.assertTrue(self.safety.get_controls_allowed())
+    self.safety.set_controls_allowed(False)
     self._rx(self._user_gas_msg(0))
     self.assertTrue(self.safety.get_controls_allowed())
     self.safety.set_controls_allowed(False)
@@ -125,6 +128,26 @@ class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
       else:
         self._rx(self._tcs_msg(0, 1))
       self._rx(self._user_gas_msg(0))
+      self.assertFalse(self.safety.get_controls_allowed(), setup)
+
+  def test_pedal_resume_gas_held_keeps_the_blocks(self):
+    # KOVA 11/30: a held accelerator allows again only like its press: not while braking, after CANCEL,
+    # or with cruise unavailable
+    for setup in ("brake", "cancel", "unavailable"):
+      self._pedal_resume()
+      self._rx(self._tcs_msg(0))
+      self._rx(self._user_gas_msg(1))
+      self.assertTrue(self.safety.get_controls_allowed(), setup)
+      if setup == "brake":
+        self._rx(self._tcs_msg(1))
+      elif setup == "cancel":
+        self._rx(self._button_msg(Buttons.CANCEL))
+        self._rx(self._button_msg(Buttons.NONE))
+      else:
+        self._rx(self._tcs_msg(0, 1))
+      self.safety.set_controls_allowed(False)
+      for _ in range(10):
+        self._rx(self._user_gas_msg(1))
       self.assertFalse(self.safety.get_controls_allowed(), setup)
 
   def test_pedal_resume_gas_press_after_brake_release(self):

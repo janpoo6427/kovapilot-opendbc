@@ -256,7 +256,7 @@ static bool hyundai_canfd_pedal_resume_enabled(void) {
 }
 
 // ALT_EXP_PEDAL_RESUME: the driver's own pedal input seen here on the car bus, a brake release or
-// an accelerator press or release, re-allows controls while cruise is available. The host decides whether to engage.
+// an accelerator press, hold or release, re-allows controls while cruise is available. The host decides whether to engage.
 static void hyundai_canfd_pedal_resume(bool pedal_edge) {
   if (pedal_edge && safety.acc_main_on && !safety.hyundai_pedal_resume_blocked && !safety.brake_pressed) {
     safety.controls_allowed = true;
@@ -428,8 +428,10 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     safety.hyundai_gas_ts = safety_ts;
   }
   if (gas_msg && hyundai_canfd_pedal_resume_enabled()) {
-    // accelerator: the moment it is pressed or released
-    hyundai_canfd_pedal_resume(safety.gas_pressed_prev != safety.gas_pressed);
+    // accelerator: the moment it is pressed or released, and while it is held (KOVA 11/30, janpoo 07:52: the host starts
+    // the moment it becomes ready with the pedal still held, also when the press was long before; the heartbeat check
+    // still ends controls of a press the host did not engage, and the held pedal allows them again)
+    hyundai_canfd_pedal_resume((safety.gas_pressed_prev != safety.gas_pressed) || safety.gas_pressed);
   }
 
   // brake press
