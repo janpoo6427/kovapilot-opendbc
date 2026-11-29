@@ -72,6 +72,23 @@ camera MAIN and LFA are turned off: panda lets a copy without control authority 
 HDA_ICON or the lead, so a kept camera would show its own HDA icon then. No SET press towards the camera any more
 (PRESS_SET, 22:43): a SET takes the camera cruise out of standby into its own engaged cruise with its own set speed
 (000007b1, kova_gasset_1129); the green HDA icon while engaged is drawn from the openpilot state (carcontroller.py).
+
+Camera set speed (kova_camsync_1129, janpoo 11/29 23:07 "carrot처럼 +/- 버튼 신호를 보내서 설정 속도를 우리쪽에 맞춰주자"): the
+engaged camera cruise keeps its own set speed (camera SCC_CONTROL VSetDis), which only follows the driver's +/- presses.
+It starts with the speed of our or the driver MAIN press and stays there while openpilot raises its own set speed with
+the accelerator (rlog 000007b1 2026-11-29: camera 30 and 53 km/h, openpilot 78 to 80 km/h for minutes). CameraSetSpeedSync
+presses RES (+) or SET (-) towards the camera until the two agree, like carrot-wip befd9965 hyundaicanfd.py
+CameraSetSpeedSync / CameraSync: only while openpilot cruise is engaged and the camera cruise is engaged (ACCMode 1, never in
+standby: a press there starts the camera cruise, PRESS_SET), the
+car moves (vEgo > 3 m/s), no pedal is pressed and no driver cruise button within DRIVER_HOLDOFF_S; target and camera speed
+in 30..180 (camera VSetDis 0 or 255 = no set speed); the jump guard: a stock + while the car is faster than VSetDis sets
+VSetDis to the current speed (000007b1: driver + at 55 km/h, camera 30 -> 55 in 0.2 s), so + only when the current speed
+cannot pass the target and - only when it cannot jump; an overshoot ends the sync for that target (no toggling). Each
+press is one driver-like press (PRESS_COPIES copies) at most every SPEED_PRESS_GAP_S (panda: a new press a second after
+the last one; carrot presses every 0.3 s), and when the camera did not follow SPEED_MAX_IGNORED presses in a row the sync
+stops for that target. Our SCC_CONTROL VSetDis to the car and the cluster set speed (CCNC_0x161 SETSPEED_SPEED) are ours
+already (hyundaicanfd.py), so the camera speed is not shown to the driver. panda allows RES only while controls are
+allowed and the car moves (hyundai_canfd_stock_hda_set_press).
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -90,6 +107,11 @@ CAMERA_MAX_AGE_NS = 300_000_000
 PRESS_COPIES = 3           # frames per press, like a driver press (panda allows at most 3 per press)
 PRESS_INTERVAL_FRAMES = 2  # 20 ms, one copy per driver frame (driver CRUISE_BUTTONS at 50 Hz)
 DRIVER_COUNTER_MAX = 14    # the driver CRUISE_BUTTONS counter runs 0 to 14 (Ioniq 9 rlogs 7a4/7a5)
+# camera set speed sync (CameraSetSpeedSync)
+SPEED_PRESS_GAP_S = 1.1    # panda starts a new press 1 s after the start of the last one (HYUNDAI_CANFD_HDA_PRESS_GAP_US)
+SPEED_MAX_IGNORED = 3      # presses in a row without a camera VSetDis change: the camera does not follow, stop
+SPEED_SET_MIN, SPEED_SET_MAX = 30, 180  # camera set range (30: the lowest camera VSetDis in 000007b1; 180: carrot)
+CAMERA_ENGAGED = 1         # SCC_CONTROL ACCMode 1: camera cruise engaged (2 = accelerator override, 4 = standby)
 
 # Always-on lateral keeps openpilot steering after a brake cancel. False: only the camera MAIN is pressed off
 # then (camera LFA stays with openpilot steering). True: the camera LFA is also turned off whenever openpilot
@@ -137,6 +159,11 @@ SET = "set"
 # SET: CRUISE_BUTTONS SET_DECEL (2), used by stock_auto_cruise.py with stock longitudinal and here for the camera standby
 CAMERA_STANDBY = 4  # SCC_CONTROL ACCMode 4: camera cruise MAIN on, not engaged (after a brake)
 BUTTON_SIGNALS = {MAIN: ("ADAPTIVE_CRUISE_MAIN_BTN", 1), LFA: ("LDA_BTN", 1), SET: ("CRUISE_BUTTONS", 2)}
+SPEED_UP = "speed_up"      # CRUISE_BUTTONS RES_ACCEL (1): camera set speed +
+SPEED_DOWN = "speed_down"  # CRUISE_BUTTONS SET_DECEL (2): camera set speed -
+BUTTON_SIGNALS[SPEED_UP] = ("CRUISE_BUTTONS", 1)
+BUTTON_SIGNALS[SPEED_DOWN] = ("CRUISE_BUTTONS", 2)
+SPEED_BUTTONS = (SPEED_UP, SPEED_DOWN)
 
 
 def create_button_copy(packer, CAN, counter, signal, value=1):
@@ -193,6 +220,59 @@ class _Button:
     self.next_frame = 0
 
 
+class CameraSetSpeedSync:
+  """Steps the engaged camera cruise set speed (camera SCC_CONTROL VSetDis) to the openpilot set speed with RES (+) and
+  SET (-) presses, like carrot-wip befd9965 hyundaicanfd.py CameraSetSpeedSync (see the module docstring). button() is
+  called by StockHdaSync only while no other press is due; ready carries the StockHdaSync gates."""
+  def __init__(self):
+    self.target = None
+    self.direction = 0
+    self.done = False
+    self.mismatch_frame = None
+    self.press_frame = None
+    self.press_camera = None
+    self.ignored = 0
+
+  def button(self, frame, target_speed, camera_speed, v_cluster, ready):
+    """Speeds in the cluster unit (km/h or mph). Returns SPEED_UP, SPEED_DOWN or None."""
+    target = int(round(target_speed))
+    camera = int(round(camera_speed))
+    if target != self.target:
+      self.target, self.direction, self.done, self.ignored = target, 0, False, 0
+      self.mismatch_frame, self.press_camera = None, None
+    if camera == target:
+      # reached: a later mismatch (driver press, new openpilot speed) is a new approach, not an overshoot
+      self.direction, self.ignored, self.mismatch_frame, self.press_camera = 0, 0, None, None
+      return None
+    if not ready or self.done or not SPEED_SET_MIN <= target <= SPEED_SET_MAX or not 0 < camera < 255:
+      self.mismatch_frame = None
+      return None
+    if self.mismatch_frame is None:
+      self.mismatch_frame = frame
+    if frame - self.mismatch_frame < StockHdaSync._frames(TARGET_STABLE_S):
+      return None
+    if self.press_frame is not None and frame - self.press_frame < StockHdaSync._frames(SPEED_PRESS_GAP_S):
+      return None
+    direction = 1 if target > camera else -1
+    if self.direction and direction != self.direction:
+      self.done = True  # overshot: this camera's press is not a single step; stop instead of toggling +/-
+      return None
+    if self.press_camera is not None:
+      # the camera reacts 0.2 s after a press (000007b1 driver +/-); unchanged a gap later = the press was ignored
+      self.ignored = self.ignored + 1 if camera == self.press_camera else 0
+      self.press_camera = None
+      if self.ignored >= SPEED_MAX_IGNORED:
+        self.done = True
+        return None
+    # jump guard: a stock press while the car is faster than VSetDis sets VSetDis to the current speed
+    if round(v_cluster) > (target if direction > 0 else camera):
+      return None
+    self.direction = direction
+    self.press_frame = frame
+    self.press_camera = camera
+    return SPEED_UP if direction > 0 else SPEED_DOWN
+
+
 class StockHdaSync:
   def __init__(self, CP, always_on_lateral: bool):
     self.always_on_lateral = always_on_lateral
@@ -205,7 +285,8 @@ class StockHdaSync:
     self.press_frame = None
     self.last_button = None
     self.press = ButtonPress()
-    self.presses = []  # (frame, button, turn_on) for tests and replay
+    self.speed = CameraSetSpeedSync()
+    self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
 
   @staticmethod
   def _frames(seconds):
@@ -285,6 +366,7 @@ class StockHdaSync:
       self.buttons[MAIN].driver_check |= bool(CS.main_buttons[-1])
       self.buttons[LFA].driver_check |= bool(CS.lda_button)
       self.driver_frame = frame
+      self.speed.mismatch_frame = None
       return None
     if self.driver_frame is not None and frame - self.driver_frame < self._frames(DRIVER_HOLDOFF_S):
       return None
@@ -310,7 +392,8 @@ class StockHdaSync:
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
 
-    if self.press_frame is not None and frame - self.press_frame < self._frames(VERIFY_S):
+    gap = SPEED_PRESS_GAP_S if self.last_button in SPEED_BUTTONS else VERIFY_S
+    if self.press_frame is not None and frame - self.press_frame < self._frames(gap):
       return None
 
     stable = self._frames(TARGET_STABLE_S)
@@ -342,7 +425,29 @@ class StockHdaSync:
       self.press.start(frame, name)
       self.presses.append((frame, name, b.target))
       return name
-    return None
+    return self._speed_press(frame, CC, CS, turn_on_blocked)
+
+  def _speed_press(self, frame, CC, CS, turn_on_blocked):
+    """The camera set speed press (CameraSetSpeedSync) when no MAIN, LFA or SET press is due."""
+    out = CS.out
+    info = CS.cruise_info
+    if "VSetDis" not in info or "ACCMode" not in info:
+      return None
+    cruise_control = getattr(CC, "cruiseControl", None)
+    ready = bool(CC.enabled and not getattr(cruise_control, "override", False) and not turn_on_blocked and
+                 out.gearShifter == GearShifter.drive and not out.gasPressed and not out.brakePressed and
+                 out.vEgo > TURN_ON_MIN_SPEED and int(info.get("MainMode_ACC", 0)) == 1 and
+                 int(info["ACCMode"]) == CAMERA_ENGAGED)
+    to_unit = 3.6 if getattr(CS, "is_metric", True) else 2.2369362920544
+    target = CC.hudControl.setSpeed * to_unit
+    button = self.speed.button(frame, target, float(info["VSetDis"]), getattr(out, "vEgoCluster", out.vEgo) * to_unit, ready)
+    if button is None:
+      return None
+    self.press_frame = frame
+    self.last_button = button
+    self.press.start(frame, button)
+    self.presses.append((frame, button, int(round(target))))
+    return button
 
   def press_copy(self, frame, CS):
     """Returns MAIN, LFA or None: the button of the press copy to send in this frame (after update() in the same frame)."""

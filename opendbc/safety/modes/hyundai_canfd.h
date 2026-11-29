@@ -118,8 +118,15 @@ static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
 // while openpilot drives (rlog 000007ab 2026-11-29: a driver SET did this in 0.2 s). With openpilot longitudinal panda sends
 // its own SCC_CONTROL to the car (relay checked), so the camera cruise state only draws the cluster; the copy goes to the
 // camera bus only and is not a driver button for the rx hook (car bus).
+// The same SET (-) and, only while the car moves, RES (+, CRUISE_BUTTONS 1) also step the camera's own set speed
+// (camera SCC_CONTROL VSetDis) to the openpilot set speed (stock_hda_sync.py CameraSetSpeedSync, like carrot-wip befd9965
+// hyundaicanfd.py CameraSetSpeedSync). The camera cruise started by our or the driver MAIN press keeps the speed it started
+// with while openpilot raises its own (rlog 000007b1 2026-11-29: camera 30 and 53 km/h, openpilot 78 to 80 km/h). Same
+// copy rules as every press here (hyundai_canfd_stock_hda_press_copy); never at standstill, where a stock + is a resume.
 static bool hyundai_canfd_stock_hda_set_press(const CANPacket_t *msg) {
-  return hyundai_canfd_buttons_other_bits_idle(msg) && (msg->data[2] == HYUNDAI_BTN_SET) && safety.controls_allowed;
+  const bool set_press = msg->data[2] == HYUNDAI_BTN_SET;
+  const bool resume_press = (msg->data[2] == HYUNDAI_BTN_RESUME) && safety.vehicle_moving;
+  return hyundai_canfd_buttons_other_bits_idle(msg) && (set_press || resume_press) && safety.controls_allowed;
 }
 
 // ALT_EXP_STOCK_AUTO_CRUISE: only with stock longitudinal (angle steering, see hyundai_canfd_tx_hook)
@@ -621,7 +628,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
     bool allowed = (is_cancel && safety.cruise_engaged_prev) || (is_resume && safety.controls_allowed);
     // angle steering sends 0x1CF only for stock HDA sync with openpilot longitudinal or stock automatic cruise with stock
-    // longitudinal (bus 2 only, see the TX lists), never cancel or resume
+    // longitudinal (bus 2 only, see the TX lists), never cancel, resume only as a camera set speed step while moving
     if (safety_setup.hyundai_canfd_angle_steering) {
       const bool hda_press = safety_setup.hyundai_longitudinal && hyundai_canfd_stock_hda_sync_enabled() &&
                              (hyundai_canfd_stock_hda_button_press(msg) || hyundai_canfd_stock_hda_set_press(msg));

@@ -1509,9 +1509,10 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       t += HYUNDAI_HDA_PRESS_GAP_US
       self.safety.set_timer(t)
       self.assertFalse(self._tx(bad))
-    for btn in (1, 3, 4, 5, 6, 7):  # only SET: RES, GAP, CANCEL and the rest stay blocked
+    for btn in (1, 3, 4, 5, 6, 7):  # only SET: RES (here standing still), GAP, CANCEL and the rest stay blocked
       t += HYUNDAI_HDA_PRESS_GAP_US
       self.safety.set_timer(t)
+      self.assertFalse(self.safety.get_vehicle_moving())
       self.assertFalse(self._tx(_hda_btn(self.packer, CRUISE_BUTTONS=btn)), btn)
 
   def test_stock_hda_set_press_raw_bytes_checked(self):
@@ -1548,6 +1549,119 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       for btn in (Buttons.CANCEL, Buttons.RESUME):
         self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=btn)))
 
+  # *** camera set speed sync (kova_camsync_1129): RES (+) and SET (-) copies step the camera VSetDis to openpilot's ***
+
+  def _speed_press(self, t_us, counter, btn):
+    self.safety.set_timer(t_us)
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, CRUISE_BUTTONS=btn))
+
+  def test_stock_hda_resume_press_only_with_controls_moving(self):
+    # RES towards the camera only while controls are allowed and the car moves (a stock + at standstill is a resume)
+    t = 0
+    self._driver(t)
+    for controls_allowed in (False, True):
+      for moving in (False, True):
+        self.safety.set_controls_allowed(controls_allowed)
+        self._rx(self._moving_msg(moving))
+        self.assertEqual(self.safety.get_vehicle_moving(), moving)
+        for counter in range(16):
+          t += HYUNDAI_HDA_PRESS_GAP_US
+          self.assertEqual(self._speed_press(t, counter, Buttons.RESUME), controls_allowed and moving,
+                           (controls_allowed, moving, counter))
+          # SET (-) as before: controls allowed, also standing still
+          t += HYUNDAI_HDA_PRESS_GAP_US
+          self.assertEqual(self._speed_press(t, counter, Buttons.SET), controls_allowed, (controls_allowed, moving, counter))
+
+  def test_stock_hda_resume_press_raw_bytes_checked(self):
+    self._driver(0)
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(HYUNDAI_HDA_PRESS_GAP_US)
+    dat = bytearray([0x5A, 0x30, 0x01, 0x20, 0, 0, 0, 0])  # RES, checksum and counter are free
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(dat))))
+    for i, (idx, value) in enumerate(((1, 0x01), (3, 0x21), (3, 0x00), (4, 0x01), (5, 0x80), (6, 0x01), (7, 0x01), (2, 0x09),
+                                      (2, 0x81), (2, 0x11), (2, 0x03), (2, 0x05))):
+      self.safety.set_timer((i + 2) * HYUNDAI_HDA_PRESS_GAP_US)  # a new press each time: only the bytes refuse it
+      bad = bytearray(dat)
+      bad[idx] = value
+      self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(bad))), (idx, value))
+    for bus in (0, 1):
+      self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1CF, bus, bytes(dat))), bus)
+    self.safety.set_timer(20 * HYUNDAI_HDA_PRESS_GAP_US)
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(dat))))
+
+  def test_stock_hda_resume_press_needs_flag_and_longitudinal_config(self):
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, ALTERNATIVE_EXPERIENCE.PEDAL_RESUME,
+                    ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD | ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR):
+      self.safety.set_alternative_experience(alt_exp)
+      self._driver(0)
+      self.assertFalse(self._speed_press(HYUNDAI_HDA_PRESS_GAP_US, 1, Buttons.RESUME), alt_exp)
+      self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_stock_hda_resume_press_driver_overlap(self):
+    # no copy while the last driver frame has a button (the driver presses + or -), the driver frames are not held back
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    for driver_btn in (Buttons.RESUME, Buttons.SET, Buttons.CANCEL, 3):  # 3 = GAP
+      for btn in (Buttons.RESUME, Buttons.SET):
+        self.setUp()
+        self._rx(self._moving_msg(True))
+        self.safety.set_controls_allowed(True)
+        self._driver(0, counter=0, CRUISE_BUTTONS=driver_btn)
+        self.assertFalse(self._speed_press(5000, 1, btn), (driver_btn, btn))
+        self.assertTrue(self._driver(20000, counter=1, CRUISE_BUTTONS=driver_btn), (driver_btn, btn))
+        # the driver released: the next press goes out (a driver CANCEL ended controls, allowed again here)
+        self._driver(40000, counter=2)
+        self.safety.set_controls_allowed(True)
+        self.assertTrue(self._speed_press(45000, 3, btn), (driver_btn, btn))
+
+  def test_stock_hda_resume_press_copy_limit(self):
+    # like every press: 3 copies of one button, a new press only a second after the start of the last one
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    fwd, acc = self._press_drive(copies=4, button="CRUISE_BUTTONS")  # SET copies (_press sends SET)
+    self.assertEqual(acc, [True, True, True, False])
+    self.setUp()
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    self._driver(0, counter=0)
+    t = 5000
+    for k in range(3):
+      self.assertTrue(self._speed_press(t + k * HYUNDAI_DRIVER_PERIOD_US, k + 1, Buttons.RESUME), k)
+      self.assertFalse(self._driver(t + k * HYUNDAI_DRIVER_PERIOD_US + 10000, counter=k + 1), k)
+    self.assertFalse(self._speed_press(t + 3 * HYUNDAI_DRIVER_PERIOD_US, 4, Buttons.RESUME))  # a 4th copy
+    self.assertTrue(self._driver(t + 3 * HYUNDAI_DRIVER_PERIOD_US + 10000, counter=4))
+    # SET right after RES is another button in the same press: refused, also 0.3 s later (carrot presses every 0.3 s)
+    self.assertFalse(self._speed_press(t + 300000, 5, Buttons.SET))
+    self.assertFalse(self._speed_press(t + HYUNDAI_HDA_PRESS_GAP_US - 1, 5, Buttons.RESUME))
+    self.assertTrue(self._speed_press(t + HYUNDAI_HDA_PRESS_GAP_US, 5, Buttons.SET))
+
+  def test_stock_hda_resume_press_keeps_controls(self):
+    # a RES copy goes to the camera bus only: it neither allows nor ends controls and is no driver button
+    self._rx(self._moving_msg(True))
+    t, counter = 0, 0
+    self._driver(t)
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      accepted = 0
+      for _ in range(3):
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        accepted += self._speed_press(t, counter + 1, Buttons.RESUME)
+        t += 20000
+        counter += 1
+        self._driver(t, counter)
+      self.assertEqual(accepted, 3 if controls_allowed else 0)
+      self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
+    # the driver still disengages with the real buttons on the car bus
+    self._rx(self._button_msg(Buttons.CANCEL))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+    t += HYUNDAI_HDA_PRESS_GAP_US
+    self._driver(t, counter + 1)
+    self.assertFalse(self._speed_press(t + 5000, counter + 2, Buttons.RESUME))
+
   def test_stock_hda_press_does_not_change_safety_state(self):
     for controls_allowed in (False, True):
       self.safety.set_controls_allowed(controls_allowed)
@@ -1571,9 +1685,11 @@ class TestHyundaiCanfdAngleSteeringStockHdaSyncNoLong(TestHyundaiCanfdAngleSteer
 
   def test_stock_hda_press_blocked_without_longitudinal(self):
     self.safety.set_controls_allowed(True)
+    self._rx(self._moving_msg(True))
     for bus in (0, 1, 2):
       self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
       self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=Buttons.RESUME)))
 
 
 @parameterized_class(ALL_GAS_EV_HYBRID_COMBOS)
