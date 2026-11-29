@@ -115,6 +115,13 @@ CCNC_LFA_ICON_HIDDEN = 0
 # and the cluster showed no gap while it did after a MAIN press.
 CCNC_CRUISE_READY = {"SETSPEED": 1, "SETSPEED_HUD": 1, "DISTANCE_CAR": 1}
 CCNC_CRUISE_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "DISTANCE_SPACING": 1}
+# KOVA: the openpilot cruise MAIN off while the camera is kept in HDA (stock_hda_sync KEEP_CAMERA_HDA): no cruise icons
+CCNC_CRUISE_OFF = {"SETSPEED": 0, "SETSPEED_HUD": 0, "DISTANCE_CAR": 0}
+# KOVA: CCNC_0x161 HDA_ICON (DBC VAL_ 353 HDA_ICON: 0 HIDDEN, 1 GRAY, 2 GREEN) drawn from the openpilot cruise state while
+# the camera is kept in HDA (janpoo 11/29 22:17: the cluster HDA icon follows the MAIN: off, ready gray, engaged green)
+CCNC_HDA_ICON_OFF = 0
+CCNC_HDA_ICON_READY = 1
+CCNC_HDA_ICON_ACTIVE = 2
 
 # CCNC_0x161 DISTANCE_LEAD (DBC VAL_ 353 DISTANCE_LEAD): 1 GRAY, 2 WHITE. With its own cruise engaged the stock camera
 # shows the lead it follows white (2); when ready it shows a seen lead at most gray (1) (same rlogs).
@@ -160,7 +167,7 @@ def ccnc_lca_icon(change_available):
 
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
-                                 lanes=None, lateral_off=False):
+                                 lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -179,12 +186,21 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
     values["SOUNDS_2"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
-    values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if lateral_off else CCNC_LFA_ICON_READY
-    if distance_bars > 0:
+    values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY
+    if distance_bars > 0 and cruise_icons is not CCNC_CRUISE_OFF:
       values["DISTANCE"] = distance_bars
     if lead_followed:
       values["DISTANCE_LEAD"] = CCNC_DISTANCE_LEAD_FOLLOWED
     values["NAV_ICON"] = CCNC_NAV_ICON_ACTIVE if navigation_active else CCNC_NAV_ICON_READY
+    if cruise_icons is CCNC_CRUISE_OFF:
+      values["NAV_ICON"] = 0
+  # KOVA: hda_icon and hide_lead change bits outside the cruise display: only with control authority (panda passes them
+  # only while it allows controls)
+  if hda_icon is not None:
+    values["HDA_ICON"] = hda_icon
+  if hide_lead:
+    values["DISTANCE_LEAD"] = 0
+    values["DISTANCE_SPACING"] = 0
   if lateral_active:
     values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
     # lanes: (left seen, right seen, left lane change allowed, right lane change allowed), see CCNC_LANE_LINE_*

@@ -13,6 +13,26 @@ from opendbc.car.hyundai import stock_hda_sync as hs
 from opendbc.car.hyundai.tests.test_stock_hda_sync import Drive
 
 
+# KOVA kova_clustate_1129 step 2: these tests pin the sync with the camera MAIN and LFA following the openpilot engagement and
+# with SET presses (KEEP_CAMERA_HDA False, PRESS_SET True), the branch the code keeps for that. The kept camera (janpoo 11/29
+# 22:17) is tested in test_stock_hda_sync_keep_1129.py.
+_LEGACY_PATCHES = []
+
+
+def setUpModule():
+  from unittest import mock as _mock
+  from opendbc.car.hyundai import stock_hda_sync as _hs
+  for name, value in (("KEEP_CAMERA_HDA", False), ("PRESS_SET", True)):
+    p = _mock.patch.object(_hs, name, value)
+    p.start()
+    _LEGACY_PATCHES.append(p)
+
+
+def tearDownModule():
+  while _LEGACY_PATCHES:
+    _LEGACY_PATCHES.pop().stop()
+
+
 class TestMainKept(unittest.TestCase):
   def engaged(self):
     d = Drive(always_on_lateral=True)

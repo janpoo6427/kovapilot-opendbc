@@ -150,6 +150,13 @@ class LateralOffDrive(Drive):
 
 
 class TestSyncLateralOff(unittest.TestCase):
+  """Without KEEP_CAMERA_HDA (the camera LFA follows openpilot steering); with it see test_stock_hda_sync_keep_1129.py."""
+  def setUp(self):
+    from unittest import mock
+    patcher = mock.patch.object(hs, "KEEP_CAMERA_HDA", False)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
   def _engaged(self, always_on_lateral):
     d = LateralOffDrive(always_on_lateral=always_on_lateral)
     d.enabled = d.lat_active = True
