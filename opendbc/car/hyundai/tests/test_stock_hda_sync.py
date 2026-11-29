@@ -411,12 +411,72 @@ class TestStockHdaSyncCarController(unittest.TestCase):
     self.assertEqual({bus for _, bus, _ in sent}, {controller.CAN.CAM})
     self.assertEqual(sorted({(dat[2], dat[1] >> 4) for _, _, dat in sent}), [(0x08, 7), (0x80, 7)])
     self.assertEqual(sorted({frame for frame, _, _ in sent})[0], 50)
+    # one copy per driver frame (20 ms), 3 like a driver press: MAIN at 50, 52, 54, LFA VERIFY_S later
+    lfa = 50 + int(hs.VERIFY_S * 100)
+    self.assertEqual([(frame, dat[2]) for frame, _, dat in sent],
+                     [(50, 0x08), (52, 0x08), (54, 0x08), (lfa, 0x80), (lfa + 2, 0x80), (lfa + 4, 0x80)])
     controller, _ = self._drive(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, frames=2)
     self.assertTrue(controller.stock_hda_sync.always_on_lateral)  # read at the first frame, after card set the flags
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.DEFAULT)
     self.assertEqual(sent, [])
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIENCE.PEDAL_RESUME)
     self.assertEqual(sent, [])
+
+
+class TestStockHdaPressCopies(unittest.TestCase):
+  """A press is PRESS_COPIES copies PRESS_INTERVAL_FRAMES apart, like a driver press (mainpress 11/29)."""
+
+  @staticmethod
+  def _cs(button=None):
+    return SimpleNamespace(cruise_buttons=[1 if button == "set" else 0], main_buttons=[1 if button == hs.MAIN else 0],
+                           lda_button=1 if button == hs.LFA else 0)
+
+  def _copies(self, frames=20, driver_at=None):
+    sync = hs.StockHdaSync(None, False)
+    sync.press.start(100, hs.MAIN)
+    out = []
+    for frame in range(100, 100 + frames):
+      button = sync.press_copy(frame, self._cs("set" if frame == driver_at else None))
+      if button is not None:
+        out.append((frame, button))
+    return out
+
+  def test_copies_like_driver_press(self):
+    self.assertEqual(hs.PRESS_COPIES, 3)
+    self.assertEqual(hs.PRESS_INTERVAL_FRAMES, 2)
+    self.assertEqual(self._copies(), [(100, hs.MAIN), (102, hs.MAIN), (104, hs.MAIN)])
+
+  def test_driver_button_cancels_copies(self):
+    self.assertEqual(self._copies(driver_at=101), [(100, hs.MAIN)])
+    self.assertEqual(self._copies(driver_at=103), [(100, hs.MAIN), (102, hs.MAIN)])
+    self.assertEqual(self._copies(driver_at=100), [])
+
+  def test_no_copy_without_press(self):
+    sync = hs.StockHdaSync(None, False)
+    self.assertIsNone(sync.press_copy(0, self._cs()))
+
+  def test_press_starts_copies(self):
+    d = Drive()
+    d.enabled = True
+    d.run(1.0)
+    self.assertEqual(len(d.ours), 1)
+    frame = d.ours[0][0]
+    self.assertEqual((d.sync.press.frame, d.sync.press.button, d.sync.press.canceled), (frame, hs.MAIN, False))
+
+  def test_button_copy_any_signal(self):
+    CP = ioniq9_cp()
+    CAN = CanBus(CP)
+    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+    self.assertEqual(hs.create_stock_hda_button(packer, CAN, 3, hs.LFA), hs.create_button_copy(packer, CAN, 3, "LDA_BTN"))
+    addr, dat, bus = hs.create_button_copy(packer, CAN, 3, "CRUISE_BUTTONS", 2)
+    self.assertEqual((addr, bus, dat[2], dat[3], dat[1] >> 4), (0x1CF, CAN.CAM, 0x02, 0x20, 3))
+    press = hs.ButtonPress()
+    press.start(10, "set")
+    self.assertEqual([f for f in range(10, 20) if press.copy(f, False) == "set"], [10, 12, 14])
+
+  def test_counter_follows_driver(self):
+    # the driver counter runs 0 to 14 (rlogs 7a4/7a5): the copy after 14 has counter 0
+    self.assertEqual([hs.next_button_counter(c) for c in range(15)], list(range(1, 15)) + [0])
 
 
 if __name__ == "__main__":

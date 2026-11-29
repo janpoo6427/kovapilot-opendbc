@@ -1293,6 +1293,11 @@ class TestHyundaiCanfdLFASteeringLongPedalResume(HyundaiCanfdPedalResumeBase, Te
       raise unittest.SkipTest
 
 
+HYUNDAI_HDA_PRESS_HOLD_US = 40000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_HOLD_US
+HYUNDAI_HDA_PRESS_GAP_US = 1000000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_GAP_US
+HYUNDAI_DRIVER_PERIOD_US = 20000  # driver CRUISE_BUTTONS at 50 Hz
+
+
 def _hda_btn(packer, bus=2, **values):
   return packer.make_can_msg_safety("CRUISE_BUTTONS", bus, {"SET_ME_1": 1, **values})
 
@@ -1318,12 +1323,27 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     super().setUp()
     self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
 
+  # one driver frame on the car bus like panda: the forwarding hook decides before the RX hook sees the frame
+  def _driver(self, t_us, counter=0, **values):
+    self.safety.set_timer(t_us)
+    forwarded = self.safety.safety_fwd_hook(0, 0x1CF) == 2
+    self._rx(_hda_btn(self.packer, bus=0, COUNTER=counter % 15, **values))
+    return forwarded
+
+  def _press(self, t_us, counter=0, button="ADAPTIVE_CRUISE_MAIN_BTN"):
+    self.safety.set_timer(t_us)
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, **{button: 1}))
+
   def test_stock_hda_main_lfa_press_allowed(self):
+    t = 0
+    self._driver(t)
     for controls_allowed in (False, True):
       self.safety.set_controls_allowed(controls_allowed)
       for counter in range(16):
-        self.assertTrue(self._tx(_hda_btn(self.packer, COUNTER=counter, ADAPTIVE_CRUISE_MAIN_BTN=1)))
-        self.assertTrue(self._tx(_hda_btn(self.packer, COUNTER=counter, LDA_BTN=1)))
+        t += HYUNDAI_HDA_PRESS_GAP_US  # one press of one button at most once a second
+        self.assertTrue(self._press(t, counter, "ADAPTIVE_CRUISE_MAIN_BTN"))
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        self.assertTrue(self._press(t, counter, "LDA_BTN"))
 
   def test_stock_hda_other_buttons_blocked(self):
     for controls_allowed in (False, True):
@@ -1333,7 +1353,9 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
         self.assertFalse(self._tx(msg))
 
   def test_stock_hda_raw_bytes_checked(self):
-    for button in (0x08, 0x80):
+    self._driver(0)
+    for i, button in enumerate((0x08, 0x80)):
+      self.safety.set_timer((i + 1) * HYUNDAI_HDA_PRESS_GAP_US)
       dat = bytearray([0x5A, 0x30, button, 0x20, 0, 0, 0, 0])  # checksum and counter are free
       self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x1CF, 2, bytes(dat))))
       for idx, value in ((1, 0x01), (1, 0x08), (3, 0x21), (3, 0x00), (4, 0x01), (5, 0x80), (6, 0x01), (7, 0x01), (2, button | 0x10), (2, button | 0x40)):
@@ -1352,7 +1374,119 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self.assertFalse(self._tx(_hda_btn(self.packer, ADAPTIVE_CRUISE_MAIN_BTN=1)))
       self.assertFalse(self._tx(_hda_btn(self.packer, LDA_BTN=1)))
     self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    self._driver(0)
     self.assertTrue(self._tx(_hda_btn(self.packer, LDA_BTN=1)))
+
+  # *** press like a driver press: copies in a row, the driver frame after each held back (mainpress 11/29) ***
+
+  def _press_drive(self, phase_us=5000, copies=3, frames=8, button="ADAPTIVE_CRUISE_MAIN_BTN", start=0):
+    # driver frames every 20 ms, a press copy phase_us after driver frames 1, 2, 3 (one per driver frame, counter + 1)
+    fwd, acc = [], []
+    for k in range(frames):
+      t = start + k * HYUNDAI_DRIVER_PERIOD_US
+      fwd.append(self._driver(t, counter=k))
+      if 1 <= k <= copies:
+        acc.append(self._press(t + phase_us, counter=k + 1, button=button))
+    return fwd, acc
+
+  def test_stock_hda_press_holds_back_driver_frames(self):
+    for phase_us in (1000, 5000, 10000, 19000):
+      self.setUp()
+      fwd, acc = self._press_drive(phase_us)
+      self.assertEqual(acc, [True] * 3, phase_us)
+      # driver frames 2, 3, 4 (each the release after a copy, with the copy's counter) stay back, the rest go to the camera
+      self.assertEqual(fwd, [True, True, False, False, False, True, True, True], phase_us)
+
+  def test_stock_hda_press_hold_time_limit(self):
+    self._driver(0)
+    self.assertTrue(self._press(100000))
+    self.assertFalse(self._driver(100000 + HYUNDAI_HDA_PRESS_HOLD_US - 1))
+    self.safety.set_timer(2 * HYUNDAI_HDA_PRESS_GAP_US)
+    self.assertTrue(self._press(2 * HYUNDAI_HDA_PRESS_GAP_US))
+    self.assertTrue(self._driver(2 * HYUNDAI_HDA_PRESS_GAP_US + HYUNDAI_HDA_PRESS_HOLD_US))  # too late: the driver frame goes on
+    self.assertTrue(self._driver(2 * HYUNDAI_HDA_PRESS_GAP_US + HYUNDAI_HDA_PRESS_HOLD_US + 1000))
+
+  def test_stock_hda_press_hold_between_and_after_copies(self):
+    # between copies every driver frame within the hold time stays back (a late copy), after the last copy only one
+    self._driver(0)
+    self.assertTrue(self._press(5000))
+    self.assertFalse(self._driver(10000))
+    self.assertFalse(self._driver(30000))
+    self.assertTrue(self._driver(5000 + HYUNDAI_HDA_PRESS_HOLD_US))  # no second copy within the hold time: goes on
+    self.assertTrue(self._press(50000))
+    self.assertTrue(self._press(52000))  # the last copy
+    self.assertFalse(self._driver(60000))
+    self.assertTrue(self._driver(70000))
+    self.assertTrue(self._driver(80000))
+
+  def test_stock_hda_press_without_copy_forwards(self):
+    for k in range(60):
+      self.assertTrue(self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k))
+    for bus in (0, 1, 2):
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=Buttons.RESUME)))
+    for k in range(60, 70):
+      self.assertTrue(self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k))
+    # camera to car CRUISE_BUTTONS (none on this car) is not held back after a copy
+    self.assertTrue(self._press(70 * HYUNDAI_DRIVER_PERIOD_US))
+    self.assertEqual(self.safety.safety_fwd_hook(2, 0x1CF), 0)
+
+  def test_stock_hda_press_flag_off_forwards(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, ALTERNATIVE_EXPERIENCE.PEDAL_RESUME,
+                    ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD | ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR):
+      self.setUp()
+      self.safety.set_alternative_experience(alt_exp)
+      fwd, acc = self._press_drive()
+      self.assertEqual(acc, [False] * 3, alt_exp)
+      self.assertEqual(fwd, [True] * 8, alt_exp)
+    # the flag turned off after an accepted copy: the next driver frame goes to the camera
+    self.setUp()
+    self._driver(0)
+    self.assertTrue(self._press(5000))
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertTrue(self._driver(20000))
+
+  def test_stock_hda_press_driver_first(self):
+    # no copy before the first driver frame, and none while the last driver frame has a button or another bit
+    self.assertFalse(self._press(0))
+    for values in ({"ADAPTIVE_CRUISE_MAIN_BTN": 1}, {"LDA_BTN": 1}, {"CRUISE_BUTTONS": Buttons.SET},
+                   {"NORMAL_CRUISE_MAIN_BTN": 1}, {"LEFT_PADDLE": 1}, {"RIGHT_PADDLE": 1}, {"SET_ME_1": 0}):
+      self.setUp()
+      self._driver(0, **values)
+      self.assertFalse(self._press(5000), values)
+      self.assertFalse(self._press(5000, button="LDA_BTN"), values)
+      self.assertTrue(self._driver(20000, **values), values)
+      self._driver(40000)
+      self.assertTrue(self._press(45000), values)
+    # the driver presses during our press: the frame after the copy may be held back once (panda forwards before it
+    # reads the frame), then every driver frame goes to the camera and the remaining copies are refused
+    self.setUp()
+    self._driver(0, counter=0)
+    self.assertTrue(self._press(5000, counter=1))
+    self.assertFalse(self._driver(20000, counter=1, LDA_BTN=1))
+    self.assertFalse(self._press(25000, counter=2))
+    for k in range(2, 6):
+      self.assertTrue(self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k, LDA_BTN=1 if k < 3 else 0), k)
+    self.assertTrue(self._press(6 * HYUNDAI_DRIVER_PERIOD_US + 5000, counter=7))  # same press, copy 2 of 3
+
+  def test_stock_hda_press_copy_limit(self):
+    fwd, acc = self._press_drive(copies=4)
+    self.assertEqual(acc, [True, True, True, False])  # at most 3 copies per press
+    self.assertEqual(fwd[5], True)  # the refused copy holds nothing back
+    # a new press only a second after the first copy of the last press (here at 25 ms)
+    first = HYUNDAI_DRIVER_PERIOD_US + 5000
+    self._driver(first + HYUNDAI_HDA_PRESS_GAP_US - 10000, counter=3)
+    self.assertFalse(self._press(first + HYUNDAI_HDA_PRESS_GAP_US - 1, counter=4, button="LDA_BTN"))
+    fwd, acc = self._press_drive(button="LDA_BTN", start=first + HYUNDAI_HDA_PRESS_GAP_US)
+    self.assertEqual(acc, [True] * 3)
+    self.assertEqual(fwd, [True, True, False, False, False, True, True, True])
+    # another button in the same press is refused, the same button goes on
+    self.setUp()
+    self._driver(0)
+    self.assertTrue(self._press(5000))
+    self.assertFalse(self._driver(20000, counter=1))
+    self.assertFalse(self._press(25000, counter=2, button="LDA_BTN"))
+    self.assertTrue(self._driver(5000 + HYUNDAI_HDA_PRESS_HOLD_US, counter=2))  # the refused copy holds nothing back
+    self.assertTrue(self._press(50000, counter=3))
 
   def test_stock_hda_cancel_resume_still_blocked(self):
     self.safety.set_controls_allowed(True)

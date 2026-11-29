@@ -9,7 +9,7 @@ from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torqu
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.stock_hda_sync import PRESS_COPIES, StockHdaSync, create_stock_hda_button, stock_hda_sync_enabled
+from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
 from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
                                                 stock_hands_off_clear_enabled, stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
@@ -489,9 +489,10 @@ class CarController(CarControllerBase):
         if stock_hda_sync_enabled(self.CP):
           self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL))
       if self.stock_hda_sync is not None:
-        hda_button = self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
+        self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
+        hda_button = self.stock_hda_sync.press_copy(self.frame, CS)
         if hda_button is not None:
-          can_sends.extend([create_stock_hda_button(self.packer, self.CAN, CS.buttons_counter + 1, hda_button)] * PRESS_COPIES)
+          can_sends.append(create_stock_hda_button(self.packer, self.CAN, next_button_counter(CS.buttons_counter), hda_button))
     else:
       can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, self.lateral_hud_enabled(CC),
                                                              apply_steer_req, apply_torque))

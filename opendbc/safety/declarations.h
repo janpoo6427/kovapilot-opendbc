@@ -382,6 +382,13 @@ typedef struct {
   uint8_t hyundai_lfa_stock[2][16]; // last two stock LFA 0x12A frames from the camera, [0] the newest
   uint8_t hyundai_lfa_stock_count;  // stock LFA 0x12A frames received, up to 2
   bool hyundai_pedal_resume_blocked;  // CANCEL pressed since the last SET/RES; blocks pedal resume
+  bool hyundai_hda_driver_seen;        // a driver CRUISE_BUTTONS (0x1CF) frame was received on the car bus
+  bool hyundai_hda_driver_pressed;     // the last driver CRUISE_BUTTONS frame was not the idle frame (a button or other bit)
+  bool hyundai_hda_press_pending;      // an accepted host MAIN/LFA press copy waits to hold back the next driver frame
+  uint32_t hyundai_hda_press_ts;       // last accepted host press copy
+  uint32_t hyundai_hda_press_start_ts; // first accepted copy of the current press
+  uint8_t hyundai_hda_press_copies;    // copies accepted in the current press
+  uint8_t hyundai_hda_press_button;    // button byte (0x08 MAIN or 0x80 LFA) of the current press
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

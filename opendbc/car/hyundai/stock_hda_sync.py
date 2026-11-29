@@ -21,9 +21,17 @@ presses in 6 s), the camera followed 8 of 33 MAIN presses and its MAIN differed 
 frames. carrot never presses the camera MAIN off at a brake (carcontroller.py canfd_toggle_adas only turns MAIN or
 LFA on, ajouatom/openpilot carrot-wip befd9965), and the stock MAIN stays on in standby.
 
-Press: CRUISE_BUTTONS with one button bit, counter one past the last driver frame, burst of copies in one
-frame (the existing CAN-FD cancel/resume button method). A single burst holds one value, so it can make at most
-one press edge; the next forwarded driver frame (no button) is the release. Only presses are sent.
+Press, like a driver press: the idle driver CRUISE_BUTTONS frame with one button bit, PRESS_COPIES frames
+PRESS_INTERVAL_FRAMES apart (20 ms, one per driver frame), each with the counter one past the last driver frame. A driver
+MAIN press is 3 frames 20 ms apart (all 14 driver MAIN presses in the 11/29 rlogs 7a4/7a5), carrot presses LFA the same
+way (carcontroller.py canfd_toggle_adas trigger 6 frames, hyundaicanfd.py forward_button_message every 2nd frame,
+ajouatom/openpilot carrot-wip befd9965). panda holds back the driver frames between the copies and the one after the
+last copy (ALT_EXP_STOCK_HDA_SYNC, hyundai_canfd.h), so the camera sees the copies in a row; the next forwarded driver
+frame (no button) is the release. Before (one burst of 20 copies in one frame) every press in 7a5 (51) was followed
+1.6 to 21.8 ms later by a driver frame without a button (49 with the copy's counter), and the camera followed 8 of 33
+MAIN presses. A driver button cancels the remaining copies. The driver counter runs 0 to 14 (7a4/7a5), so the copy
+after 14 has counter 0. Only presses are sent. ButtonPress and create_button_copy take any CRUISE_BUTTONS signal;
+panda allows only MAIN and LFA copies (hyundai_canfd_stock_hda_button_press).
 
 Never presses while the driver uses any cruise button and for DRIVER_HOLDOFF_S after (the real press reaches
 the camera first and toggles both sides), one press at a time with VERIFY_S to see the camera react,
@@ -47,7 +55,9 @@ MAX_TRIES = 3              # presses per round for one unchanged target
 BACKOFF_S = 30.0           # pause before the second (last) round
 MAX_ROUNDS = 2
 CAMERA_MAX_AGE_NS = 300_000_000
-PRESS_COPIES = 20          # same burst as the CAN-FD cancel/resume buttons
+PRESS_COPIES = 3           # frames per press, like a driver press (panda allows at most 3 per press)
+PRESS_INTERVAL_FRAMES = 2  # 20 ms, one copy per driver frame (driver CRUISE_BUTTONS at 50 Hz)
+DRIVER_COUNTER_MAX = 14    # the driver CRUISE_BUTTONS counter runs 0 to 14 (Ioniq 9 rlogs 7a4/7a5)
 
 # Always-on lateral keeps openpilot steering after a brake cancel. False: only the camera MAIN is pressed off
 # then (camera LFA stays with openpilot steering). True: the camera LFA is also turned off whenever openpilot
@@ -72,14 +82,48 @@ def stock_hda_sync_enabled(CP) -> bool:
   return stock_hda_sync_supported(CP) and bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
 
 
-def create_stock_hda_button(packer, CAN, counter, button):
-  values = {
-    "COUNTER": counter % 0x10,
-    "SET_ME_1": 1,
-    "ADAPTIVE_CRUISE_MAIN_BTN": 1 if button == MAIN else 0,
-    "LDA_BTN": 1 if button == LFA else 0,
-  }
+def next_button_counter(counter):
+  return 0 if counter >= DRIVER_COUNTER_MAX else counter + 1
+
+
+BUTTON_SIGNALS = {MAIN: ("ADAPTIVE_CRUISE_MAIN_BTN", 1), LFA: ("LDA_BTN", 1)}
+
+
+def create_button_copy(packer, CAN, counter, signal, value=1):
+  """The idle driver CRUISE_BUTTONS frame (only SET_ME_1) with one button signal set, towards the camera."""
+  values = {"COUNTER": counter % 0x10, "SET_ME_1": 1, signal: value}
   return packer.make_can_msg("CRUISE_BUTTONS", CAN.CAM, values)
+
+
+def create_stock_hda_button(packer, CAN, counter, button):
+  signal, value = BUTTON_SIGNALS[button]
+  return create_button_copy(packer, CAN, counter, signal, value)
+
+
+class ButtonPress:
+  """Copies of one button press like a driver press: PRESS_COPIES frames PRESS_INTERVAL_FRAMES apart from start().
+  A driver button cancels the remaining copies of the press."""
+  def __init__(self):
+    self.frame = None
+    self.button = None
+    self.canceled = False
+
+  def start(self, frame, button):
+    self.frame = frame
+    self.button = button
+    self.canceled = False
+
+  def copy(self, frame, driver_pressed):
+    """Returns the button of the copy to send in this frame, or None."""
+    if self.frame is None or self.canceled:
+      return None
+    if driver_pressed:
+      self.canceled = True
+      return None
+    since = frame - self.frame
+    if 0 <= since < PRESS_COPIES * PRESS_INTERVAL_FRAMES and since % PRESS_INTERVAL_FRAMES == 0:
+      return self.button
+    return None
 
 
 class _Button:
@@ -112,6 +156,7 @@ class StockHdaSync:
     self.driver_start = 0
     self.press_frame = None
     self.last_button = None
+    self.press = ButtonPress()
     self.presses = []  # (frame, button, turn_on) for tests and replay
 
   @staticmethod
@@ -232,6 +277,11 @@ class StockHdaSync:
         b.next_frame = frame + self._frames(BACKOFF_S)
       self.press_frame = frame
       self.last_button = name
+      self.press.start(frame, name)
       self.presses.append((frame, name, b.target))
       return name
     return None
+
+  def press_copy(self, frame, CS):
+    """Returns MAIN, LFA or None: the button of the press copy to send in this frame (after update() in the same frame)."""
+    return self.press.copy(frame, self._driver_pressed(CS))

@@ -44,7 +44,7 @@ class TestMainHold(unittest.TestCase):
     d.enabled = False
     d.driver_press("set", lambda: None)  # any driver cruise button frame (CANCEL is a cruise button too)
     d.run(hs.MAIN_OFF_HOLD_S)
-    self.assertIn(hs.MAIN, d.names())
+    self.assertTrue(hs.MAIN in d.names(), d.names())
 
   def test_short_engagements_are_not_held(self):
     d = Drive()
@@ -71,7 +71,7 @@ class TestMainHold(unittest.TestCase):
     d.brake = d.standstill = True
     d.gear = hs.GearShifter.park
     d.run(5)
-    self.assertIn(hs.MAIN, d.names())
+    self.assertTrue(hs.MAIN in d.names(), d.names())
 
 
 if __name__ == "__main__":
