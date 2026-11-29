@@ -228,8 +228,9 @@ struct CarState {
   blindspotFresh @62 :Bool; # KOVA: the blindspot frame arrived recently (false: no BSM or its frame stopped, values are stale)
   pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
   sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
-  # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: LFA 0x12A, CCNC_0x161,
-  # navigation 0x4A3), counted since the interface started. panda drops such a copy by design when its stock frame was
+  # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
+  # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3), counted
+  # since the interface started. panda drops such a copy by design when its stock frame was
   # already forwarded; pandaStates.safetyTxBlocked counts them together with the steering frames.
   copyTxRejected @65 :UInt32;
 

@@ -36,6 +36,13 @@ def side_cells_present(cam_fingerprint) -> bool:
 
 # KOVA: copies of stock frames that panda may drop by design (only ever sent on angle steering CAN-FD, towards the car)
 COPY_TX_ADDRS = frozenset((0x12A, 0x161, 0x4A3))
+# KOVA: copies towards the camera that panda may drop by design: the camera MDPS mirror 0xEA (panda passes it only when
+# it matches the current or previous stock MDPS frame, a late copy is dropped), the CRUISE_BUTTONS press copies 0x1CF and
+# the navigation road info 0x4A3. In the 11/29 drive 000007b0 two always-on steering "TAKE CONTROL" offs (343.2 s, 449.2 s)
+# came from 5 and 7 dropped 0xEA mirror frames in one pandaStates interval; panda dropped no steering frame (0xCB) then.
+# KOVA: 카메라 쪽으로 보내는 사본(0xEA MDPS 거울·0x1CF 버튼·0x4A3)도 판다가 일부러 버릴 수 있다. 000007b0에서
+# 항시 조향 꺼짐 2번은 늦어서 버려진 0xEA 거울 5·7개 때문이었고, 그때 조향 프레임(0xCB)은 하나도 안 막혔다.
+COPY_TX_CAM_ADDRS = frozenset((0xEA, 0x1CF, 0x4A3))
 REJECTED_SRC_OFFSET = 192  # pandad marks a TX frame panda rejected with src = bus + 192
 
 
@@ -49,6 +56,7 @@ class CarInterface(CarInterfaceBase):
     flags = CP.flags
     angle_canfd = bool(flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING)
     self.copy_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if angle_canfd else None
+    self.copy_rejected_cam_src = CanBus(CP).CAM + REJECTED_SRC_OFFSET if angle_canfd else None
     self.copy_tx_rejected = 0
 
   def update(self, can_packets):
@@ -56,10 +64,11 @@ class CarInterface(CarInterfaceBase):
     # KOVA: count the rejected stock-frame copies, so the host can tell them from panda refusing the steering frames
     if self.copy_rejected_src is not None:
       src = self.copy_rejected_src
+      cam_src = self.copy_rejected_cam_src
       # card passes plain (address, dat, src) tuples here, not CanData
       for _, frames in can_packets:
         for address, _, frame_src in frames:
-          if frame_src == src and address in COPY_TX_ADDRS:
+          if (frame_src == src and address in COPY_TX_ADDRS) or (frame_src == cam_src and address in COPY_TX_CAM_ADDRS):
             self.copy_tx_rejected += 1
       ret.copyTxRejected = self.copy_tx_rejected
     return ret

@@ -11,15 +11,19 @@ button once towards the camera, as if the driver had pressed it.
 Measured in Ioniq 9 rlogs 798, 79b, 79c (2026-11-27/28): each MAIN press toggles the camera MAIN about 0.1 s
 later and each LFA (LDA_BTN) press toggles the camera LFA 0.2 to 0.4 s later. Both are off after ignition.
 The camera LFA turns on without the camera MAIN (1,815 frames camera MAIN off with LFA on) and turning the
-camera MAIN off leaves the camera LFA on, so MAIN follows openpilot longitudinal and LFA follows openpilot lateral.
+camera MAIN off leaves the camera LFA on, so MAIN follows openpilot cruise and LFA follows openpilot lateral.
 
-A short disengagement in Drive is a pause for MAIN: after an engagement of at least TARGET_STABLE_S the MAIN target
-stays on for MAIN_OFF_HOLD_S after the engagement ends, so pedal resume (or SET) engaging again in that time needs no
-press. A driver cruise button, leaving Drive or a longer disengagement turns MAIN off as before (janpoo 11/29 01:45).
-In the 11/29 drive (7a5) a light brake pressed MAIN off and pedal resume pressed it on again 1 to 2 s later (three
-presses in 6 s), the camera followed 8 of 33 MAIN presses and its MAIN differed from openpilot in 39 % of the moving
-frames. carrot never presses the camera MAIN off at a brake (carcontroller.py canfd_toggle_adas only turns MAIN or
-LFA on, ajouatom/openpilot carrot-wip befd9965), and the stock MAIN stays on in standby.
+A disengagement is not a MAIN off (11/29 drive 000007b0, janpoo 20:48 "계기판 표시가 아예 안 맞아", "set을 누르면 한 박자
+늦게"): the MAIN target is on while openpilot cruise is engaged, off only while the openpilot cruise MAIN is off
+(cruiseState.available, the driver MAIN off, CarState.driver_main_off), and otherwise none: the camera MAIN stays as the
+driver left it (carrot never presses the camera MAIN off: carcontroller.py canfd_toggle_adas only turns MAIN or LFA on,
+ajouatom/openpilot carrot-wip befd9965, and the stock MAIN stays on in standby). Before (MAIN followed the engagement
+with a MAIN_OFF_HOLD_S hold, janpoo 11/29 01:45) the sync pressed the driver's MAIN on off again 1.6 s later (000007b0
+32.3 s and 106.8 s), pressed MAIN off at each brake, and the next engagement needed a MAIN on press that the camera
+ignored at low speed. MAIN on and SET are pressed only above TURN_ON_MIN_SPEED (carrot: vEgo > 3 m/s): in 000007b0 the
+camera ignored all 5 MAIN on presses at 0 to 5 km/h, 3 of them followed by the cluster popup "SMART CRUISE CONTROL
+CONDITIONS NOT MET" (CCNC_0x161 ALERTS_5 4) for 4 s, and followed every MAIN on press at 16 km/h or more. The cluster
+cruise icons of an engaged openpilot do not wait for the camera MAIN (carcontroller.py).
 
 Press, like a driver press: the idle driver CRUISE_BUTTONS frame with one button bit, PRESS_COPIES frames
 PRESS_INTERVAL_FRAMES apart (20 ms, one per driver frame), each with the counter one past the last driver frame. A driver
@@ -62,7 +66,7 @@ from opendbc.safety import ALTERNATIVE_EXPERIENCE
 DT_CTRL = 0.01
 TARGET_STABLE_S = 0.5      # openpilot target and camera mismatch must last this long
 LAT_OFF_HOLD_S = 2.0       # always-on lateral pauses (brake, steering, standstill) are not an off
-MAIN_OFF_HOLD_S = 3.0      # a disengagement in Drive (brake, pedal resume pending) is not a MAIN off until this long
+TURN_ON_MIN_SPEED = 3.0    # m/s: MAIN on and SET presses only faster (carrot canfd_toggle_adas vEgo > 3, rlog 000007b0)
 DRIVER_HOLDOFF_S = 1.0     # after the last driver cruise button frame
 VERIFY_S = 1.5             # camera reacts in 0.1 s (MAIN) and 0.2-0.4 s (LFA) in rlogs
 MAX_TRIES = 3              # presses per round for one unchanged target
@@ -171,9 +175,6 @@ class StockHdaSync:
     self.buttons = {MAIN: _Button(), LFA: _Button(), SET: _Button()}
     self.lat_target = False
     self.lat_off_frame = None
-    self.main_held = False      # MAIN stays on over a short disengagement
-    self.main_on_frame = None
-    self.main_off_frame = None
     self.driver_frame = None
     self.driver_start = 0
     self.press_frame = None
@@ -200,22 +201,16 @@ class StockHdaSync:
             SET: not (main and int(CS.cruise_info.get("ACCMode", 0)) == CAMERA_STANDBY)}
 
   def targets(self, frame, CC, CS, driver_recent=False):
-    long_on = bool(CC.enabled)
-    # MAIN over a short disengagement in Drive: held for MAIN_OFF_HOLD_S after an engagement of TARGET_STABLE_S or more
-    if long_on:
-      self.main_off_frame = None
-      if self.main_on_frame is None:
-        self.main_on_frame = frame
-      self.main_held = self.main_held or frame - self.main_on_frame >= self._frames(TARGET_STABLE_S)
+    # MAIN (KOVA 11/29 drive 000007b0, carrot): on while openpilot cruise is engaged, off only when the openpilot cruise MAIN is
+    # off (cruiseState.available, the driver MAIN off), otherwise (MAIN on, not engaged: after ignition, a brake, a driver
+    # MAIN press) None: the camera MAIN stays as the driver left it. Pressing it off at every disengagement undid the driver
+    # MAIN press 1.6 s later (32.3 s, 106.8 s) and the camera then ignored the MAIN on press at low speed.
+    if CC.enabled:
+      main_target = True
+    elif getattr(getattr(CS.out, "cruiseState", None), "available", True):
+      main_target = None
     else:
-      self.main_on_frame = None
-      if self.main_held and (driver_recent or CS.out.gearShifter != GearShifter.drive):
-        self.main_held = False
-      if self.main_held:
-        if self.main_off_frame is None:
-          self.main_off_frame = frame
-        self.main_held = frame - self.main_off_frame < self._frames(MAIN_OFF_HOLD_S)
-      long_on = self.main_held
+      main_target = False
     lat_on = bool(CC.enabled or (self.always_on_lateral and CC.latActive))
     # always-on lateral pauses while braking, while the driver steers and at standstill: keep the target over the pause,
     # and turn it off only after LAT_OFF_HOLD_S without lateral and without a pause reason. A driver button (LFA off, cancel)
@@ -234,7 +229,7 @@ class StockHdaSync:
     self.lat_target = lat_on
     if LFA_OFF_WITH_LONG:
       lat_on = lat_on and bool(CC.enabled)
-    return {MAIN: long_on, LFA: lat_on, SET: bool(CC.enabled)}
+    return {MAIN: main_target, LFA: lat_on, SET: bool(CC.enabled)}
 
   def update(self, frame, CC, CS, now_nanos):
     """Returns MAIN, LFA or None: the button to press towards the camera in this frame."""
@@ -263,8 +258,8 @@ class StockHdaSync:
       return None
     # A driver MAIN or LFA press that did not change the openpilot target: while the target is on (openpilot drives or
     # steers), a camera button the driver turned off is the driver choice and stays alone until the target changes.
-    # While the target is off (openpilot off), a camera MAIN or LFA the driver turned on is turned off again after
-    # DRIVER_HOLDOFF_S, within the per-target press limit.
+    # While the target is off (openpilot off; for MAIN only the openpilot MAIN off), a camera MAIN or LFA the driver turned on
+    # is turned off again after DRIVER_HOLDOFF_S, within the per-target press limit.
     for b in self.buttons.values():
       if b.driver_check:
         if b is not self.buttons[LFA] and b.target and b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
@@ -276,7 +271,7 @@ class StockHdaSync:
       return None
 
     for b_name, b in self.buttons.items():
-      if camera[b_name] == b.target:
+      if b.target is None or camera[b_name] == b.target:
         b.mismatch_frame = None
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
@@ -292,6 +287,11 @@ class StockHdaSync:
       if b.mismatch_frame is None or frame - b.target_frame < stable or frame - b.mismatch_frame < stable:
         continue
       if b.target and turn_on_blocked:
+        continue
+      # MAIN on and SET only above TURN_ON_MIN_SPEED (carrot: vEgo > 3 m/s): in 000007b0 the camera ignored all 5 MAIN on
+      # presses at 0 to 5 km/h and showed "SMART CRUISE CONTROL CONDITIONS NOT MET" (CCNC_0x161 ALERTS_5 4) for 4 s after
+      # 3 of them; it followed every MAIN on press at 16 km/h or more.
+      if b.target and name in (MAIN, SET) and getattr(CS.out, "vEgo", TURN_ON_MIN_SPEED + 1.) <= TURN_ON_MIN_SPEED:
         continue
       # SET only brings the camera cruise out of standby while openpilot cruise is engaged, never turns anything off
       if name == SET and (not b.target or not camera[MAIN]):

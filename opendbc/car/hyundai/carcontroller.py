@@ -464,12 +464,16 @@ class CarController(CarControllerBase):
       ccnc_fresh = now_nanos is not None and 0 <= now_nanos - ccnc_161_nanos <= CCNC_COPY_MAX_AGE_NS
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)
       long_ready = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and CS.out.cruiseState.available)
-      # KOVA: with the stock MAIN sync the cluster MAIN is the camera MAIN: the cruise icons (set speed, my car, gap, lead,
-      # NAV) only while it is on, as the stock camera draws them (rlog 000007ab 2026-11-29 segments 0-9: camera MAIN off in
-      # 1,544 stock frames, 1,528 of them without HDA, NAV, my car, lead and set speed; all 1,546 copies sent then kept the
-      # gray or engaged NAV, my car and set speed).
+      # KOVA: with the stock MAIN sync the cluster MAIN of a not engaged openpilot is the camera MAIN: the ready cruise icons
+      # (set speed, my car, gap, lead, NAV) only while it is on, as the stock camera draws them (rlog 000007ab 2026-11-29
+      # segments 0-9: camera MAIN off in 1,544 stock frames, 1,528 of them without HDA, NAV, my car, lead and set speed; all
+      # 1,546 copies sent then kept the gray or engaged NAV, my car and set speed). Engaged openpilot cruise draws its icons
+      # at once, like carrot and sunnypilot draw the cluster from the openpilot cruise state (carrot create_ccnc_messages
+      # main_enabled/cruise_enabled, sunnypilot create_ccnc_0x161 main_cruise_enabled/enabled): in 000007b0 the engaged
+      # icons waited for the camera MAIN press, 1.6 s after SET (189.6 s, 203.3 s), 39 s at standstill (287.5 s) and never
+      # at 5 km/h (108.6 s); 949 of 1,583 engaged copies showed no cruise icons.
       if stock_hda_sync_enabled(self.CP) and int(CS.cruise_info.get("MainMode_ACC", 0)) != 1:
-        long_engaged = long_ready = False
+        long_ready = False
       if (CC.latActive or long_engaged or long_ready) and ccnc_161_nanos != self.ccnc_161_nanos_last and ccnc_fresh:
         cruise_icons = (hyundaicanfd.CCNC_CRUISE_ENGAGED if long_engaged else
                         hyundaicanfd.CCNC_CRUISE_READY if long_ready else None)

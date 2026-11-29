@@ -46,6 +46,8 @@ class Drive:
     self.brake = False
     self.steer = False
     self.gear = GearShifter.drive
+    self.available = True  # openpilot cruise MAIN (cruiseState.available)
+    self.v_ego = 20.0
     self.driver = None  # (start, end, button) real press: reaches the camera and toggles openpilot
     self.camera_fresh = True
     self.ours = []
@@ -58,7 +60,8 @@ class Drive:
       lda_button=1 if button == hs.LFA else 0,
       cruise_info={"MainMode_ACC": int(self.camera.state[hs.MAIN])}, ccnc_161={"LFA_ICON": int(self.camera.state[hs.LFA])},
       ccnc_161_nanos=self.frame * NS_PER_FRAME if self.camera_fresh else 1,
-      out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear, brakePressed=self.brake, steeringPressed=self.steer))
+      out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear, brakePressed=self.brake, steeringPressed=self.steer,
+                          vEgo=self.v_ego, cruiseState=SimpleNamespace(available=self.available)))
 
   def run(self, seconds):
     for _ in range(int(seconds * 100)):
@@ -164,6 +167,16 @@ class TestStockHdaSyncStandby(unittest.TestCase):
     for frame, _ in d.ours:
       self.assertGreaterEqual(frame - release, int(hs.DRIVER_HOLDOFF_S * 100))
 
+  def test_set_press_waits_for_speed(self):
+    d = StandbyDrive(always_on_lateral=True, camera=StandbyCamera())
+    d.v_ego = 0.0  # 000007b0: presses at standstill brought the "conditions not met" popup
+    d.enabled = d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.ours, [])
+    d.v_ego = 5.0
+    d.run(2)
+    self.assertEqual(d.names(), [hs.SET])
+
 
 class TestStockHdaSync(unittest.TestCase):
   def test_engage_presses_main_then_lfa_once(self):
@@ -183,31 +196,43 @@ class TestStockHdaSync(unittest.TestCase):
     d.run(10)
     self.assertEqual(d.names(), [hs.LFA])
 
-  def test_brake_cancel_presses_main_off_and_reengage_presses_on(self):
+  def test_brake_cancel_keeps_camera_main_and_reengage_needs_no_press(self):
+    # 000007b0 (11/29): pressing the camera MAIN off at each disengagement needed a MAIN on press at the next engagement,
+    # which the camera ignored at low speed. Like carrot the camera MAIN stays on while the openpilot MAIN is on.
     d = Drive(always_on_lateral=True)
     d.enabled = d.lat_active = True
     d.run(10)
     d.ours.clear()
     d.enabled = False  # brake: longitudinal off, always-on lateral stays
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN])
-    self.assertFalse(d.camera.state[hs.MAIN])
-    self.assertTrue(d.camera.state[hs.LFA])
-    d.ours.clear()
+    self.assertEqual(d.ours, [])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
     d.enabled = True
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN])
+    self.assertEqual(d.ours, [])
     self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
 
-  def test_brake_cancel_without_always_on_lateral_turns_both_off(self):
+  def test_openpilot_main_off_turns_camera_main_off(self):
+    d = Drive()
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.enabled = d.lat_active = False
+    d.available = False  # the openpilot cruise MAIN went off without a driver MAIN press reaching the camera
+    d.run(10)
+    self.assertEqual(sorted(d.names()), sorted([hs.MAIN, hs.LFA]))
+    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+
+  def test_brake_cancel_without_always_on_lateral_turns_lfa_off(self):
     d = Drive()
     d.enabled = d.lat_active = True
     d.run(10)
     d.ours.clear()
     d.enabled = d.lat_active = False
     d.run(10)
-    self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
-    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+    self.assertEqual(d.names(), [hs.LFA])  # MAIN stays on while the openpilot MAIN is on (000007b0)
+    self.assertTrue(d.camera.state[hs.MAIN])
+    self.assertFalse(d.camera.state[hs.LFA])
 
   def test_brake_without_always_on_lateral_turns_lfa_off(self):
     d = Drive()
@@ -217,8 +242,9 @@ class TestStockHdaSync(unittest.TestCase):
     d.brake = True  # brake cancel without always-on lateral: openpilot longitudinal and lateral both end
     d.enabled = d.lat_active = False
     d.run(10)
-    self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
-    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+    self.assertEqual(d.names(), [hs.LFA])  # MAIN stays on while the openpilot MAIN is on (000007b0)
+    self.assertTrue(d.camera.state[hs.MAIN])
+    self.assertFalse(d.camera.state[hs.LFA])
 
   def test_brake_with_always_on_lateral_keeps_lfa_on(self):
     d = Drive(always_on_lateral=True)
@@ -231,9 +257,8 @@ class TestStockHdaSync(unittest.TestCase):
     d.brake = False
     d.lat_active = True
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN])
-    self.assertFalse(d.camera.state[hs.MAIN])
-    self.assertTrue(d.camera.state[hs.LFA])
+    self.assertEqual(d.ours, [])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
 
   def test_lfa_off_with_long_constant(self):
     with mock.patch.object(hs, "LFA_OFF_WITH_LONG", True):
@@ -243,7 +268,35 @@ class TestStockHdaSync(unittest.TestCase):
       d.ours.clear()
       d.enabled = False
       d.run(10)
-      self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
+      self.assertEqual(d.names(), [hs.LFA])  # MAIN stays on while the openpilot MAIN is on (000007b0)
+
+  def test_main_on_and_set_wait_for_speed(self):
+    # 000007b0: the camera ignored all 5 MAIN on presses at 0 to 5 km/h (3 "SMART CRUISE CONTROL CONDITIONS NOT MET"
+    # popups) and followed every one at 16 km/h or more. carrot presses MAIN on only above 3 m/s.
+    d = Drive()
+    d.v_ego = 1.0
+    d.enabled = True
+    d.run(10)
+    self.assertNotIn(hs.MAIN, d.names())
+    self.assertFalse(d.camera.state[hs.MAIN])
+    d.ours.clear()
+    d.v_ego = hs.TURN_ON_MIN_SPEED + 0.5
+    start = d.frame
+    d.run(1)
+    self.assertEqual(d.names(), [hs.MAIN])  # at once: the mismatch already lasted
+    self.assertLessEqual(d.ours[0][0] - start, 2)
+    self.assertTrue(d.camera.state[hs.MAIN])
+
+  def test_low_speed_presses_do_not_use_up_the_tries(self):
+    d = Drive(camera=FakeCamera(reacts=False))
+    d.v_ego = 0.0
+    d.enabled = True
+    d.run(120)
+    self.assertNotIn(hs.MAIN, d.names())
+    d.ours.clear()
+    d.v_ego = 10.0
+    d.run(10)
+    self.assertEqual(d.names().count(hs.MAIN), hs.MAX_TRIES)
 
   def test_driver_real_presses_need_no_press(self):
     d = Drive().run(1)
@@ -258,6 +311,7 @@ class TestStockHdaSync(unittest.TestCase):
 
     def off():
       d.enabled = d.lat_active = False
+      d.available = False  # CarState.driver_main_off: the driver MAIN press while engaged turns the openpilot MAIN off
     d.driver_press(hs.MAIN, off)
     d.driver_press(hs.LFA, lambda: None)
     d.run(10)
@@ -284,7 +338,8 @@ class TestStockHdaSync(unittest.TestCase):
     d.lat_active = False
     d.driver_press(hs.LFA, lambda: None)
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN])
+    self.assertEqual(d.ours, [])  # the camera MAIN stays on while the openpilot MAIN is on (000007b0)
+    self.assertTrue(d.camera.state[hs.MAIN])
 
   def test_slow_camera_gets_one_press(self):
     d = Drive(camera=FakeCamera(main_delay=120, lfa_delay=120))
@@ -320,6 +375,7 @@ class TestStockHdaSync(unittest.TestCase):
       self.assertEqual(d.ours, [])
       d.camera.state = {hs.MAIN: True, hs.LFA: True}
       d.enabled = d.lat_active = False
+      d.available = False  # openpilot MAIN off
       d.run(10)
       self.assertEqual(d.names(), [hs.MAIN, hs.LFA])  # turning off is still allowed
 
@@ -360,25 +416,52 @@ class TestStockHdaSync(unittest.TestCase):
     d.run(10)
     self.assertEqual(d.ours, [])
 
-  def test_driver_camera_on_while_openpilot_off_is_turned_off(self):
+  def test_driver_main_on_while_openpilot_off_is_kept(self):
+    # 000007b0 32.3 s and 106.8 s: the driver pressed MAIN on (openpilot MAIN on, not engaged) and the sync pressed it off
+    # again 1.6 s later. The driver MAIN stays; a camera LFA the driver turned on while openpilot does not steer still
+    # goes off again.
     d = Drive().run(2)
     d.driver_press(hs.MAIN, lambda: None)  # driver turns the camera MAIN on, openpilot stays off
     d.run(0.5)
     d.driver_press(hs.LFA, lambda: None)  # and the camera LFA
     release = d.driver[1]
     d.run(60)
-    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])  # both turned off again, one each
+    self.assertEqual(d.names(), [hs.LFA])
     hold = int((hs.DRIVER_HOLDOFF_S + hs.TARGET_STABLE_S) * 100) - 1
     self.assertGreaterEqual(d.ours[0][0] - release, hold)
-    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+    self.assertTrue(d.camera.state[hs.MAIN])
+    self.assertFalse(d.camera.state[hs.LFA])
     d.ours.clear()
-    d.enabled = d.lat_active = True  # openpilot engages: the camera follows again
+    d.enabled = d.lat_active = True  # openpilot engages: the camera LFA follows again
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertEqual(d.names(), [hs.LFA])
     self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+
+  def test_camera_main_on_with_openpilot_main_off_is_turned_off(self):
+    # the driver MAIN press while engaged at low speed (camera MAIN still off): CarState.driver_main_off turns the openpilot
+    # MAIN off, the real press turns the camera MAIN on: pressed off again after the driver holdoff
+    d = Drive()
+    d.v_ego = 1.0
+    d.enabled = True
+    d.run(5)
+    self.assertNotIn(hs.MAIN, d.names())
+    d.ours.clear()
+
+    def off():
+      d.enabled = False
+      d.available = False
+    d.driver_press(hs.MAIN, off)
+    assert d.driver is not None
+    release = d.driver[1]
+    d.run(10)
+    mains = [f for f, b in d.ours if b == hs.MAIN]
+    self.assertEqual(len(mains), 1)
+    self.assertGreaterEqual(mains[0] - release, int((hs.DRIVER_HOLDOFF_S + hs.TARGET_STABLE_S) * 100) - 1)
+    self.assertFalse(d.camera.state[hs.MAIN])
 
   def test_driver_keeps_turning_camera_on_while_openpilot_off_is_bounded(self):
     d = Drive().run(2)
+    d.available = False  # openpilot MAIN off
     releases = []
     for _ in range(40):
       if not d.camera.state[hs.MAIN]:

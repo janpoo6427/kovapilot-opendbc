@@ -3,7 +3,8 @@
 - the driver MAIN off always wins (vault 10-Rules/FEATURE_DEFINITIONS.md): with openpilot longitudinal on the CAN-FD camera
   SCC angle steering cars a driver MAIN press while the camera MAIN is on or openpilot cruise is engaged makes cruise
   unavailable until the next driver MAIN press (CarState.driver_main_off);
-- with the stock MAIN sync the cluster cruise icons (set speed, my car, gap, lead, NAV) only while the camera MAIN is on;
+- with the stock MAIN sync the ready cruise icons (set speed, my car, gap, lead, NAV) only while the camera MAIN is on, the
+  engaged ones at once (000007b0);
 - while openpilot steers the cluster lane lines are gray (not seen), white (seen) or green (lane change allowed there)
   and the LCA icons green (lane change allowed) or gray (janpoo 11/29 17:44).
 
@@ -126,15 +127,24 @@ class TestCruiseIconsWithCameraMain(unittest.TestCase):
     car.step()
     return car.copy(CC, STOCK_MAIN_OFF)
 
-  def test_icons_hidden_with_camera_main_off(self):
-    for enabled in (True, False):
-      for lat_active in (True, False):
-        copy = self._copy(0, car_control(enabled, lat_active))
-        if not lat_active:
-          self.assertIsNone(copy, enabled)  # nothing to draw: the stock frame goes through
-          continue
-        for name in CRUISE_ICON_SIGNALS:
-          self.assertEqual(copy[name], STOCK_MAIN_OFF[name], (enabled, name))
+  def test_ready_icons_hidden_with_camera_main_off(self):
+    for lat_active in (True, False):
+      copy = self._copy(0, car_control(False, lat_active))
+      if not lat_active:
+        self.assertIsNone(copy)  # nothing to draw: the stock frame goes through
+        continue
+      for name in CRUISE_ICON_SIGNALS:
+        self.assertEqual(copy[name], STOCK_MAIN_OFF[name], name)
+
+  def test_engaged_icons_do_not_wait_for_camera_main(self):
+    # 000007b0 (11/29 20:4x): the engaged icons waited for the camera MAIN press, 1.6 s after SET and longer at low speed.
+    # Engaged openpilot cruise draws them at once, like carrot and sunnypilot (cluster from the openpilot cruise state).
+    # 000007b0: SET 뒤 계기판이 카메라 MAIN을 기다려 1.6초 늦었다. 켜진 크루즈는 바로 그린다.
+    for lat_active in (True, False):
+      engaged = self._copy(0, car_control(True, lat_active))
+      self.assertEqual((engaged["SETSPEED"], engaged["SETSPEED_HUD"], engaged["DISTANCE_CAR"], engaged["NAV_ICON"]), (3, 2, 2, 2),
+                       lat_active)
+      self.assertEqual(engaged["SETSPEED_SPEED"], 60)
 
   def test_icons_shown_with_camera_main_on(self):
     engaged = self._copy(1, car_control(True, True))

@@ -42,6 +42,21 @@ class TestCopyTxRejected(unittest.TestCase):
     self.assertEqual(CI.update(packets).copyTxRejected, 6)  # cumulative
     self.assertEqual(CI.update([]).copyTxRejected, 6)
 
+  def test_counts_rejected_copies_towards_the_camera(self):
+    # 000007b0 (11/29 20:4x): late camera MDPS mirror copies (0xEA, bus 2) dropped by panda turned always-on steering off
+    # twice; button press copies (0x1CF) and navigation copies (0x4A3) towards the camera are copies as well.
+    # 000007b0: 늦은 0xEA 거울 사본을 판다가 버린 것만으로 항시 조향이 2번 꺼졌다.
+    CP, CI = ioniq9()
+    cam_rejected = CanBus(CP).CAM + REJECTED_SRC_OFFSET
+    ecan_rejected = CanBus(CP).ECAN + REJECTED_SRC_OFFSET
+    packets = [(1_000_000, [
+      frame(0xEA, cam_rejected, 24), frame(0x1CF, cam_rejected, 8), frame(0x4A3, cam_rejected, 8),  # 3 camera copies
+      frame(0xEA, ecan_rejected, 24),       # 0xEA is never a copy towards the car
+      frame(0xCB, cam_rejected, 24),        # nor a steering frame on any bus
+      frame(0xEA, CanBus(CP).CAM + 128, 24),  # a sent (returned) mirror frame
+    ])]
+    self.assertEqual(CI.update(packets).copyTxRejected, 3)
+
   def test_other_cars_do_not_count(self):
     from opendbc.car.hyundai.values import HyundaiFlags
     CP, CI = ioniq9()
@@ -49,6 +64,7 @@ class TestCopyTxRejected(unittest.TestCase):
     CP2 = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA)
     CI2 = CarInterface(CP2)
     self.assertIsNone(CI2.copy_rejected_src)
+    self.assertIsNone(CI2.copy_rejected_cam_src)
     self.assertEqual(CI2.update([(1, [frame(0x12A, 192)])]).copyTxRejected, 0)
 
   def test_plain_tuples_from_card(self):
