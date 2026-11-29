@@ -157,7 +157,7 @@ class TestCcncSetSpeed(unittest.TestCase):
 
   def test_gray_cruise_while_available(self):
     # from ignition on, openpilot longitudinal available and not engaged: gray cruise and LFA icons, no set speed yet
-    # (since kova_standby_1130 the openpilot initial set speed 40 gray instead of 255, janpoo 11/30 05:58), the openpilot
+    # (0 gray instead of 255: kova_standby_1130 janpoo 11/30 05:58, 0 instead of 40 janpoo 11/30 07:05), the openpilot
     # gap bars; warnings, sounds and every other signal stay stock
     _, CI, packer = ioniq9_long()
     stock = {**STOCK_OFF, "COUNTER": 3, "ALERTS_2": 1, "SOUNDS_2": 2, "FCA_ICON": 1, "LKA_ICON": 3}
@@ -166,7 +166,7 @@ class TestCcncSetSpeed(unittest.TestCase):
     self.assertEqual(len(copies), 1)
     copy = signals(copies, 0x161, "CCNC_0x161")
     shown = {k: copy[k] for k in ("SETSPEED", "SETSPEED_HUD", "DISTANCE_CAR", "LFA_ICON", "SETSPEED_SPEED", "DISTANCE")}
-    self.assertEqual(shown, {**GRAY, "SETSPEED_SPEED": 40, "DISTANCE": 4})
+    self.assertEqual(shown, {**GRAY, "SETSPEED_SPEED": 0, "DISTANCE": 4})
     self.assertEqual((copy["ALERTS_2"], copy["SOUNDS_2"], copy["FCA_ICON"], copy["LKA_ICON"], copy["COUNTER"]), (1, 2, 1, 3, 3))
     # after a disengagement the last openpilot set speed stays shown, gray
     sends = run(CI, packer, {**stock, "COUNTER": 4}, car_control(False, False, 57.0), 1)

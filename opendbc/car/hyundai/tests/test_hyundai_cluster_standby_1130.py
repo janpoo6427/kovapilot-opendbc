@@ -1,18 +1,18 @@
 """KOVA kova_standby_1130 (janpoo 11/30 05:58, rlog 000007b2): the cluster while openpilot longitudinal is ready (standby).
 
-- ready before any set speed (from ignition, after a MAIN off and on): the set speed is the openpilot initial set speed
-  (40 km/h, 25 mph) gray instead of the unset value 255, which the cluster did not show gray;
+- ready before any set speed (from ignition, after a MAIN off and on): the set speed is 0 gray in either unit instead of
+  the unset value 255, which the cluster did not show gray (janpoo 11/30 07:05 "0으로 해줘", before 40 km/h, 25 mph);
 - with the stock HDA sync the HDA icon follows the openpilot MAIN alone: ready gray, also without control authority and
   whether always-on steering is active or paused (000007b2: 113 HDA changes in standby), engaged green, MAIN off hidden;
 - the NAV icon stays gray while ready.
 
 KOVA: 대기(콤마 MAIN 켜짐·크루즈 작동 안 함)면 계기판 설정 속도·HDA·NAV 모두 회색으로 가만히. 시동 뒤 설정 속도가 아직 없으면
-40 km/h(25 mph)를 회색으로, 항시 조향이 켜졌다 멈췄다 해도 HDA는 회색 그대로, 작동하면 녹색, MAIN 끄면 숨김."""
+0을 회색으로(km/h·mph 같음, janpoo 11/30 07:05, 전에는 40 km/h·25 mph), 항시 조향이 켜졌다 멈췄다 해도 HDA는 회색 그대로, 작동하면 녹색, MAIN 끄면 숨김."""
 import unittest
 from unittest import mock
 
 from opendbc.car.hyundai import hyundaicanfd, stock_hda_sync as hs
-from opendbc.car.hyundai.carcontroller import CCNC_READY_SET_SPEED_KPH, CCNC_SET_SPEED_UNSET
+from opendbc.car.hyundai.carcontroller import CCNC_READY_SET_SPEED, CCNC_SET_SPEED_UNSET
 from opendbc.car.hyundai.tests.test_hyundai_blindspot import STEP_NS
 from opendbc.car.hyundai.tests.test_hyundai_cluster_1129 import STOCK_MAIN_OFF, Car, car_control
 from opendbc.car.hyundai.tests.test_hyundai_cluster_speed import signals
@@ -38,15 +38,15 @@ class TestStandbyCluster(unittest.TestCase):
     car.copy(car_control(False, False, set_speed_kph=44.0), STOCK_MAIN_OFF)  # the sync exists from its first update
     return car
 
-  def test_ready_unset_set_speed_gray_40(self):
+  def test_ready_unset_set_speed_gray_0(self):
     for alt_exp in (SYNC, ALTERNATIVE_EXPERIENCE.DEFAULT):
       car = self._car(alt_exp)
       for stock in STOCK_FRAMES:
         copy = car.copy(car_control(False, False, set_speed_kph=255.0), stock)
         assert copy is not None
         self.assertEqual((copy["SETSPEED"], copy["SETSPEED_HUD"], copy["DISTANCE_CAR"]), (1, 1, 1))
-        self.assertEqual(copy["SETSPEED_SPEED"], CCNC_READY_SET_SPEED_KPH)
-        self.assertEqual(copy["SETSPEED_SPEED"], 40)
+        self.assertEqual(copy["SETSPEED_SPEED"], CCNC_READY_SET_SPEED)
+        self.assertEqual(copy["SETSPEED_SPEED"], 0)
 
   def test_ready_unset_set_speed_mph(self):
     car = self._car()
@@ -55,7 +55,7 @@ class TestStandbyCluster(unittest.TestCase):
     car.CI.CS.is_metric = False
     _, sends = car.CI.apply(car_control(False, False, set_speed_kph=255.0), car.i * STEP_NS)
     copy = signals([s for s in sends if s[0] == 0x161], 0x161, "CCNC_0x161")
-    self.assertEqual(copy["SETSPEED_SPEED"], 25)
+    self.assertEqual(copy["SETSPEED_SPEED"], 0)
 
   def test_ready_keeps_last_set_speed(self):
     car = self._car()

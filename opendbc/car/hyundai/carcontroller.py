@@ -60,8 +60,9 @@ ANGLE_FILTER_RC_V = (0.2, 0.1, 0.0)
 # A CCNC_0x161 copy must reach panda before the next stock frame (50 ms); copies of older frames are not sent
 CCNC_COPY_MAX_AGE_NS = 20_000_000
 CCNC_SET_SPEED_UNSET = 255
-# KOVA: the set speed shown gray while ready before any set speed (openpilot V_CRUISE_INITIAL, the lowest initial set speed)
-CCNC_READY_SET_SPEED_KPH = 40
+# KOVA: the set speed shown gray while ready before any set speed, in either unit (janpoo 11/30 07:05 "0으로 해줘";
+# kova_standby_1130 showed the openpilot initial set speed 40 km/h, 25 mph)
+CCNC_READY_SET_SPEED = 0
 
 
 class HyundaiCanFDAngleParams:
@@ -506,11 +507,10 @@ class CarController(CarControllerBase):
         set_speed_unset = hud_control.setSpeed * CV.MS_TO_KPH > CCNC_SET_SPEED_UNSET - 0.5
         ccnc_set_speed = CCNC_SET_SPEED_UNSET if set_speed_unset else set_speed_in_units
         # KOVA 11/30 (janpoo 05:58 "시동 후 대기 ... 속도부분은 회색으로 표시되지 않는데 같이 회색으로"): ready without a set speed
-        # yet (from ignition, after a MAIN off and on) shows the openpilot initial set speed gray instead of the unset value;
-        # rlog 000007b2: 3,933 of 8,400 standby frames showed 255, all of them before a set speed (ignition, MAIN off and on).
+        # yet (from ignition, after a MAIN off and on) shows 0 gray instead of the unset value (janpoo 11/30 07:05 "0으로
+        # 해줘", before 40 km/h); rlog 000007b2: 3,933 of 8,400 standby frames showed 255, all of them before a set speed.
         if set_speed_unset and cruise_icons is hyundaicanfd.CCNC_CRUISE_READY:
-          ccnc_set_speed = (CCNC_READY_SET_SPEED_KPH if CS.is_metric else
-                            int(round(CCNC_READY_SET_SPEED_KPH * CV.KPH_TO_MPH)))
+          ccnc_set_speed = CCNC_READY_SET_SPEED
         if cruise_icons is hyundaicanfd.CCNC_CRUISE_OFF:  # the openpilot MAIN off (kept camera): no set speed, like the stock MAIN off
           ccnc_set_speed = CCNC_SET_SPEED_UNSET
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(

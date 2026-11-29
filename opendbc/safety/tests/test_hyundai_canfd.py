@@ -1102,6 +1102,8 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
                      [(False, True)] * 3)
     # an unchanged copy as well
     self.assertEqual(self._ccnc_display_cycles(24, 3), [(False, True)] * 3)
+    # the ready set speed 0 gray before any set speed (janpoo 11/30 07:05 "0으로 해줘") is display only too
+    self.assertEqual(self._ccnc_display_cycles(27, 3, **{**self.CCNC_GRAY, "SETSPEED_SPEED": 0}), [(False, True)] * 3)
 
   def test_ccnc_copy_without_control_no_engaged_icons(self):
     self._ccnc_display_mode()
