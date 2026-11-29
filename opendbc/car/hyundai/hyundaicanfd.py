@@ -101,6 +101,9 @@ CCNC_HANDS_ON_ALERTS = (1, 2)
 # while openpilot steers (IONIQ 9 rlog 0000079c, 2026-11-27: LFA_ICON 1 in 4604 of 4611 frames with latActive, never 2).
 CCNC_LFA_ICON_ACTIVE = 2
 CCNC_LFA_ICON_READY = 1
+# KOVA: steering turned off by the driver with the LFA button (hudControl.lateralOff): no LFA icon, like the stock camera
+# with its LFA off (janpoo 11/29 22:06; sunnypilot create_lfa_icon 0 with MADS off, 1 paused, 2 active)
+CCNC_LFA_ICON_HIDDEN = 0
 
 # Cluster cruise icons (CCNC_0x161 SETSPEED, SETSPEED_HUD, DISTANCE_CAR) as the stock camera draws them for its
 # own cruise state (CAN-FD angle steering car, rlog 0000079b/0000079c 2026-11-27): main off 0/0/0 with set speed 255,
@@ -157,7 +160,7 @@ def ccnc_lca_icon(change_available):
 
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
-                                 lanes=None):
+                                 lanes=None, lateral_off=False):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -167,7 +170,8 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   # stock camera cruise state, with the openpilot gap bars (DISTANCE) and, unless openpilot steers, a gray LFA icon.
   # lead_followed (openpilot longitudinal engaged with a lead) shows that lead white, as the engaged stock camera does.
   # With cruise_icons the NAV icon is green with navigation_active (openpilot longitudinal engaged and navigation
-  # info received), else gray.
+  # info received), else gray. lateral_off (the driver turned the steering off with the LFA button) hides the LFA icon
+  # there instead of the gray one.
   # Every other signal, including the stock COUNTER, is copied verbatim; the packer recomputes the checksum.
   values = dict(ccnc)
   if clear_hands_on and values.get("ALERTS_2") in CCNC_HANDS_ON_ALERTS:
@@ -175,7 +179,7 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
     values["SOUNDS_2"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
-    values["LFA_ICON"] = CCNC_LFA_ICON_READY
+    values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if lateral_off else CCNC_LFA_ICON_READY
     if distance_bars > 0:
       values["DISTANCE"] = distance_bars
     if lead_followed:

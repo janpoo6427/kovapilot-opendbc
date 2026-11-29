@@ -449,6 +449,9 @@ struct CarControl {
     # KOVA: a lane change to that side would be allowed now (lane change mode and side-lane checks, modelV2.meta)
     leftLaneChangeAvailable @14: Bool;
     rightLaneChangeAvailable @15: Bool;
+    # KOVA: the driver turned the steering off with the LFA button (kovapilot always-on lateral, also with cruise engaged):
+    # the cluster LFA icon is hidden and the camera LFA follows, until the driver presses LFA again
+    lateralOff @16: Bool;
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

@@ -3,8 +3,8 @@
 - the driver MAIN off always wins (vault 10-Rules/FEATURE_DEFINITIONS.md): with openpilot longitudinal on the CAN-FD camera
   SCC angle steering cars a driver MAIN press while the camera MAIN is on or openpilot cruise is engaged makes cruise
   unavailable until the next driver MAIN press (CarState.driver_main_off);
-- with the stock MAIN sync the ready cruise icons (set speed, my car, gap, lead, NAV) only while the camera MAIN is on, the
-  engaged ones at once (000007b0);
+- with the stock MAIN sync the engaged cruise icons at once (000007b0) and, since kova_clustate_1129, the ready (gray) ones
+  while the openpilot cruise MAIN is on whatever the camera MAIN (test_hyundai_cluster_states_1129.py);
 - while openpilot steers the cluster lane lines are gray (not seen), white (seen) or green (lane change allowed there)
   and the LCA icons green (lane change allowed) or gray (janpoo 11/29 17:44).
 
@@ -96,11 +96,14 @@ class TestDriverMainOff(unittest.TestCase):
     car.step()
     self.assertFalse(car.press_main().cruiseState.available)
 
-  def test_main_on_press_keeps_cruise_available(self):
+  def test_main_press_with_camera_main_off_toggles_the_openpilot_main(self):
+    # kova_clustate_1129 (janpoo 11/29 22:06): the cluster draws the openpilot MAIN (gray from ignition), so a press with the
+    # camera MAIN off turns it off too (before: it stayed on while the cluster showed nothing); the next press turns it on
     car = Car()
     car.step()
+    self.assertFalse(car.press_main().cruiseState.available)
+    self.assertFalse(car.step().cruiseState.available)
     self.assertTrue(car.press_main().cruiseState.available)
-    self.assertTrue(car.step().cruiseState.available)
 
   def test_mainCruise_button_event(self):
     car = Car()
@@ -127,9 +130,19 @@ class TestCruiseIconsWithCameraMain(unittest.TestCase):
     car.step()
     return car.copy(CC, STOCK_MAIN_OFF)
 
-  def test_ready_icons_hidden_with_camera_main_off(self):
+  def test_ready_icons_gray_with_camera_main_off(self):
+    # kova_clustate_1129: ready = the openpilot cruise MAIN on and not engaged, gray also with the camera MAIN off
+    # (before: hidden until the camera MAIN was on, also after a brake at low speed, 000007b0/000007b1)
     for lat_active in (True, False):
       copy = self._copy(0, car_control(False, lat_active))
+      self.assertEqual((copy["SETSPEED"], copy["SETSPEED_HUD"], copy["DISTANCE_CAR"], copy["NAV_ICON"]), (1, 1, 1, 1), lat_active)
+
+  def test_cruise_icons_hidden_with_the_driver_main_off(self):
+    car = Car(alt_exp=ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
+    car.step()
+    self.assertFalse(car.press_main().cruiseState.available)
+    for lat_active in (True, False):
+      copy = car.copy(car_control(False, lat_active), STOCK_MAIN_OFF)
       if not lat_active:
         self.assertIsNone(copy)  # nothing to draw: the stock frame goes through
         continue

@@ -423,12 +423,16 @@ class CarState(CarStateBase):
     # so the stock camera MAIN went off while openpilot kept driving and pedal resume and the MAIN sync turned it on again
     # (IONIQ 9 rlog 000007ab 2026-11-29: 9 driver MAIN presses turned the camera MAIN off with openpilot engaged, none
     # disengaged it; after one a brake and pedal resume engaged again and the camera MAIN was pressed on 1.5 s later).
-    # A driver MAIN press while the camera MAIN is on or openpilot cruise is engaged turns the cruise off: cruise is
-    # unavailable (openpilot disengages, pedal resume and the automatic cruise wait) until the driver presses MAIN again
-    # (vault 10-Rules/FEATURE_DEFINITIONS.md: the driver MAIN off always wins).
+    # A driver MAIN press turns the openpilot cruise MAIN off: cruise is unavailable (openpilot disengages, pedal resume and
+    # the automatic cruise wait, the cluster hides the cruise icons) until the driver presses MAIN again, which turns it on
+    # (vault 10-Rules/FEATURE_DEFINITIONS.md: the driver MAIN off always wins). The openpilot MAIN toggles whatever the
+    # camera MAIN shows, like carrot (carstate.py _update_canfd_main_enabled: main_enabled = not main_enabled, carrot-wip
+    # befd9965) and sunnypilot (LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE main_cruise_enabled): the cluster draws the openpilot MAIN
+    # (gray icons while it is on and cruise is not engaged, janpoo 11/29 22:06), so a press with the camera MAIN still off
+    # (after ignition) also turns it off; before, that press kept openpilot cruise available while the cluster showed nothing.
     if driver_main_off_supported(self.CP):
       if any(be.type == ButtonType.mainCruise and be.pressed for be in ret.buttonEvents):
-        self.driver_main_off = bool(int(self.cruise_info.get("MainMode_ACC", 0)) == 1 or ret.cruiseState.enabled)
+        self.driver_main_off = not self.driver_main_off
       if self.driver_main_off:
         ret.cruiseState.available = False
     else:

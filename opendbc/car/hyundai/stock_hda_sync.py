@@ -46,8 +46,9 @@ driver who keeps turning the camera MAIN or LFA on while openpilot is off gets a
 presses back and the two never keep toggling. No turn-on presses in P or R. The presses go to the camera bus only, so neither
 this CarState (car bus buttons) nor panda (car bus rx) reads them as driver buttons.
 
-The camera LFA follows openpilot lateral also after a driver LFA press while openpilot cruise keeps steering: the press
-turns always-on lateral off (vault 10-Rules/FEATURE_DEFINITIONS.md) but cruise still steers, and with the camera LFA off
+The camera LFA follows openpilot lateral, also while openpilot cruise is engaged. A driver LFA press turns the steering
+off, also with cruise engaged (kovapilot hudControl.lateralOff, janpoo 11/29 22:06; before, cruise kept steering and the
+sync pressed the camera LFA on again), and the next LFA press turns it on again. Before 11/29 22:06, with the camera LFA off
 the camera leaves the cluster surrounding cars, the HDA icon and the LCA icons off (rlog 000007ab 2026-11-29: driver LFA
 presses at 109.6 s and 184.3 s with openpilot engaged, camera LFA, HDA and LCA off until the driver pressed LFA again).
 A driver MAIN press is the driver choice (CarState.driver_main_off makes the cruise unavailable, so openpilot disengages).
@@ -211,7 +212,10 @@ class StockHdaSync:
       main_target = None
     else:
       main_target = False
-    lat_on = bool(CC.enabled or (self.always_on_lateral and CC.latActive))
+    # KOVA: steering turned off with the LFA button (hudControl.lateralOff, janpoo 11/29 22:06): openpilot cruise drives
+    # without steering, so the camera LFA stays off with it (the driver press already turned it off)
+    lateral_off = bool(getattr(getattr(CC, "hudControl", None), "lateralOff", False))
+    lat_on = bool((CC.enabled and not lateral_off) or (self.always_on_lateral and CC.latActive))
     # always-on lateral pauses while braking, while the driver steers and at standstill: keep the target over the pause,
     # and turn it off only after LAT_OFF_HOLD_S without lateral and without a pause reason. A driver button (LFA off, cancel)
     # within LAT_OFF_HOLD_S ends the hold: the real press already went to the camera.
@@ -219,7 +223,7 @@ class StockHdaSync:
                                              getattr(CS.out, "steeringPressed", False))
     if lat_on or paused:
       self.lat_off_frame = None
-    if not lat_on and self.lat_target and self.always_on_lateral and not driver_recent:
+    if not lat_on and self.lat_target and self.always_on_lateral and not driver_recent and not lateral_off:
       if paused:
         lat_on = True
       else:
