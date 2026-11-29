@@ -174,6 +174,9 @@ class TestClusterLanes(unittest.TestCase):
       (True, True, True, False): (6, 2, 2, 1),
       (True, True, False, True): (2, 6, 1, 2),
       (True, True, True, True): (6, 6, 2, 2),
+      # a line not seen stays gray, the LCA icon still shows the lane change
+      (False, True, True, False): (0, 2, 2, 1),
+      (True, False, False, True): (2, 0, 1, 2),
     }
     for lanes, expected in cases.items():
       # cruise steering, or always-on lateral alone
@@ -187,6 +190,7 @@ class TestClusterLanes(unittest.TestCase):
 
   def test_helpers(self):
     self.assertEqual(hyundaicanfd.ccnc_lane_line(False, False), 0)
+    self.assertEqual(hyundaicanfd.ccnc_lane_line(False, True), 0)
     self.assertEqual(hyundaicanfd.ccnc_lane_line(True, False), 2)
     self.assertEqual(hyundaicanfd.ccnc_lane_line(True, True), 6)
     self.assertEqual(hyundaicanfd.ccnc_lca_icon(False), 1)

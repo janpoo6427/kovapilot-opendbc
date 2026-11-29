@@ -135,6 +135,9 @@ CCNC_NAV_ICON_READY = 1
 # line is seen, 6 green when the model allows a lane change there, 0 when not seen; LCA icon 2 green, 1 gray with a car in
 # the blind spot. While openpilot steers the copy shows openpilot's view (janpoo 11/29 17:44): not seen gray, seen white,
 # lane change allowed to that side green; LCA icon green when a lane change to that side is allowed, else gray.
+# Green only for a seen line: the side-lane check looks at the lane width, not the line probability, and allowed a lane
+# change with the line next to the car below 0.4 in 701 of 55,196 steering frames (left, rlog 000007ab replay); such a
+# line stays gray, the LCA icon still shows the lane change.
 CCNC_LANE_LINE_UNSEEN = 0
 CCNC_LANE_LINE_SEEN = 2
 CCNC_LANE_LINE_CHANGE = 6
@@ -143,7 +146,9 @@ CCNC_LCA_ICON_AVAILABLE = 2
 
 
 def ccnc_lane_line(seen, change_available):
-  return CCNC_LANE_LINE_CHANGE if change_available else CCNC_LANE_LINE_SEEN if seen else CCNC_LANE_LINE_UNSEEN
+  if not seen:
+    return CCNC_LANE_LINE_UNSEEN
+  return CCNC_LANE_LINE_CHANGE if change_available else CCNC_LANE_LINE_SEEN
 
 
 def ccnc_lca_icon(change_available):
