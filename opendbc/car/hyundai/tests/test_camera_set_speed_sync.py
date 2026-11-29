@@ -189,7 +189,9 @@ class TestCameraSetSpeedSync(unittest.TestCase):
   def test_press_copies_like_a_driver_press(self):
     d = SpeedDrive(60, SpeedCamera(70), 55).run(1)
     start = d.presses[0][0]
-    self.assertEqual(d.copies, [(start + k * hs.PRESS_INTERVAL_FRAMES, hs.SPEED_DOWN) for k in range(hs.PRESS_COPIES)])
+    self.assertEqual(d.copies[:hs.PRESS_COPIES], [(start + k * hs.PRESS_INTERVAL_FRAMES, hs.SPEED_DOWN) for k in range(hs.PRESS_COPIES)])
+    # kova_camhda_1129 step 2: the next press may follow SPEED_PRESS_GAP_S later (0.35 s), within this second
+    self.assertGreaterEqual(d.copies[hs.PRESS_COPIES][0] - start, GAP)
     CP = ioniq9_cp()
     can = CanBus(CP)
     packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])

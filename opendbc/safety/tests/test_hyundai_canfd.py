@@ -1298,6 +1298,7 @@ HYUNDAI_HDA_PRESS_HOLD_US = 40000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_HOL
 HYUNDAI_HDA_PRESS_GAP_US = 1000000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_GAP_US
 HYUNDAI_DRIVER_PERIOD_US = 20000  # driver CRUISE_BUTTONS at 50 Hz
 HYUNDAI_HDA_LFA_PRESS_COPIES = 10  # hyundai_canfd.h HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES
+HYUNDAI_HDA_SPEED_PRESS_GAP_US = 300000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_SPEED_PRESS_GAP_US
 
 
 def _hda_btn(packer, bus=2, **values):
@@ -1720,10 +1721,46 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self.assertFalse(self._driver(t + k * HYUNDAI_DRIVER_PERIOD_US + 10000, counter=k + 1), k)
     self.assertFalse(self._speed_press(t + 3 * HYUNDAI_DRIVER_PERIOD_US, 4, Buttons.RESUME))  # a 4th copy
     self.assertTrue(self._driver(t + 3 * HYUNDAI_DRIVER_PERIOD_US + 10000, counter=4))
-    # SET right after RES is another button in the same press: refused, also 0.3 s later (carrot presses every 0.3 s)
-    self.assertFalse(self._speed_press(t + 300000, 5, Buttons.SET))
-    self.assertFalse(self._speed_press(t + HYUNDAI_HDA_PRESS_GAP_US - 1, 5, Buttons.RESUME))
-    self.assertTrue(self._speed_press(t + HYUNDAI_HDA_PRESS_GAP_US, 5, Buttons.SET))
+    # SET right after RES is another button in the same press: refused until 0.3 s after the start of the RES press, then a
+    # new +/- press (carrot presses every 0.3 s, janpoo 11/30 00:22; before kova_camhda_1129 step 2 this was 1 s)
+    self.assertFalse(self._speed_press(t + HYUNDAI_HDA_SPEED_PRESS_GAP_US - 1, 5, Buttons.SET))
+    self.assertTrue(self._speed_press(t + HYUNDAI_HDA_SPEED_PRESS_GAP_US, 5, Buttons.SET))
+    self.assertFalse(self._speed_press(t + 2 * HYUNDAI_HDA_SPEED_PRESS_GAP_US - 1, 6, Buttons.RESUME))
+    self.assertTrue(self._speed_press(t + 2 * HYUNDAI_HDA_SPEED_PRESS_GAP_US, 6, Buttons.RESUME))
+
+  def test_stock_hda_speed_press_gap(self):
+    # kova_camhda_1129 step 2 (janpoo 11/30 00:22): +/- after +/- 0.3 s; MAIN or LFA after +/- and +/- after MAIN or LFA 1 s
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    self._driver(0)
+    t = 1000
+    order = (Buttons.RESUME, Buttons.RESUME, Buttons.SET, Buttons.RESUME, Buttons.SET, Buttons.SET)
+    for k, btn in enumerate(order):
+      if k:
+        other = Buttons.SET if order[k - 1] == Buttons.RESUME else Buttons.RESUME  # another button inside the last press
+        self.assertFalse(self._speed_press(t + k * HYUNDAI_HDA_SPEED_PRESS_GAP_US - 1, k, other), k)
+      self.assertTrue(self._speed_press(t + k * HYUNDAI_HDA_SPEED_PRESS_GAP_US, k, btn), k)
+    last = t + 5 * HYUNDAI_HDA_SPEED_PRESS_GAP_US
+    for button in ("ADAPTIVE_CRUISE_MAIN_BTN", "LDA_BTN"):
+      self.assertFalse(self._press(last + HYUNDAI_HDA_SPEED_PRESS_GAP_US, button=button), button)
+      self.assertFalse(self._press(last + HYUNDAI_HDA_PRESS_GAP_US - 1, button=button), button)
+    self.assertTrue(self._press(last + HYUNDAI_HDA_PRESS_GAP_US, button="LDA_BTN"))
+    lfa = last + HYUNDAI_HDA_PRESS_GAP_US
+    self.assertFalse(self._speed_press(lfa + HYUNDAI_HDA_SPEED_PRESS_GAP_US, 1, Buttons.RESUME))
+    self.assertFalse(self._speed_press(lfa + HYUNDAI_HDA_PRESS_GAP_US - 1, 1, Buttons.SET))
+    self.assertTrue(self._speed_press(lfa + HYUNDAI_HDA_PRESS_GAP_US, 1, Buttons.SET))
+
+  def test_stock_hda_speed_press_gap_driver(self):
+    # the 0.3 s gap does not change the driver rules: no copy while the driver presses, his frames go to the camera
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    self._driver(0, counter=0)
+    self.assertTrue(self._speed_press(5000, 1, Buttons.RESUME))
+    self.assertFalse(self._driver(20000, counter=1))
+    self.assertTrue(self._driver(5000 + HYUNDAI_HDA_PRESS_HOLD_US + 1, counter=2, CRUISE_BUTTONS=Buttons.SET))
+    self.assertFalse(self._speed_press(5000 + HYUNDAI_HDA_SPEED_PRESS_GAP_US, 3, Buttons.SET))
+    self.assertTrue(self._driver(5000 + HYUNDAI_HDA_SPEED_PRESS_GAP_US + 1000, counter=3))
+    self.assertTrue(self._speed_press(5000 + HYUNDAI_HDA_SPEED_PRESS_GAP_US + 2000, 4, Buttons.SET))
 
   def test_stock_hda_resume_press_keeps_controls(self):
     # a RES copy goes to the camera bus only: it neither allows nor ends controls and is no driver button
@@ -2417,6 +2454,14 @@ class TestHyundaiCanfdAngleSteeringStockAutoCruise(StockAutoCruiseBase, TestHyun
     self.assertFalse(self._lfa(5000))
     self._rx(self._user_brake_msg(0))
     self.assertTrue(self._lfa(6000))
+
+  def test_auto_cruise_set_gap_stays_one_second(self):
+    # the 0.3 s +/- gap is only for openpilot longitudinal (kova_camhda_1129 step 2): stock longitudinal SET keeps 1 s
+    self._ready()
+    self.assertEqual([self._set(5000 + k * HYUNDAI_DRIVER_PERIOD_US, counter=k + 1) for k in range(3)], [True] * 3)
+    self.assertFalse(self._set(5000 + HYUNDAI_HDA_SPEED_PRESS_GAP_US, counter=5))  # no new press after 0.3 s here
+    self.assertFalse(self._set(5000 + HYUNDAI_HDA_PRESS_GAP_US - 1, counter=6))
+    self.assertTrue(self._set(5000 + HYUNDAI_HDA_PRESS_GAP_US, counter=7))
 
   def test_auto_cruise_lfa_three_copies(self):
     # the 10-copy LFA press is only for openpilot longitudinal (kova_camhda_1129): stock longitudinal keeps 3

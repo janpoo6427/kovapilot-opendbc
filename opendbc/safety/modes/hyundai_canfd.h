@@ -74,6 +74,11 @@ static unsigned int hyundai_canfd_get_lka_addr(void) {
 // janpoo 11/29 23:33 (keep the camera in HDA). MAIN and SET presses and the stock longitudinal automatic cruise keep 3.
 #define HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES 10U
 #define HYUNDAI_CANFD_HDA_PRESS_GAP_US 1000000U
+// ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal: a new SET (-) or RES (+) press may start this soon after the start of the
+// last press when that one was a SET or RES press too: the camera set speed steps (stock_hda_sync.py CameraSetSpeedSync), one
+// short press every 0.3 s like carrot-wip befd9965 hyundaicanfd.py CameraSetSpeedSync (frame % 30 window), janpoo 11/30 00:22.
+// Every other new press (MAIN, LFA, the first SET or RES after them, stock longitudinal automatic cruise) keeps the 1 s gap.
+#define HYUNDAI_CANFD_HDA_SPEED_PRESS_GAP_US 300000U
 // ALT_EXP_STOCK_AUTO_CRUISE: a SET or MAIN copy only while the driver presses the accelerator or released it this recently
 // (the host presses at the accelerator press or release, carrot starts the stock cruise at the release)
 #define HYUNDAI_CANFD_AUTO_CRUISE_GAS_US 500000U
@@ -163,14 +168,23 @@ static uint8_t hyundai_canfd_hda_press_copies_max(void) {
   return long_lfa ? HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES : HYUNDAI_CANFD_HDA_PRESS_COPIES;
 }
 
+// The gap from the start of the last press to a new press: HYUNDAI_CANFD_HDA_SPEED_PRESS_GAP_US between two SET or RES presses
+// with openpilot longitudinal, else HYUNDAI_CANFD_HDA_PRESS_GAP_US.
+static uint32_t hyundai_canfd_hda_press_gap_us(const CANPacket_t *msg) {
+  const bool speed_last = (safety.hyundai_hda_press_button == HYUNDAI_BTN_SET) || (safety.hyundai_hda_press_button == HYUNDAI_BTN_RESUME);
+  const bool speed_new = (msg->data[2] == HYUNDAI_BTN_SET) || (msg->data[2] == HYUNDAI_BTN_RESUME);
+  return (safety_setup.hyundai_longitudinal && speed_last && speed_new) ? HYUNDAI_CANFD_HDA_SPEED_PRESS_GAP_US :
+                                                                          HYUNDAI_CANFD_HDA_PRESS_GAP_US;
+}
+
 // A press copy goes out only while the last driver frame was idle (the driver is not pressing), at most
-// hyundai_canfd_hda_press_copies_max() copies of one button per press and a new press HYUNDAI_CANFD_HDA_PRESS_GAP_US after
+// hyundai_canfd_hda_press_copies_max() copies of one button per press and a new press hyundai_canfd_hda_press_gap_us() after
 // the start of the last one. An accepted copy lets the forwarding hook hold back driver frames (hyundai_canfd_fwd_hook).
 static bool hyundai_canfd_stock_hda_press_copy(const CANPacket_t *msg) {
   bool ok = safety.hyundai_hda_driver_seen && !safety.hyundai_hda_driver_pressed;
   if (ok) {
     const bool new_press = (safety.hyundai_hda_press_copies == 0U) ||
-                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_press_start_ts) >= HYUNDAI_CANFD_HDA_PRESS_GAP_US);
+                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_press_start_ts) >= hyundai_canfd_hda_press_gap_us(msg));
     if (new_press) {
       safety.hyundai_hda_press_copies = 0U;
       safety.hyundai_hda_press_start_ts = safety_ts;

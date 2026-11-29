@@ -92,9 +92,12 @@ car moves (vEgo > 3 m/s), no pedal is pressed and no driver cruise button within
 in 30..180 (camera VSetDis 0 or 255 = no set speed); the jump guard: a stock + while the car is faster than VSetDis sets
 VSetDis to the current speed (000007b1: driver + at 55 km/h, camera 30 -> 55 in 0.2 s), so + only when the current speed
 cannot pass the target and - only when it cannot jump; an overshoot ends the sync for that target (no toggling). Each
-press is one driver-like press (PRESS_COPIES copies) at most every SPEED_PRESS_GAP_S (panda: a new press a second after
-the last one; carrot presses every 0.3 s), and when the camera did not follow SPEED_MAX_IGNORED presses in a row the sync
-stops for that target. Our SCC_CONTROL VSetDis to the car and the cluster set speed (CCNC_0x161 SETSPEED_SPEED) are ours
+press is one driver-like press (PRESS_COPIES copies) at most every SPEED_PRESS_GAP_S (0.35 s; carrot presses every 0.3 s and
+panda allows a new +/- press 0.3 s after the last +/- one, janpoo 11/30 00:22), the next one only after the camera VSetDis
+moved or SPEED_REACT_WAIT_S (the camera moved 0.2 s after a driver +/- in 000007b1, so a camera that is late or ignores a
+press is not pressed twice), and when the camera did not follow SPEED_MAX_IGNORED presses in a row the sync stops for that
+target. MAIN, LFA and SET presses wait OTHER_AFTER_SPEED_S after a +/- press (panda: 1 s for every other new press).
+Our SCC_CONTROL VSetDis to the car and the cluster set speed (CCNC_0x161 SETSPEED_SPEED) are ours
 already (hyundaicanfd.py), so the camera speed is not shown to the driver. panda allows RES only while controls are
 allowed and the car moves (hyundai_canfd_stock_hda_set_press).
 """
@@ -119,7 +122,9 @@ LFA_PRESS_COPIES = 10
 PRESS_INTERVAL_FRAMES = 2  # 20 ms, one copy per driver frame (driver CRUISE_BUTTONS at 50 Hz)
 DRIVER_COUNTER_MAX = 14    # the driver CRUISE_BUTTONS counter runs 0 to 14 (Ioniq 9 rlogs 7a4/7a5)
 # camera set speed sync (CameraSetSpeedSync)
-SPEED_PRESS_GAP_S = 1.1    # panda starts a new press 1 s after the start of the last one (HYUNDAI_CANFD_HDA_PRESS_GAP_US)
+SPEED_PRESS_GAP_S = 0.35   # panda starts a new +/- press 0.3 s after the last +/- one (HYUNDAI_CANFD_HDA_SPEED_PRESS_GAP_US)
+SPEED_REACT_WAIT_S = 1.1   # without a camera VSetDis change the next +/- press waits this long (camera: 0.2 s, 000007b1)
+OTHER_AFTER_SPEED_S = 1.05  # MAIN, LFA and SET after a +/- press: panda keeps 1 s (HYUNDAI_CANFD_HDA_PRESS_GAP_US)
 SPEED_MAX_IGNORED = 3      # presses in a row without a camera VSetDis change: the camera does not follow, stop
 SPEED_SET_MIN, SPEED_SET_MAX = 30, 180  # camera set range (30: the lowest camera VSetDis in 000007b1; 180: carrot)
 CAMERA_ENGAGED = 1         # SCC_CONTROL ACCMode 1: camera cruise engaged (2 = accelerator override, 4 = standby)
@@ -264,8 +269,11 @@ class CameraSetSpeedSync:
       self.mismatch_frame = frame
     if frame - self.mismatch_frame < StockHdaSync._frames(TARGET_STABLE_S):
       return None
-    if self.press_frame is not None and frame - self.press_frame < StockHdaSync._frames(SPEED_PRESS_GAP_S):
-      return None
+    if self.press_frame is not None:
+      since = frame - self.press_frame
+      moved = self.press_camera is not None and camera != self.press_camera
+      if since < StockHdaSync._frames(SPEED_PRESS_GAP_S) or (not moved and since < StockHdaSync._frames(SPEED_REACT_WAIT_S)):
+        return None
     direction = 1 if target > camera else -1
     if self.direction and direction != self.direction:
       self.done = True  # overshot: this camera's press is not a single step; stop instead of toggling +/-
@@ -420,9 +428,14 @@ class StockHdaSync:
 
     stable = self._frames(TARGET_STABLE_S)
     turn_on_blocked = CS.out.gearShifter in (GearShifter.park, GearShifter.reverse)
+    # MAIN, LFA and SET wait OTHER_AFTER_SPEED_S after a +/- press (panda allows only +/- 0.3 s after +/-)
+    others_wait = self.last_button in SPEED_BUTTONS and self.press_frame is not None and \
+                  frame - self.press_frame < self._frames(OTHER_AFTER_SPEED_S)
     # the other button first after a press, so a camera that ignores one button does not starve the other
     for name in ((LFA, MAIN, SET) if self.last_button == MAIN else (MAIN, LFA, SET)):
       b = self.buttons[name]
+      if others_wait:
+        continue
       if b.mismatch_frame is None or frame - b.target_frame < stable or frame - b.mismatch_frame < stable:
         continue
       if b.target and turn_on_blocked:
