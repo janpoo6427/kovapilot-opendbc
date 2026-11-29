@@ -325,6 +325,16 @@ def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopp
     "JerkLowerLimit": jerk if enabled else 1,
     "JerkUpperLimit": 3.0,
     "DISTANCE_SETTING": hud_control.leadDistanceBars,
+    # KOVA: the acceleration limit band is a longitudinal field too, not a camera field to keep: NEW_SIGNAL_2 (bits 168-169)
+    # and NEW_SIGNAL_8 (bits 170-173) together are AccelLimitBandUpper in carrot (SCC_CONTROL 173|6@0+, 0.02 m/s^2).
+    # While the camera's own cruise slows to its lower set speed it sends 63 (1.26) there, and with that copied the car
+    # follows the camera, not our aReqValue (Ioniq 9 rlogs 2026-11-29, engaged camera cruise asking -0.7 m/s^2:
+    # band 0 -> car on our request in 5,122 frames, on the camera in 12 (000007ab seg 12); band 63 -> ours 34 and 21,
+    # camera 1,172 and 927 (000007ab seg 20, 000007b1 seg 19); after an accelerator raise of our set speed the car slowed
+    # 64 -> 53 km/h in 5.5 s with our request 0 to +0.4). carrot-wip befd9965 create_acc_control_scc2 sends 0
+    # ("1.26 = no acceleration"); upstream and sunnypilot build a fresh frame, also 0.
+    "NEW_SIGNAL_2": 0,
+    "NEW_SIGNAL_8": 0,
   })
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 

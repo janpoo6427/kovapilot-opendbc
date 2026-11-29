@@ -480,11 +480,41 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
     stock_msg = self.packer.make_can_msg("SCC_CONTROL", self.CAN.ECAN, stock)
     _, stock_dat, _ = stock_msg
     dbc_msg = self.packer.dbc.name_to_msg["SCC_CONTROL"]
+    # NEW_SIGNAL_2 and NEW_SIGNAL_8 are the acceleration limit band (carrot AccelLimitBandUpper), set to 0.
     mutable_signals = {"CHECKSUM", "COUNTER", "ACCMode", "MainMode_ACC", "StopReq", "aReqValue", "aReqRaw", "VSetDis",
-                       "JerkLowerLimit", "JerkUpperLimit", "DISTANCE_SETTING"}
+                       "JerkLowerLimit", "JerkUpperLimit", "DISTANCE_SETTING", "NEW_SIGNAL_2", "NEW_SIGNAL_8"}
     for name, signal in dbc_msg.sigs.items():
       if name not in mutable_signals:
         self.assertEqual(signal.get_raw_value(dat), signal.get_raw_value(stock_dat), name)
+    self.assertEqual(dbc_msg.sigs["NEW_SIGNAL_8"].get_raw_value(dat), 0)
+    self.assertEqual(dbc_msg.sigs["NEW_SIGNAL_2"].get_raw_value(dat), 0)
+
+  def test_stock_scc_template_clears_camera_accel_limit_band(self):
+    # Ioniq 9 rlog 000007b1 seg 19 (2026-11-29): the camera cruise set to 30 km/h at 70 km/h sent the band bits 168-173 all
+    # set (NEW_SIGNAL_2 3, NEW_SIGNAL_8 15; carrot AccelLimitBandUpper 63 = 1.26) with aReqValue -0.7. Copied, the car
+    # followed the camera instead of our request. Our frame keeps every other camera field and carries our request only.
+    class HudControl:
+      leadDistanceBars = 4
+
+    dbc_msg = self.packer.dbc.name_to_msg["SCC_CONTROL"]
+    stock = {"COUNTER": 0x10, "ACCMode": 1, "MainMode_ACC": 1, "aReqValue": -0.7, "aReqRaw": -0.7, "VSetDis": 30,
+             "JerkUpperLimit": 1.8, "JerkLowerLimit": 1.2, "NEW_SIGNAL_2": 3, "NEW_SIGNAL_8": 15, "ObjValid": 1, "SET_ME_2": 4,
+             "SET_ME_3": 3, "SET_ME_TMP_64": 100, "NEW_SIGNAL_15": 42.9, "ACC_ObjDist": 204.6}
+    _, cam_dat, _ = self.packer.make_can_msg("SCC_CONTROL", self.CAN.CAM, stock)
+    self.assertEqual(cam_dat[21] & 0x3F, 0x3F)  # bits 168-173 = carrot AccelLimitBandUpper 63
+    for accel, override in ((0.3, False), (0.0, False), (-1.0, False), (0.0, True)):
+      _, dat, _ = create_acc_control_from_stock(self.packer, self.CAN, True, accel, accel, False, override, 79, HudControl(), stock)
+      self.assertEqual(dat[21] & 0x3F, 0, (accel, override))
+      self.assertEqual(dbc_msg.sigs["NEW_SIGNAL_2"].get_raw_value(dat), 0)
+      self.assertEqual(dbc_msg.sigs["NEW_SIGNAL_8"].get_raw_value(dat), 0)
+      for name in ("ObjValid", "SET_ME_2", "SET_ME_3", "SET_ME_TMP_64", "NEW_SIGNAL_15", "ACC_ObjDist"):
+        self.assertEqual(dbc_msg.sigs[name].get_raw_value(dat), dbc_msg.sigs[name].get_raw_value(cam_dat), name)
+      a_req = dbc_msg.sigs["aReqValue"]
+      expected = 0.0 if override else accel
+      self.assertAlmostEqual(a_req.get_raw_value(dat) * a_req.factor + a_req.offset, expected, places=2)
+    # not enabled: no request, still no camera band
+    _, dat, _ = create_acc_control_from_stock(self.packer, self.CAN, False, 0.0, 0.5, False, False, 79, HudControl(), stock)
+    self.assertEqual(dat[21] & 0x3F, 0)
 
 
 class TestHyundaiFingerprint(unittest.TestCase):
