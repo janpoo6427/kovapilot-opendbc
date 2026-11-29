@@ -56,9 +56,10 @@ class CarInterface(CarInterfaceBase):
     # KOVA: count the rejected stock-frame copies, so the host can tell them from panda refusing the steering frames
     if self.copy_rejected_src is not None:
       src = self.copy_rejected_src
+      # card passes plain (address, dat, src) tuples here, not CanData
       for _, frames in can_packets:
-        for frame in frames:
-          if frame.src == src and frame.address in COPY_TX_ADDRS:
+        for address, _, frame_src in frames:
+          if frame_src == src and address in COPY_TX_ADDRS:
             self.copy_tx_rejected += 1
       ret.copyTxRejected = self.copy_tx_rejected
     return ret

@@ -51,6 +51,14 @@ class TestCopyTxRejected(unittest.TestCase):
     self.assertIsNone(CI2.copy_rejected_src)
     self.assertEqual(CI2.update([(1, [frame(0x12A, 192)])]).copyTxRejected, 0)
 
+  def test_plain_tuples_from_card(self):
+    # card.py gives CarInterface.update plain (address, dat, src) tuples (can_capnp_to_list), not CanData.
+    # card.py는 CanData가 아니라 그냥 튜플을 넘긴다. 11/29 콤마에서 card가 이것 때문에 죽었다.
+    CP, CI = ioniq9()
+    rejected = CanBus(CP).ECAN + REJECTED_SRC_OFFSET
+    packets = [(1_000_000, [(0x12A, bytes(16), rejected), (0x12A, bytes(16), 2)])]
+    self.assertEqual(CI.update(packets).copyTxRejected, 1)
+
 
 if __name__ == "__main__":
   unittest.main()
