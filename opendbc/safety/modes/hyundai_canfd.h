@@ -68,6 +68,11 @@ static unsigned int hyundai_canfd_get_lka_addr(void) {
 // copy) after the last copy, and never a driver frame after a non idle one (the driver presses a button).
 #define HYUNDAI_CANFD_HDA_PRESS_HOLD_US 40000U
 #define HYUNDAI_CANFD_HDA_PRESS_COPIES 3U
+// ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal: an LFA (LDA_BTN) press may have up to this many copies (0.2 s at one
+// copy per driver frame), like a driver LFA press: the camera followed all 8 driver LFA presses of 8 to 11 frames
+// (0.14 to 0.20 s, rlog 000007ab 2026-11-29) and none of our 19 LFA presses of 3 copies (000007b0, kova_clustate_1129).
+// janpoo 11/29 23:33 (keep the camera in HDA). MAIN and SET presses and the stock longitudinal automatic cruise keep 3.
+#define HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES 10U
 #define HYUNDAI_CANFD_HDA_PRESS_GAP_US 1000000U
 // ALT_EXP_STOCK_AUTO_CRUISE: a SET or MAIN copy only while the driver presses the accelerator or released it this recently
 // (the host presses at the accelerator press or release, carrot starts the stock cruise at the release)
@@ -151,9 +156,16 @@ static bool hyundai_canfd_stock_auto_cruise_press(const CANPacket_t *msg) {
          !safety.brake_pressed;
 }
 
+// Copies allowed for the current press: HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES for an LFA press with openpilot longitudinal
+// (ALT_EXP_STOCK_HDA_SYNC, the only LFA copy with openpilot longitudinal), else HYUNDAI_CANFD_HDA_PRESS_COPIES.
+static uint8_t hyundai_canfd_hda_press_copies_max(void) {
+  const bool long_lfa = safety_setup.hyundai_longitudinal && (safety.hyundai_hda_press_button == 0x80U);
+  return long_lfa ? HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES : HYUNDAI_CANFD_HDA_PRESS_COPIES;
+}
+
 // A press copy goes out only while the last driver frame was idle (the driver is not pressing), at most
-// HYUNDAI_CANFD_HDA_PRESS_COPIES copies of one button per press and a new press HYUNDAI_CANFD_HDA_PRESS_GAP_US after the
-// start of the last one. An accepted copy lets the forwarding hook hold back driver frames (hyundai_canfd_fwd_hook).
+// hyundai_canfd_hda_press_copies_max() copies of one button per press and a new press HYUNDAI_CANFD_HDA_PRESS_GAP_US after
+// the start of the last one. An accepted copy lets the forwarding hook hold back driver frames (hyundai_canfd_fwd_hook).
 static bool hyundai_canfd_stock_hda_press_copy(const CANPacket_t *msg) {
   bool ok = safety.hyundai_hda_driver_seen && !safety.hyundai_hda_driver_pressed;
   if (ok) {
@@ -164,7 +176,8 @@ static bool hyundai_canfd_stock_hda_press_copy(const CANPacket_t *msg) {
       safety.hyundai_hda_press_start_ts = safety_ts;
       safety.hyundai_hda_press_button = msg->data[2];
     }
-    ok = (safety.hyundai_hda_press_copies < HYUNDAI_CANFD_HDA_PRESS_COPIES) && (msg->data[2] == safety.hyundai_hda_press_button);
+    ok = (safety.hyundai_hda_press_copies < hyundai_canfd_hda_press_copies_max()) &&
+         (msg->data[2] == safety.hyundai_hda_press_button);
   }
   if (ok) {
     safety.hyundai_hda_press_copies++;
@@ -239,6 +252,9 @@ static void hyundai_canfd_pedal_resume(bool pedal_edge) {
 // Without control authority the host may still show the openpilot cruise as ready on the cluster: the copy must be
 // the held stock camera frame with only the display bits below changed, and those icons only hidden or gray (0 or 1),
 // so warnings, sounds and every other camera signal stay stock and nothing looks engaged.
+// With ALT_EXP_STOCK_HDA_SYNC the copy may also hide (only clear to 0) HDA_ICON (byte 26 bits 4-7) and the lead,
+// DISTANCE_LEAD (byte 23 bits 0-4) and DISTANCE_SPACING (byte 24 bits 0-3): the host keeps the camera in HDA while
+// openpilot runs (janpoo 11/29 23:33), so without control authority the camera's own HDA icon and lead are hidden.
 static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
   // CCNC_0x161 bits that may change, per byte: CHECKSUM (bytes 0-1, checked on its own), SETSPEED_HUD (byte 22 bits 5-7),
   // DISTANCE_CAR (byte 23 bits 5-7), DISTANCE gap bars (byte 24 bits 4-7), SETSPEED_SPEED (byte 25),
@@ -247,10 +263,25 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
     0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
     0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xE0U, 0xE0U, 0xF0U, 0xFFU, 0x0FU, 0xF0U, 0x0FU, 0x00U, 0x00U, 0x00U,
   };
+  const bool hide_hda = hyundai_canfd_stock_hda_sync_enabled();
   uint8_t diff = 0U;
   for (uint8_t i = 0U; i < 32U; i++) {
-    diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_ccnc_stock[i]) & (uint8_t)(~HYUNDAI_CANFD_CCNC_DISPLAY_BITS[i]));
+    uint8_t free_bits = HYUNDAI_CANFD_CCNC_DISPLAY_BITS[i];
+    if (hide_hda && (i == 23U)) {
+      free_bits |= 0x1FU;
+    }
+    if (hide_hda && (i == 24U)) {
+      free_bits |= 0x0FU;
+    }
+    if (hide_hda && (i == 26U)) {
+      free_bits |= 0xF0U;
+    }
+    diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_ccnc_stock[i]) & (uint8_t)(~free_bits));
   }
+  // the hidden bits are either stock or 0
+  const bool lead_ok = ((msg->data[23] & 0x1FU) == 0U) || ((msg->data[23] & 0x1FU) == (safety.hyundai_ccnc_stock[23] & 0x1FU));
+  const bool spacing_ok = ((msg->data[24] & 0x0FU) == 0U) || ((msg->data[24] & 0x0FU) == (safety.hyundai_ccnc_stock[24] & 0x0FU));
+  const bool hda_ok = ((msg->data[26] & 0xF0U) == 0U) || ((msg->data[26] & 0xF0U) == (safety.hyundai_ccnc_stock[26] & 0xF0U));
   const uint8_t setspeed_hud = (msg->data[22] >> 5U) & 0x7U;
   const uint8_t distance_car = (msg->data[23] >> 5U) & 0x7U;
   const uint8_t setspeed = msg->data[26] & 0xFU;
@@ -258,7 +289,7 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
   const uint8_t lfa_icon = msg->data[28] & 0xFU;
   const bool gray_icons = (setspeed_hud <= 1U) && (distance_car <= 1U) && (setspeed <= 1U) && (nav_icon <= 1U) &&
                           (lfa_icon <= 1U);
-  return safety.hyundai_ccnc_stock_valid && (diff == 0U) && gray_icons;
+  return safety.hyundai_ccnc_stock_valid && (diff == 0U) && gray_icons && lead_ok && spacing_ok && hda_ok;
 }
 
 static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
@@ -687,13 +718,13 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
   // CRUISE_BUTTONS (driver to camera) within HYUNDAI_CANFD_HDA_PRESS_HOLD_US after an accepted host press copy
-  // (ALT_EXP_STOCK_HDA_SYNC): held back while the press has fewer than HYUNDAI_CANFD_HDA_PRESS_COPIES copies, once after
+  // (ALT_EXP_STOCK_HDA_SYNC): held back while the press has fewer than hyundai_canfd_hda_press_copies_max() copies, once after
   // the last copy, never after a driver frame that was not idle. The camera then sees the press copies in a row instead
   // of a driver release (same counter, no button) after each.
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x1CF)) {
     const bool press_recent = safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_press_ts) < HYUNDAI_CANFD_HDA_PRESS_HOLD_US;
     const bool between_copies = (safety.hyundai_hda_press_copies > 0U) &&
-                                (safety.hyundai_hda_press_copies < HYUNDAI_CANFD_HDA_PRESS_COPIES);
+                                (safety.hyundai_hda_press_copies < hyundai_canfd_hda_press_copies_max());
     block_msg = press_recent && (safety.hyundai_hda_press_pending || between_copies) && !safety.hyundai_hda_driver_pressed &&
                 (hyundai_canfd_stock_hda_sync_enabled() || hyundai_canfd_stock_auto_cruise_enabled());
     safety.hyundai_hda_press_pending = false;

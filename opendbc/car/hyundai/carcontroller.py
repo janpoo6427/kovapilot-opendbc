@@ -481,6 +481,10 @@ class CarController(CarControllerBase):
       # green 2, also on roads where the camera HDA is off) while panda allows controls (CC.enabled or CC.latActive): without
       # it panda passes only the cruise display bits, so then the camera's own HDA icon stays (gray in standby, like ready).
       # With the camera kept in HDA (stock_hda_sync keep_camera) the copy also draws the openpilot MAIN off (no cruise icons).
+      # KOVA 11/29 23:33 (janpoo "응"): with the stock HDA sync the HDA icon is hidden without control authority, and the
+      # lead (DISTANCE_LEAD, DISTANCE_SPACING) is hidden unless openpilot cruise is engaged: the kept camera has its own cruise
+      # engaged (a MAIN press engages it on the Ioniq 9) and would draw its own green HDA and followed lead. panda lets a copy
+      # without control authority only clear these bits (hyundai_canfd_ccnc_display_only).
       keep = self.stock_hda_sync is not None and self.stock_hda_sync.keep_camera
       long_off = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and not CS.out.cruiseState.available)
       authority = bool(CC.enabled or CC.latActive)
@@ -489,11 +493,15 @@ class CarController(CarControllerBase):
                         hyundaicanfd.CCNC_CRUISE_READY if long_ready else
                         hyundaicanfd.CCNC_CRUISE_OFF if keep and long_off else None)
         hda_icon = None
-        if self.stock_hda_sync is not None and authority:
-          hda_icon = (hyundaicanfd.CCNC_HDA_ICON_ACTIVE if long_engaged else
-                      hyundaicanfd.CCNC_HDA_ICON_READY if long_ready else hyundaicanfd.CCNC_HDA_ICON_OFF)
+        if self.stock_hda_sync is not None:
+          hda_icon = hyundaicanfd.CCNC_HDA_ICON_OFF
+          if authority:
+            hda_icon = (hyundaicanfd.CCNC_HDA_ICON_ACTIVE if long_engaged else
+                        hyundaicanfd.CCNC_HDA_ICON_READY if long_ready else hyundaicanfd.CCNC_HDA_ICON_OFF)
         # no set speed yet (openpilot unset value 255 km/h): the stock camera unset value 255, also in mph
         ccnc_set_speed = CCNC_SET_SPEED_UNSET if hud_control.setSpeed * CV.MS_TO_KPH > CCNC_SET_SPEED_UNSET - 0.5 else set_speed_in_units
+        if cruise_icons is hyundaicanfd.CCNC_CRUISE_OFF:  # the openpilot MAIN off (kept camera): no set speed, like the stock MAIN off
+          ccnc_set_speed = CCNC_SET_SPEED_UNSET
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
           self.packer, self.CAN, CS.ccnc_161, CC.latActive and self.lateral_hud_enabled(CC),
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
@@ -504,7 +512,7 @@ class CarController(CarControllerBase):
                  hud_control.leftLaneChangeAvailable, hud_control.rightLaneChangeAvailable),
           lateral_off=bool(getattr(hud_control, "lateralOff", False)),
           hda_icon=hda_icon, lfa_ready=not (keep and long_off) or self.stock_hda_sync.lat_target,
-          hide_lead=bool(keep and long_off and authority)))
+          hide_lead=bool(self.stock_hda_sync is not None and not long_engaged)))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera

@@ -60,16 +60,24 @@ MAIN off and on again at 586.6 s; a driver SET at 58.2 s brought ACCMode 1 and H
 MAIN is on in standby, press SET (CRUISE_BUTTONS 2) towards the camera, like that driver SET. With openpilot longitudinal
 panda sends its own SCC_CONTROL to the car, so the camera cruise state only draws the cluster.
 
-Keep the camera in HDA (KEEP_CAMERA_HDA, off for now: see the constant).
+Keep the camera in HDA (KEEP_CAMERA_HDA, on since kova_camhda_1129).
 janpoo 11/29 22:17 "계기판 표시만 그렇게 하고 내부적으로는 hda를 콤마가 온로드 상태면 계속 켜게 ...
-주변 차량은 계속 보고 싶은데"): while the openpilot cruise MAIN is on or openpilot steers (KEEP_CAMERA_HDA, keep_camera), the
-MAIN and LFA targets are on, whatever the engagement, a brake or the driver LFA off: the camera keeps its HDA state and the
-side and rear cells (the rear cells only with camera MAIN, LFA and road class 1, kova_lcfollow_1129). The cluster icons are drawn
-from the openpilot state (carcontroller.py), not from the camera. A driver MAIN or LFA press still reaches the camera (panda
-forwards the driver CRUISE_BUTTONS; holding them back would widen panda), so after DRIVER_HOLDOFF_S the camera button is pressed
-back on with a new press budget for that driver press. With the openpilot MAIN off and steering off nothing is kept and the
-camera MAIN and LFA are turned off: panda lets a copy without control authority change only the cruise display bits, not
-HDA_ICON or the lead, so a kept camera would show its own HDA icon then. No SET press towards the camera any more
+주변 차량은 계속 보고 싶은데", 23:33 "응" (panda allows a 10-copy LFA press, the cluster hides HDA and the lead without
+control authority): while the sync runs (openpilot onroad with openpilot longitudinal, KEEP_CAMERA_HDA, keep_camera) the
+MAIN and LFA targets are on, whatever the engagement, the openpilot MAIN, a brake or the driver LFA off: the camera keeps its
+HDA state and the side and rear cells (the rear cells only with camera MAIN, LFA and road class 1, kova_lcfollow_1129; the road
+class copy is on with the kept camera, kovapilot stock_hda_road.py). An LFA press has LFA_PRESS_COPIES copies (0.2 s) like a
+driver LFA press (the camera ignored all 19 of our 3-copy LFA presses in 000007b0 and followed all 8 driver presses of 8 to 11
+frames in 000007ab); panda allows them with openpilot longitudinal (HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES). On the Ioniq 9 a MAIN
+press turns the camera cruise on at once at the current speed (ACCMode 1, 000007b1 623.8 s and 805.5 s, kova_gasset_1129):
+with openpilot longitudinal its SCC_CONTROL never reaches the car (panda sends ours, relay checked) and the camera's own accel
+limit band is not copied into ours (create_acc_control_from_stock, 483ec319); its set speed is stepped to ours by the camera
+set speed sync where present (kova_camsync_1129). MAIN on is pressed only above TURN_ON_MIN_SPEED (no popup at low speed).
+The cluster icons are drawn from the openpilot state (carcontroller.py), not from the camera; without control authority the
+copy hides the camera's HDA icon and lead (panda allows only clearing them then). A driver MAIN or LFA press still reaches the
+camera (panda decides the forwarding before it reads the frame, so it cannot hold back only the driver MAIN and LFA frames;
+see kova_camhda_1129 RESULT), so after DRIVER_HOLDOFF_S the camera button is pressed back on with a new press budget for that
+driver press, and every new openpilot engagement re-arms the budget. No SET press towards the camera any more
 (PRESS_SET, 22:43): a SET takes the camera cruise out of standby into its own engaged cruise with its own set speed
 (000007b1, kova_gasset_1129); the green HDA icon while engaged is drawn from the openpilot state (carcontroller.py).
 
@@ -105,6 +113,9 @@ BACKOFF_S = 30.0           # pause before the second (last) round
 MAX_ROUNDS = 2
 CAMERA_MAX_AGE_NS = 300_000_000
 PRESS_COPIES = 3           # frames per press, like a driver press (panda allows at most 3 per press)
+# frames per LFA press here (0.2 s), like a driver LFA press (8 to 11 frames, 000007ab); panda allows 10 with openpilot
+# longitudinal (HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES), stock_auto_cruise.py keeps 3
+LFA_PRESS_COPIES = 10
 PRESS_INTERVAL_FRAMES = 2  # 20 ms, one copy per driver frame (driver CRUISE_BUTTONS at 50 Hz)
 DRIVER_COUNTER_MAX = 14    # the driver CRUISE_BUTTONS counter runs 0 to 14 (Ioniq 9 rlogs 7a4/7a5)
 # camera set speed sync (CameraSetSpeedSync)
@@ -118,13 +129,11 @@ CAMERA_ENGAGED = 1         # SCC_CONTROL ACCMode 1: camera cruise engaged (2 = a
 # longitudinal is off.
 LFA_OFF_WITH_LONG = False
 
-# KOVA 11/29 22:17: keep the camera MAIN and LFA on while the openpilot MAIN is on or openpilot steers (see the module doc).
-# Off: the camera ignored all 19 of our LFA presses in 000007b0 (3 copies, 0.04 s, also with its MAIN on at 35 km/h) and
-# followed all 8 driver LFA presses in 000007ab (8 to 11 frames, 0.14 to 0.20 s, the same bytes, 0.37 to 0.44 s later), and
-# panda allows at most 3 copies per press (HYUNDAI_CANFD_HDA_PRESS_COPIES). Without the camera LFA there are no rear cells
-# (camera MAIN, LFA and road class 1, kova_lcfollow_1129), so keeping only the MAIN gains nothing; it waits for a longer
-# LFA press in panda (a decision for janpoo, panda is not widened here).
-KEEP_CAMERA_HDA = False
+# KOVA 11/29 22:17 and 23:33: keep the camera MAIN and LFA on while openpilot runs (see the module doc). Was off until panda
+# allowed a longer LFA press: the camera ignored all 19 of our LFA presses in 000007b0 (3 copies, 0.04 s, also with its MAIN on
+# at 35 km/h) and followed all 8 driver LFA presses in 000007ab (8 to 11 frames, 0.14 to 0.20 s, the same bytes, 0.37 to 0.44 s
+# later). Without the camera LFA there are no rear cells (camera MAIN, LFA and road class 1, kova_lcfollow_1129).
+KEEP_CAMERA_HDA = True
 # KOVA 11/29 22:43: no SET press towards the camera (it started the camera's own cruise with its own set speed)
 PRESS_SET = False
 
@@ -178,12 +187,16 @@ def create_stock_hda_button(packer, CAN, counter, button):
 
 
 class ButtonPress:
-  """Copies of one button press like a driver press: PRESS_COPIES frames PRESS_INTERVAL_FRAMES apart from start().
-  A driver button cancels the remaining copies of the press."""
-  def __init__(self):
+  """Copies of one button press like a driver press: PRESS_COPIES frames PRESS_INTERVAL_FRAMES apart from start(),
+  lfa_copies for LFA. A driver button cancels the remaining copies of the press."""
+  def __init__(self, lfa_copies=PRESS_COPIES):
     self.frame = None
     self.button = None
     self.canceled = False
+    self.lfa_copies = lfa_copies
+
+  def copies(self, button):
+    return self.lfa_copies if button == LFA else PRESS_COPIES
 
   def start(self, frame, button):
     self.frame = frame
@@ -198,7 +211,7 @@ class ButtonPress:
       self.canceled = True
       return None
     since = frame - self.frame
-    if 0 <= since < PRESS_COPIES * PRESS_INTERVAL_FRAMES and since % PRESS_INTERVAL_FRAMES == 0:
+    if 0 <= since < self.copies(self.button) * PRESS_INTERVAL_FRAMES and since % PRESS_INTERVAL_FRAMES == 0:
       return self.button
     return None
 
@@ -284,7 +297,8 @@ class StockHdaSync:
     self.driver_start = 0
     self.press_frame = None
     self.last_button = None
-    self.press = ButtonPress()
+    self.press = ButtonPress(lfa_copies=LFA_PRESS_COPIES)
+    self.enabled_prev = False
     self.speed = CameraSetSpeedSync()
     self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
 
@@ -338,8 +352,9 @@ class StockHdaSync:
     self.lat_target = lat_on
     if LFA_OFF_WITH_LONG:
       lat_on = lat_on and bool(CC.enabled)
-    available = bool(getattr(getattr(CS.out, "cruiseState", None), "available", True))
-    self.keep_camera = KEEP_CAMERA_HDA and bool(CC.enabled or available or self.lat_target)
+    # KOVA 11/29 23:33: kept whenever the sync runs (openpilot onroad with openpilot longitudinal), also with the openpilot MAIN
+    # off; the cluster draws the openpilot state and hides the camera HDA icon and lead without control authority
+    self.keep_camera = KEEP_CAMERA_HDA
     if self.keep_camera:
       return {MAIN: True, LFA: True, SET: False}
     return {MAIN: main_target, LFA: lat_on, SET: bool(CC.enabled) and PRESS_SET}
@@ -356,6 +371,13 @@ class StockHdaSync:
         b.mismatch_frame = None
         b.driver_owned = False
         b.reset()
+    # KEEP_CAMERA_HDA: the targets stay on, so a new openpilot engagement re-arms the press budget (a camera that ignored the
+    # presses before, e.g. at low speed or without lanes, gets new ones)
+    enabled = bool(CC.enabled)
+    if self.keep_camera and enabled and not self.enabled_prev:
+      for b in self.buttons.values():
+        b.reset()
+    self.enabled_prev = enabled
 
     if driver_pressed:
       if self.driver_frame is None or frame - self.driver_frame > 1:

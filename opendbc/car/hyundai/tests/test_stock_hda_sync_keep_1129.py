@@ -1,19 +1,23 @@
 """KOVA keep the camera in HDA (kova_clustate_1129 step 2, janpoo 11/29 22:17 and 22:43):
 
-- while the openpilot cruise MAIN is on or openpilot steers, the camera MAIN and LFA are kept on (whatever the engagement,
-  a brake or the driver LFA off), a driver MAIN or LFA press that reached the camera is pressed back with a new budget;
-- with the openpilot MAIN off and no steering nothing is kept (camera MAIN and LFA off);
+- while the sync runs (openpilot onroad, openpilot longitudinal; since kova_camhda_1129, janpoo 11/29 23:33 also with the
+  openpilot MAIN off), the camera MAIN and LFA are kept on (whatever the engagement, a brake or the driver LFA off), a driver
+  MAIN or LFA press that reached the camera is pressed back with a new budget, a new engagement re-arms the budget;
+- an LFA press has LFA_PRESS_COPIES (10) copies like a driver LFA press (panda allows them with openpilot longitudinal);
 - no SET press towards the camera any more;
-- the cluster copy draws the openpilot state, also the HDA icon while panda allows controls.
+- the cluster copy draws the openpilot state, also the HDA icon while panda allows controls; without control authority it
+  hides the camera HDA icon and lead (kova_camhda_1129).
 
 KOVA: 콤마가 MAIN 켜짐이거나 조향 중이면 카메라 MAIN·LFA를 계속 켜 둠(주변 차·뒤 칸), 계기판은 콤마 상태대로(HDA 아이콘도),
 카메라 SET은 안 누름."""
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from opendbc.car.hyundai import hyundaicanfd, stock_hda_sync as hs
 from opendbc.car.hyundai.tests.test_hyundai_cluster_1129 import STOCK_MAIN_OFF, Car
 from opendbc.car.hyundai.tests.test_hyundai_cluster_states_1129 import cc
+from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise
 from opendbc.car.hyundai.tests.test_stock_hda_sync import Drive, StandbyCamera, StandbyDrive
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
@@ -22,7 +26,7 @@ STOCK_STANDBY = {**STOCK_MAIN_OFF, "SETSPEED": 1, "SETSPEED_HUD": 1, "DISTANCE_C
 
 
 class TestKeepCamera(unittest.TestCase):
-  """KEEP_CAMERA_HDA on (off by default until panda allows a longer LFA press, see the constant)."""
+  """KEEP_CAMERA_HDA on (the default since kova_camhda_1129)."""
   def setUp(self):
     patcher = mock.patch.object(hs, "KEEP_CAMERA_HDA", True)
     patcher.start()
@@ -85,7 +89,9 @@ class TestKeepCamera(unittest.TestCase):
     d.run(120)
     self.assertLessEqual(len(d.ours), hs.MAX_TRIES * hs.MAX_ROUNDS)
 
-  def test_driver_main_off_without_steering_turns_camera_off(self):
+  def test_driver_main_off_without_steering_keeps_camera_on(self):
+    # kova_camhda_1129 (janpoo 22:17 "콤마만 동작 중이면", 23:33): also with the openpilot MAIN off the camera stays in HDA; the
+    # cluster hides the cruise, HDA and lead icons (TestKeepCluster). Before: nothing kept, camera MAIN and LFA off.
     d = Drive(always_on_lateral=True)
     d.run(10)
     d.ours.clear()
@@ -94,9 +100,9 @@ class TestKeepCamera(unittest.TestCase):
       d.available = False
     d.driver_press(hs.MAIN, off)  # the real press turns the camera MAIN off
     d.run(10)
-    self.assertFalse(d.sync.keep_camera)
-    self.assertEqual(d.names(), [hs.LFA])  # LFA off too: nothing is kept
-    self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
+    self.assertTrue(d.sync.keep_camera)
+    self.assertEqual(d.names(), [hs.MAIN])  # pressed back on
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
 
   def test_driver_main_off_while_steering_keeps_camera_on(self):
     d = Drive(always_on_lateral=True)
@@ -127,15 +133,70 @@ class TestKeepCamera(unittest.TestCase):
 
 class TestDefaults(unittest.TestCase):
   def test_defaults(self):
-    # our 3-copy LFA press is ignored by the camera (000007b0 19 of 19), the driver press is 8 to 11 frames (000007ab 8 of 8)
-    self.assertFalse(hs.KEEP_CAMERA_HDA)
+    # kova_camhda_1129: our 3-copy LFA press was ignored by the camera (000007b0 19 of 19), the driver press is 8 to 11 frames
+    # (000007ab 8 of 8): the LFA press is 10 copies now and the camera is kept in HDA
+    self.assertTrue(hs.KEEP_CAMERA_HDA)
     self.assertFalse(hs.PRESS_SET)
+    self.assertEqual((hs.PRESS_COPIES, hs.LFA_PRESS_COPIES), (3, 10))
 
-  def test_default_follows_the_engagement(self):
+  def test_default_keeps_the_camera(self):
     d = Drive(always_on_lateral=True)
-    d.run(10)  # openpilot MAIN on, not engaged, no steering: nothing pressed, nothing kept
-    self.assertEqual(d.ours, [])
-    self.assertFalse(d.sync.keep_camera)
+    d.run(10)  # openpilot MAIN on, not engaged, no steering: the camera MAIN and LFA are turned on and kept
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertTrue(d.sync.keep_camera)
+
+
+class TestLfaPressCopies(unittest.TestCase):
+  """kova_camhda_1129: an LFA press is LFA_PRESS_COPIES copies 20 ms apart (0.2 s) like a driver LFA press; MAIN keeps 3."""
+  @staticmethod
+  def _cs(driver=False):
+    return SimpleNamespace(cruise_buttons=[0], main_buttons=[0], lda_button=1 if driver else 0)
+
+  def _copies(self, press, button, driver_at=None):
+    press.start(100, button)
+    return [f for f in range(100, 140) if press.copy(f, f == driver_at) == button]
+
+  def test_lfa_ten_copies_main_three(self):
+    sync = hs.StockHdaSync(None, False)
+    self.assertEqual(self._copies(sync.press, hs.LFA), list(range(100, 120, 2)))
+    self.assertEqual(self._copies(sync.press, hs.MAIN), [100, 102, 104])
+    self.assertEqual(self._copies(sync.press, hs.SET), [100, 102, 104])
+
+  def test_driver_cancels_lfa_copies(self):
+    sync = hs.StockHdaSync(None, False)
+    self.assertEqual(self._copies(sync.press, hs.LFA, driver_at=107), [100, 102, 104, 106])
+
+  def test_auto_cruise_keeps_three(self):
+    # stock longitudinal (panda allows 3 there)
+    self.assertEqual(StockAutoCruise().press.copies(hs.LFA), hs.PRESS_COPIES)
+    self.assertEqual(self._copies(hs.ButtonPress(), hs.LFA), [100, 102, 104])
+
+  def test_drive_sends_ten_lfa_copies(self):
+    d = Drive(always_on_lateral=True)
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    lfa_frame = [f for f, name, _ in d.sync.presses if name == hs.LFA][0]
+    self.assertEqual(d.sync.press.copies(hs.LFA), 10)
+    self.assertEqual(d.sync.press.frame, lfa_frame)
+
+
+class TestEngagementRearms(unittest.TestCase):
+  def test_new_engagement_rearms_a_camera_that_ignored(self):
+    d = Drive(always_on_lateral=False)
+    d.camera.reacts = False
+    d.run(120)  # the camera ignores every press: at most MAX_TRIES * MAX_ROUNDS per button
+    tried = len(d.ours)
+    self.assertLessEqual(tried, 2 * hs.MAX_TRIES * hs.MAX_ROUNDS)
+    d.run(30)
+    self.assertEqual(len(d.ours), tried)  # spent
+    d.camera.reacts = True
+    d.enabled = d.lat_active = True  # a new engagement
+    d.run(10)
+    self.assertGreater(len(d.ours), tried)
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+    count = len(d.ours)
+    d.run(10)  # staying engaged does not re-arm again
+    self.assertEqual(len(d.ours), count)
 
 
 class TestKeepCluster(unittest.TestCase):
@@ -159,12 +220,21 @@ class TestKeepCluster(unittest.TestCase):
     self.assertEqual(copy["HDA_ICON"], hyundaicanfd.CCNC_HDA_ICON_READY)
     self.assertEqual((copy["SETSPEED"], copy["SETSPEED_HUD"], copy["DISTANCE_CAR"]), (1, 1, 1))
 
-  def test_ready_without_authority_keeps_stock_hda(self):
-    # panda passes only the cruise display bits without control authority: the camera's own HDA (gray in standby) stays
-    copy = self._copy(cc(False, False))
-    self.assertEqual(copy["HDA_ICON"], STOCK_STANDBY["HDA_ICON"])
-    for name in ("SETSPEED", "SETSPEED_HUD", "DISTANCE_CAR", "NAV_ICON", "LFA_ICON"):
-      self.assertLessEqual(copy[name], 1, name)
+  def test_ready_without_authority_hides_hda_and_lead(self):
+    # kova_camhda_1129 (janpoo 23:33): without control authority the camera's own HDA icon and lead are hidden (panda lets
+    # such a copy only clear them); the cruise display is gray. Before: the camera's HDA stayed.
+    for stock in (STOCK_STANDBY, {**STOCK_STANDBY, "HDA_ICON": 2, "DISTANCE_LEAD": 2, "DISTANCE_SPACING": 1}):
+      copy = self._copy(cc(False, False), stock=stock)
+      self.assertEqual((copy["HDA_ICON"], copy["DISTANCE_LEAD"], copy["DISTANCE_SPACING"]), (0, 0, 0))
+      for name in ("SETSPEED", "SETSPEED_HUD", "DISTANCE_CAR", "NAV_ICON", "LFA_ICON"):
+        self.assertLessEqual(copy[name], 1, name)
+
+  def test_ready_with_steering_hides_camera_lead(self):
+    # the kept camera cruise draws its own followed lead: hidden until openpilot cruise is engaged
+    copy = self._copy(cc(False, True), stock={**STOCK_STANDBY, "DISTANCE_LEAD": 2, "DISTANCE_SPACING": 1})
+    self.assertEqual((copy["DISTANCE_LEAD"], copy["DISTANCE_SPACING"]), (0, 0))
+    engaged = self._copy(cc(True, True), stock={**STOCK_STANDBY, "DISTANCE_LEAD": 2, "DISTANCE_SPACING": 1})
+    self.assertEqual(engaged["DISTANCE_LEAD"], 2)
 
   def test_main_off_with_steering_hides_cruise_hda_and_lead(self):
     with mock.patch.object(hs, "KEEP_CAMERA_HDA", True):
@@ -173,10 +243,14 @@ class TestKeepCluster(unittest.TestCase):
     self.assertEqual((copy["HDA_ICON"], copy["DISTANCE_LEAD"], copy["DISTANCE"]), (0, 0, STOCK_STANDBY["DISTANCE"]))
     self.assertEqual(copy["LFA_ICON"], hyundaicanfd.CCNC_LFA_ICON_ACTIVE)
 
-  def test_main_off_without_steering_draws_nothing(self):
-    for keep in (False, True):
-      with mock.patch.object(hs, "KEEP_CAMERA_HDA", keep):
-        self.assertIsNone(self._copy(cc(False, False), available=False), keep)
+  def test_main_off_without_steering(self):
+    # kept camera (default): the copy hides the cruise, HDA, LFA and lead icons; without the kept camera nothing is drawn
+    copy = self._copy(cc(False, False), available=False)
+    self.assertEqual((copy["SETSPEED"], copy["SETSPEED_HUD"], copy["DISTANCE_CAR"], copy["NAV_ICON"], copy["LFA_ICON"]),
+                     (0, 0, 0, 0, 0))
+    self.assertEqual((copy["HDA_ICON"], copy["DISTANCE_LEAD"], copy["DISTANCE_SPACING"]), (0, 0, 0))
+    with mock.patch.object(hs, "KEEP_CAMERA_HDA", False):
+      self.assertIsNone(self._copy(cc(False, False), available=False))
 
   def test_lfa_off_by_driver_hidden_with_camera_lfa_kept(self):
     copy = self._copy(cc(True, False, lateral_off=True))

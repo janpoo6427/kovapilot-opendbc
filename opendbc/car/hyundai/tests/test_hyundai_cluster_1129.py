@@ -143,9 +143,7 @@ class TestCruiseIconsWithCameraMain(unittest.TestCase):
     self.assertFalse(car.press_main().cruiseState.available)
     for lat_active in (True, False):
       copy = car.copy(car_control(False, lat_active), STOCK_MAIN_OFF)
-      if not lat_active:
-        self.assertIsNone(copy)  # nothing to draw: the stock frame goes through
-        continue
+      # without steering the kept camera (kova_camhda_1129) still gets a copy, with the cruise icons hidden like stock
       for name in CRUISE_ICON_SIGNALS:
         self.assertEqual(copy[name], STOCK_MAIN_OFF[name], name)
 

@@ -626,14 +626,14 @@ class TestStockHdaSyncCarController(unittest.TestCase):
 
   def test_carcontroller_presses_only_with_flag(self):
     controller, sent = self._drive(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
-    self.assertEqual(len(sent), hs.PRESS_COPIES * 2)  # MAIN, then LFA after VERIFY_S (camera here never reacts)
+    self.assertEqual(len(sent), hs.PRESS_COPIES + hs.LFA_PRESS_COPIES)  # MAIN, then LFA after VERIFY_S (camera never reacts)
     self.assertEqual({bus for _, bus, _ in sent}, {controller.CAN.CAM})
     self.assertEqual(sorted({(dat[2], dat[1] >> 4) for _, _, dat in sent}), [(0x08, 7), (0x80, 7)])
     self.assertEqual(sorted({frame for frame, _, _ in sent})[0], 50)
-    # one copy per driver frame (20 ms), 3 like a driver press: MAIN at 50, 52, 54, LFA VERIFY_S later
+    # one copy per driver frame (20 ms), like a driver press: MAIN 3 at 50, 52, 54, LFA 10 (kova_camhda_1129) VERIFY_S later
     lfa = 50 + int(hs.VERIFY_S * 100)
     self.assertEqual([(frame, dat[2]) for frame, _, dat in sent],
-                     [(50, 0x08), (52, 0x08), (54, 0x08), (lfa, 0x80), (lfa + 2, 0x80), (lfa + 4, 0x80)])
+                     [(50, 0x08), (52, 0x08), (54, 0x08)] + [(lfa + 2 * k, 0x80) for k in range(hs.LFA_PRESS_COPIES)])
     controller, _ = self._drive(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, frames=2)
     self.assertTrue(controller.stock_hda_sync.always_on_lateral)  # read at the first frame, after card set the flags
     _, sent = self._drive(ALTERNATIVE_EXPERIENCE.DEFAULT)

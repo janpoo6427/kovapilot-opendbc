@@ -1297,6 +1297,7 @@ class TestHyundaiCanfdLFASteeringLongPedalResume(HyundaiCanfdPedalResumeBase, Te
 HYUNDAI_HDA_PRESS_HOLD_US = 40000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_HOLD_US
 HYUNDAI_HDA_PRESS_GAP_US = 1000000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_GAP_US
 HYUNDAI_DRIVER_PERIOD_US = 20000  # driver CRUISE_BUTTONS at 50 Hz
+HYUNDAI_HDA_LFA_PRESS_COPIES = 10  # hyundai_canfd.h HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES
 
 
 def _hda_btn(packer, bus=2, **values):
@@ -1480,7 +1481,8 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     self.assertFalse(self._press(first + HYUNDAI_HDA_PRESS_GAP_US - 1, counter=4, button="LDA_BTN"))
     fwd, acc = self._press_drive(button="LDA_BTN", start=first + HYUNDAI_HDA_PRESS_GAP_US)
     self.assertEqual(acc, [True] * 3)
-    self.assertEqual(fwd, [True, True, False, False, False, True, True, True])
+    # an LFA press may have up to HYUNDAI_HDA_LFA_PRESS_COPIES copies: the frame 35 ms after the 3rd copy is still held back
+    self.assertEqual(fwd, [True, True, False, False, False, False, True, True])
     # another button in the same press is refused, the same button goes on
     self.setUp()
     self._driver(0)
@@ -1489,6 +1491,91 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     self.assertFalse(self._press(25000, counter=2, button="LDA_BTN"))
     self.assertTrue(self._driver(5000 + HYUNDAI_HDA_PRESS_HOLD_US, counter=2))  # the refused copy holds nothing back
     self.assertTrue(self._press(50000, counter=3))
+
+  # *** KOVA kova_camhda_1129: an LFA press like a driver LFA press (up to 10 copies, 0.2 s) with openpilot longitudinal ***
+
+  def test_stock_hda_lfa_press_ten_copies(self):
+    for phase_us in (1000, 5000, 19000):
+      self.setUp()
+      fwd, acc = self._press_drive(phase_us, copies=HYUNDAI_HDA_LFA_PRESS_COPIES + 1, frames=16, button="LDA_BTN")
+      self.assertEqual(acc, [True] * HYUNDAI_HDA_LFA_PRESS_COPIES + [False], phase_us)  # the 11th copy is refused
+      # driver frames 2 to 11 (each the release after a copy) stay back, the rest go to the camera
+      self.assertEqual(fwd, [True, True] + [False] * HYUNDAI_HDA_LFA_PRESS_COPIES + [True] * 4, phase_us)
+
+  def test_stock_hda_main_press_still_three_copies(self):
+    for button in ("ADAPTIVE_CRUISE_MAIN_BTN", "CRUISE_BUTTONS"):
+      self.setUp()
+      self.safety.set_controls_allowed(True)  # SET only with controls
+      fwd, acc = self._press_drive(copies=5, frames=10, button=button)
+      self.assertEqual(acc, [True] * 3 + [False] * 2, button)
+      self.assertEqual(fwd, [True, True, False, False, False, True, True, True, True, True], button)
+
+  def test_stock_hda_lfa_press_gap_and_driver(self):
+    # a new LFA press still only a second after the start of the last one
+    fwd, acc = self._press_drive(copies=HYUNDAI_HDA_LFA_PRESS_COPIES, frames=12, button="LDA_BTN")
+    self.assertEqual(acc, [True] * HYUNDAI_HDA_LFA_PRESS_COPIES)
+    self.assertFalse(self._press(HYUNDAI_HDA_PRESS_GAP_US, counter=0, button="LDA_BTN"))
+    self._driver(HYUNDAI_HDA_PRESS_GAP_US + 15000, counter=1)
+    self.assertTrue(self._press(HYUNDAI_DRIVER_PERIOD_US + 5000 + HYUNDAI_HDA_PRESS_GAP_US, counter=2, button="LDA_BTN"))
+    # the driver presses during our LFA press: the remaining copies are refused and his frames go to the camera
+    self.setUp()
+    self._driver(0, counter=0)
+    for k in range(1, 5):
+      self.assertTrue(self._press((k - 1) * HYUNDAI_DRIVER_PERIOD_US + 5000, counter=k, button="LDA_BTN"), k)
+      if k < 4:
+        self.assertFalse(self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k), k)
+    self.assertFalse(self._driver(4 * HYUNDAI_DRIVER_PERIOD_US, counter=4, LDA_BTN=1))  # held once, read after
+    self.assertFalse(self._press(4 * HYUNDAI_DRIVER_PERIOD_US + 5000, counter=5, button="LDA_BTN"))
+    for k in range(5, 12):
+      self.assertTrue(self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k, LDA_BTN=1 if k < 9 else 0), k)
+    # the same press may go on after the driver released (copy 5 of 10, like the 3-copy press in test_stock_hda_press_driver_first);
+    # the host cancels its own press at a driver button (stock_hda_sync.py ButtonPress)
+    self.assertTrue(self._press(12 * HYUNDAI_DRIVER_PERIOD_US, counter=12, button="LDA_BTN"))
+
+  def test_stock_hda_lfa_press_ten_copies_needs_flag(self):
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    fwd, acc = self._press_drive(copies=HYUNDAI_HDA_LFA_PRESS_COPIES, frames=12, button="LDA_BTN")
+    self.assertEqual(acc, [False] * HYUNDAI_HDA_LFA_PRESS_COPIES)
+    self.assertEqual(fwd, [True] * 12)
+
+  # *** KOVA kova_camhda_1129: without control authority the cluster copy may hide the camera HDA icon and lead ***
+
+  CCNC_STOCK_HDA = {"SETSPEED": 1, "SETSPEED_HUD": 1, "DISTANCE_CAR": 1, "DISTANCE": 4, "SETSPEED_SPEED": 40, "LFA_ICON": 1,
+                    "LKA_ICON": 3, "FCA_ICON": 1, "HDA_ICON": 2, "DISTANCE_LEAD": 2, "DISTANCE_SPACING": 1, "NAV_ICON": 1}
+  CCNC_HIDDEN = {"HDA_ICON": 0, "DISTANCE_LEAD": 0, "DISTANCE_SPACING": 0}
+
+  def _hide_cycles(self, start, frames, **values):
+    self.CCNC_STOCK_OFF = self.CCNC_STOCK_HDA  # the kept camera draws its own green HDA and followed lead
+    return self._ccnc_display_cycles(start, frames, **{**self.CCNC_GRAY, **values})
+
+  def test_ccnc_hide_hda_and_lead_without_control(self):
+    self.safety.set_controls_allowed(False)
+    cycles = self._hide_cycles(1, 6, **self.CCNC_HIDDEN)
+    self.assertEqual(cycles, [(True, False)] + [(False, True)] * 5)
+    self.assertFalse(self.safety.get_controls_allowed())
+    for i, (name, value) in enumerate(self.CCNC_HIDDEN.items()):  # each alone, the others stock
+      self.assertEqual(self._hide_cycles(7 + 3 * i, 3, **{name: value}), [(False, True)] * 3, name)
+    self.assertEqual(self._hide_cycles(16, 3), [(False, True)] * 3)  # unchanged
+
+  def test_ccnc_hide_only_without_control(self):
+    # other values than 0 or stock are refused without control: nothing looks engaged
+    for name, value in (("HDA_ICON", 1), ("HDA_ICON", 3), ("HDA_ICON", 5), ("DISTANCE_LEAD", 1), ("DISTANCE_LEAD", 3),
+                        ("DISTANCE_SPACING", 2), ("DISTANCE_SPACING", 15)):
+      self._reset_safety_hooks()
+      self._after_safety_reset()
+      self.assertEqual(self._hide_cycles(1, 3)[1:], [(False, True)] * 2, (name, value))
+      self.assertEqual(self._hide_cycles(4, 1, **{name: value}), [(False, False)], (name, value))
+      self.assertEqual(self._hide_cycles(5, 2), [(True, False), (False, True)], (name, value))
+      self.safety.set_controls_allowed(True)  # with control the same copy is fine
+      self.assertEqual(self._hide_cycles(7, 2, **{name: value}), [(False, True)] * 2, (name, value))
+
+  def test_ccnc_hide_needs_flag(self):
+    # without ALT_EXP_STOCK_HDA_SYNC the HDA icon and lead stay stock without control
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertEqual(self._hide_cycles(1, 3)[1:], [(False, True)] * 2)
+    for i, (name, value) in enumerate(self.CCNC_HIDDEN.items()):
+      self.assertEqual(self._hide_cycles(4 + 3 * i, 1, **{name: value}), [(False, False)], name)
+      self.assertEqual(self._hide_cycles(5 + 3 * i, 2), [(True, False), (False, True)], name)
 
   def test_stock_hda_set_press_only_with_controls(self):
     # SET towards the camera (its cruise standby after a brake) only while controls are allowed (kova_cluster_1129)
@@ -2330,6 +2417,11 @@ class TestHyundaiCanfdAngleSteeringStockAutoCruise(StockAutoCruiseBase, TestHyun
     self.assertFalse(self._lfa(5000))
     self._rx(self._user_brake_msg(0))
     self.assertTrue(self._lfa(6000))
+
+  def test_auto_cruise_lfa_three_copies(self):
+    # the 10-copy LFA press is only for openpilot longitudinal (kova_camhda_1129): stock longitudinal keeps 3
+    self._ready(main_on=True, gas=False, moving=False)
+    self.assertEqual([self._lfa(5000 + k * HYUNDAI_DRIVER_PERIOD_US, counter=k + 1) for k in range(5)], [True] * 3 + [False] * 2)
 
   def test_auto_cruise_lfa_copy_is_no_cruise_button(self):
     self._ready(main_on=True, gas=False, moving=False)
