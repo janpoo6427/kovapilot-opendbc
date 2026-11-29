@@ -269,6 +269,8 @@ static void hyundai_canfd_pedal_resume(bool pedal_edge) {
 // With ALT_EXP_STOCK_HDA_SYNC the copy may also hide (only clear to 0) HDA_ICON (byte 26 bits 4-7) and the lead,
 // DISTANCE_LEAD (byte 23 bits 0-4) and DISTANCE_SPACING (byte 24 bits 0-3): the host keeps the camera in HDA while
 // openpilot runs (janpoo 11/29 23:33), so without control authority the camera's own HDA icon and lead are hidden.
+// HDA_ICON may also be gray (1) there (janpoo 11/30 05:58: with the openpilot MAIN ready the HDA icon stays gray),
+// the same display-only gray as the cruise and LFA icons; green or other values still need control authority.
 static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
   // CCNC_0x161 bits that may change, per byte: CHECKSUM (bytes 0-1, checked on its own), SETSPEED_HUD (byte 22 bits 5-7),
   // DISTANCE_CAR (byte 23 bits 5-7), DISTANCE gap bars (byte 24 bits 4-7), SETSPEED_SPEED (byte 25),
@@ -295,7 +297,9 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
   // the hidden bits are either stock or 0
   const bool lead_ok = ((msg->data[23] & 0x1FU) == 0U) || ((msg->data[23] & 0x1FU) == (safety.hyundai_ccnc_stock[23] & 0x1FU));
   const bool spacing_ok = ((msg->data[24] & 0x0FU) == 0U) || ((msg->data[24] & 0x0FU) == (safety.hyundai_ccnc_stock[24] & 0x0FU));
-  const bool hda_ok = ((msg->data[26] & 0xF0U) == 0U) || ((msg->data[26] & 0xF0U) == (safety.hyundai_ccnc_stock[26] & 0xF0U));
+  // KOVA 11/30: the HDA icon may also be gray (1), like the other ready icons, so the ready cluster keeps a steady gray HDA
+  const bool hda_ok = ((msg->data[26] & 0xF0U) == 0U) || ((msg->data[26] & 0xF0U) == 0x10U) ||
+                      ((msg->data[26] & 0xF0U) == (safety.hyundai_ccnc_stock[26] & 0xF0U));
   const uint8_t setspeed_hud = (msg->data[22] >> 5U) & 0x7U;
   const uint8_t distance_car = (msg->data[23] >> 5U) & 0x7U;
   const uint8_t setspeed = msg->data[26] & 0xFU;

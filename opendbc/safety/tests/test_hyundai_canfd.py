@@ -1560,7 +1560,8 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
 
   def test_ccnc_hide_only_without_control(self):
     # other values than 0 or stock are refused without control: nothing looks engaged
-    for name, value in (("HDA_ICON", 1), ("HDA_ICON", 3), ("HDA_ICON", 5), ("DISTANCE_LEAD", 1), ("DISTANCE_LEAD", 3),
+    # (HDA_ICON 1 gray is allowed since kova_standby_1130, test_ccnc_gray_hda_without_control)
+    for name, value in (("HDA_ICON", 3), ("HDA_ICON", 5), ("DISTANCE_LEAD", 1), ("DISTANCE_LEAD", 3),
                         ("DISTANCE_SPACING", 2), ("DISTANCE_SPACING", 15)):
       self._reset_safety_hooks()
       self._after_safety_reset()
@@ -1569,6 +1570,31 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self.assertEqual(self._hide_cycles(5, 2), [(True, False), (False, True)], (name, value))
       self.safety.set_controls_allowed(True)  # with control the same copy is fine
       self.assertEqual(self._hide_cycles(7, 2, **{name: value}), [(False, True)] * 2, (name, value))
+
+  def test_ccnc_gray_hda_without_control(self):
+    # KOVA kova_standby_1130 (janpoo 11/30 05:58): with the openpilot MAIN ready the cluster HDA icon stays gray without
+    # control authority, whatever the camera HDA icon (hidden, gray or green); green and other values still need control
+    for stock_hda in (0, 1, 2):
+      self._reset_safety_hooks()
+      self._after_safety_reset()
+      self.safety.set_controls_allowed(False)
+      self.CCNC_STOCK_HDA = {**TestHyundaiCanfdAngleSteeringLongStockHdaSync.CCNC_STOCK_HDA, "HDA_ICON": stock_hda}
+      cycles = self._hide_cycles(1, 4, HDA_ICON=1, DISTANCE_LEAD=0, DISTANCE_SPACING=0)
+      self.assertEqual(cycles, [(True, False)] + [(False, True)] * 3, stock_hda)
+      self.assertFalse(self.safety.get_controls_allowed())
+      frame = 5
+      for value in (2, 3, 5):
+        if value == stock_hda:
+          continue
+        self.assertEqual(self._hide_cycles(frame, 1, HDA_ICON=value), [(False, False)], (stock_hda, value))
+        self.assertEqual(self._hide_cycles(frame + 1, 2), [(True, False), (False, True)], (stock_hda, value))
+        frame += 3
+
+  def test_ccnc_gray_hda_needs_flag(self):
+    # without ALT_EXP_STOCK_HDA_SYNC a gray HDA icon other than the stock one is refused without control
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.DEFAULT)
+    self.assertEqual(self._hide_cycles(1, 3)[1:], [(False, True)] * 2)
+    self.assertEqual(self._hide_cycles(4, 1, HDA_ICON=1), [(False, False)])
 
   def test_ccnc_hide_needs_flag(self):
     # without ALT_EXP_STOCK_HDA_SYNC the HDA icon and lead stay stock without control

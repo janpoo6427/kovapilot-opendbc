@@ -220,12 +220,14 @@ class TestKeepCluster(unittest.TestCase):
     self.assertEqual(copy["HDA_ICON"], hyundaicanfd.CCNC_HDA_ICON_READY)
     self.assertEqual((copy["SETSPEED"], copy["SETSPEED_HUD"], copy["DISTANCE_CAR"]), (1, 1, 1))
 
-  def test_ready_without_authority_hides_hda_and_lead(self):
-    # kova_camhda_1129 (janpoo 23:33): without control authority the camera's own HDA icon and lead are hidden (panda lets
-    # such a copy only clear them); the cruise display is gray. Before: the camera's HDA stayed.
+  def test_ready_without_authority_gray_hda_hides_lead(self):
+    # kova_camhda_1129 (janpoo 23:33): without control authority the camera's own lead is hidden (panda lets such a copy
+    # only clear it); the cruise display is gray. kova_standby_1130 (janpoo 11/30 05:58): the HDA icon is gray there too
+    # (before: hidden without control authority, so it changed with always-on steering, 000007b2).
     for stock in (STOCK_STANDBY, {**STOCK_STANDBY, "HDA_ICON": 2, "DISTANCE_LEAD": 2, "DISTANCE_SPACING": 1}):
       copy = self._copy(cc(False, False), stock=stock)
-      self.assertEqual((copy["HDA_ICON"], copy["DISTANCE_LEAD"], copy["DISTANCE_SPACING"]), (0, 0, 0))
+      self.assertEqual((copy["HDA_ICON"], copy["DISTANCE_LEAD"], copy["DISTANCE_SPACING"]),
+                       (hyundaicanfd.CCNC_HDA_ICON_READY, 0, 0))
       for name in ("SETSPEED", "SETSPEED_HUD", "DISTANCE_CAR", "NAV_ICON", "LFA_ICON"):
         self.assertLessEqual(copy[name], 1, name)
 

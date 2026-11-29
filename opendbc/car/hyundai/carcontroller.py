@@ -60,6 +60,8 @@ ANGLE_FILTER_RC_V = (0.2, 0.1, 0.0)
 # A CCNC_0x161 copy must reach panda before the next stock frame (50 ms); copies of older frames are not sent
 CCNC_COPY_MAX_AGE_NS = 20_000_000
 CCNC_SET_SPEED_UNSET = 255
+# KOVA: the set speed shown gray while ready before any set speed (openpilot V_CRUISE_INITIAL, the lowest initial set speed)
+CCNC_READY_SET_SPEED_KPH = 40
 
 
 class HyundaiCanFDAngleParams:
@@ -487,19 +489,28 @@ class CarController(CarControllerBase):
       # without control authority only clear these bits (hyundai_canfd_ccnc_display_only).
       keep = self.stock_hda_sync is not None and self.stock_hda_sync.keep_camera
       long_off = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and not CS.out.cruiseState.available)
-      authority = bool(CC.enabled or CC.latActive)
+      # KOVA 11/30 (janpoo 05:58 "Main이 대기면 hda와 navi도 회색으로 그냥 대기하면 되"): the HDA icon follows the openpilot
+      # MAIN alone (engaged green, ready gray, MAIN off hidden), also without control authority (panda lets a copy show the
+      # HDA icon gray, hyundai_canfd_ccnc_display_only). Before it was gray only while panda allowed controls, so in standby
+      # it went hidden whenever always-on steering paused: rlog 000007b2 (2026-11-30) 113 HDA changes in standby, 49 of them
+      # less than 1 s apart (hidden in 4,489 and gray in 3,876 standby frames).
       if (CC.latActive or long_engaged or long_ready or (keep and long_off)) and ccnc_161_nanos != self.ccnc_161_nanos_last and ccnc_fresh:
         cruise_icons = (hyundaicanfd.CCNC_CRUISE_ENGAGED if long_engaged else
                         hyundaicanfd.CCNC_CRUISE_READY if long_ready else
                         hyundaicanfd.CCNC_CRUISE_OFF if keep and long_off else None)
         hda_icon = None
         if self.stock_hda_sync is not None:
-          hda_icon = hyundaicanfd.CCNC_HDA_ICON_OFF
-          if authority:
-            hda_icon = (hyundaicanfd.CCNC_HDA_ICON_ACTIVE if long_engaged else
-                        hyundaicanfd.CCNC_HDA_ICON_READY if long_ready else hyundaicanfd.CCNC_HDA_ICON_OFF)
+          hda_icon = (hyundaicanfd.CCNC_HDA_ICON_ACTIVE if long_engaged else
+                      hyundaicanfd.CCNC_HDA_ICON_READY if long_ready else hyundaicanfd.CCNC_HDA_ICON_OFF)
         # no set speed yet (openpilot unset value 255 km/h): the stock camera unset value 255, also in mph
-        ccnc_set_speed = CCNC_SET_SPEED_UNSET if hud_control.setSpeed * CV.MS_TO_KPH > CCNC_SET_SPEED_UNSET - 0.5 else set_speed_in_units
+        set_speed_unset = hud_control.setSpeed * CV.MS_TO_KPH > CCNC_SET_SPEED_UNSET - 0.5
+        ccnc_set_speed = CCNC_SET_SPEED_UNSET if set_speed_unset else set_speed_in_units
+        # KOVA 11/30 (janpoo 05:58 "시동 후 대기 ... 속도부분은 회색으로 표시되지 않는데 같이 회색으로"): ready without a set speed
+        # yet (from ignition, after a MAIN off and on) shows the openpilot initial set speed gray instead of the unset value;
+        # rlog 000007b2: 3,933 of 8,400 standby frames showed 255, all of them before a set speed (ignition, MAIN off and on).
+        if set_speed_unset and cruise_icons is hyundaicanfd.CCNC_CRUISE_READY:
+          ccnc_set_speed = (CCNC_READY_SET_SPEED_KPH if CS.is_metric else
+                            int(round(CCNC_READY_SET_SPEED_KPH * CV.KPH_TO_MPH)))
         if cruise_icons is hyundaicanfd.CCNC_CRUISE_OFF:  # the openpilot MAIN off (kept camera): no set speed, like the stock MAIN off
           ccnc_set_speed = CCNC_SET_SPEED_UNSET
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
