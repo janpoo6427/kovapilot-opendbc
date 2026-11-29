@@ -9,6 +9,7 @@ from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torqu
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
 from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
                                                 stock_hands_off_clear_enabled, stock_hda_road_enabled)
@@ -279,6 +280,12 @@ class CarController(CarControllerBase):
     # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
     self.stock_hda_sync = None
     self.stock_hda_sync_checked = False
+    # KOVA: automatic cruise with stock longitudinal (stock_auto_cruise.py), only with ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE,
+    # created at the first frame like stock_hda_sync. The host clears stock_auto_cruise_allowed at once when the setting
+    # is turned off (the panda flag stays until the next start).
+    self.stock_auto_cruise = None
+    self.stock_auto_cruise_checked = False
+    self.stock_auto_cruise_allowed = True
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
@@ -493,6 +500,17 @@ class CarController(CarControllerBase):
         hda_button = self.stock_hda_sync.press_copy(self.frame, CS)
         if hda_button is not None:
           can_sends.append(create_stock_hda_button(self.packer, self.CAN, next_button_counter(CS.buttons_counter), hda_button))
+
+      if not self.stock_auto_cruise_checked:
+        self.stock_auto_cruise_checked = True
+        if stock_auto_cruise_enabled(self.CP):
+          self.stock_auto_cruise = StockAutoCruise()
+      if self.stock_auto_cruise is not None:
+        self.stock_auto_cruise.allowed = self.stock_auto_cruise_allowed
+        self.stock_auto_cruise.update(self.frame, CC, CS)
+        cruise_button = self.stock_auto_cruise.press_copy(self.frame, CS)
+        if cruise_button is not None:
+          can_sends.append(create_stock_hda_button(self.packer, self.CAN, next_button_counter(CS.buttons_counter), cruise_button))
     else:
       can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, self.lateral_hud_enabled(CC),
                                                              apply_steer_req, apply_torque))

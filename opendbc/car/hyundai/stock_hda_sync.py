@@ -31,7 +31,8 @@ frame (no button) is the release. Before (one burst of 20 copies in one frame) e
 1.6 to 21.8 ms later by a driver frame without a button (49 with the copy's counter), and the camera followed 8 of 33
 MAIN presses. A driver button cancels the remaining copies. The driver counter runs 0 to 14 (7a4/7a5), so the copy
 after 14 has counter 0. Only presses are sent. ButtonPress and create_button_copy take any CRUISE_BUTTONS signal;
-panda allows only MAIN and LFA copies (hyundai_canfd_stock_hda_button_press).
+panda allows only MAIN and LFA copies here (hyundai_canfd_stock_hda_button_press), and SET or MAIN with stock
+longitudinal for stock_auto_cruise.py (hyundai_canfd_stock_auto_cruise_press).
 
 Never presses while the driver uses any cruise button and for DRIVER_HOLDOFF_S after (the real press reaches
 the camera first and toggles both sides), one press at a time with VERIFY_S to see the camera react,
@@ -86,7 +87,9 @@ def next_button_counter(counter):
   return 0 if counter >= DRIVER_COUNTER_MAX else counter + 1
 
 
-BUTTON_SIGNALS = {MAIN: ("ADAPTIVE_CRUISE_MAIN_BTN", 1), LFA: ("LDA_BTN", 1)}
+SET = "set"
+# SET: CRUISE_BUTTONS SET_DECEL (2), used by stock_auto_cruise.py with stock longitudinal
+BUTTON_SIGNALS = {MAIN: ("ADAPTIVE_CRUISE_MAIN_BTN", 1), LFA: ("LDA_BTN", 1), SET: ("CRUISE_BUTTONS", 2)}
 
 
 def create_button_copy(packer, CAN, counter, signal, value=1):

@@ -279,6 +279,14 @@ void safety_alternative_experience(int alt_exp);
 // flag set before the safety mode, the stock camera LFA 0x12A is RX checked (100 Hz) like LFA_ALT.
 #define ALT_EXP_STOCK_HANDS_OFF_CLEAR 16384U
 
+// Stock automatic cruise (Hyundai CAN FD angle steering, camera SCC, stock longitudinal): the host may press SET towards the
+// camera (or MAIN first while the camera cruise MAIN is off) like a driver press, only while the camera cruise is off, the
+// brake is released and the driver presses the accelerator or released it within the last 0.5 s. Standing still it may also
+// press MAIN (camera MAIN off) and LFA, the standby after ignition (janpoo 11/29). Controls are still allowed
+// only when the camera cruise state turns on: an accepted SET or MAIN copy counts as the recent cruise button for that rising
+// edge, like the driver SET or MAIN.
+#define ALT_EXP_STOCK_AUTO_CRUISE 512U
+
 typedef enum {
   CHRYSLER_RAM_DT,
   CHRYSLER_RAM_HD,
@@ -389,6 +397,9 @@ typedef struct {
   uint32_t hyundai_hda_press_start_ts; // first accepted copy of the current press
   uint8_t hyundai_hda_press_copies;    // copies accepted in the current press
   uint8_t hyundai_hda_press_button;    // button byte (0x08 MAIN or 0x80 LFA) of the current press
+  bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
+  bool hyundai_gas_seen;               // the accelerator was seen pressed since the safety mode was set
+  uint32_t hyundai_gas_ts;             // last time the accelerator was seen pressed
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

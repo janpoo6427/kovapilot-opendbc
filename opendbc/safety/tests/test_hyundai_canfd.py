@@ -16,7 +16,8 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
-from opendbc.safety.tests.hyundai_common import Buttons, HyundaiAlwaysOnLateralBase, HyundaiButtonBase, HyundaiLongitudinalBase
+from opendbc.safety.tests.hyundai_common import (Buttons, HyundaiAlwaysOnLateralBase, HyundaiButtonBase, HyundaiLongitudinalBase,
+                                              PREV_BUTTON_SAMPLES)
 from opendbc.safety.tests.libsafety import libsafety_py
 
 # All combinations of radar/camera-SCC and gas/hybrid/EV cars
@@ -1959,6 +1960,254 @@ class TestHyundaiCanfdAngleSteeringStockHandsOff(StockHandsOffClearBase, TestHyu
 
 class TestHyundaiCanfdAngleSteeringLongStockHandsOff(StockHandsOffClearBase, TestHyundaiCanfdAngleSteeringLong):
   pass
+
+
+# *** KOVA: automatic cruise with stock longitudinal (ALT_EXP_STOCK_AUTO_CRUISE): SET or MAIN press copies ***
+
+HYUNDAI_AUTO_CRUISE_GAS_US = 500000  # hyundai_canfd.h HYUNDAI_CANFD_AUTO_CRUISE_GAS_US
+
+
+class StockAutoCruiseBase(common.SafetyTest):
+  SCC_BUS: int
+  _user_gas_msg: Callable[..., libsafety_py.CANPacket]
+  _user_brake_msg: Callable[..., libsafety_py.CANPacket]
+  _moving_msg: Callable[..., libsafety_py.CANPacket]
+
+  # one driver frame on the car bus like panda: the forwarding hook decides before the RX hook sees the frame
+  def _driver(self, t_us, counter=0, **values):
+    self.safety.set_timer(t_us)
+    forwarded = self.safety.safety_fwd_hook(0, 0x1CF) == 2
+    self._rx(_hda_btn(self.packer, bus=0, COUNTER=counter % 15, **values))
+    return forwarded
+
+  def _scc(self, main_on, engaged=False):
+    return self._rx(self.packer.make_can_msg_safety("SCC_CONTROL", self.SCC_BUS, {"MainMode_ACC": int(main_on), "ACCMode": 1 if engaged else 0}))
+
+  def _set(self, t_us=None, counter=0, **values):
+    if t_us is not None:
+      self.safety.set_timer(t_us)
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, CRUISE_BUTTONS=Buttons.SET, **values))
+
+  def _main(self, t_us=None, counter=0):
+    if t_us is not None:
+      self.safety.set_timer(t_us)
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, ADAPTIVE_CRUISE_MAIN_BTN=1))
+
+  def _ready(self, main_on=True, gas=True, t_us=0, moving=True):
+    # cruise MAIN on and off, the driver frame idle, the driver on the accelerator, the car moving
+    self._driver(t_us)
+    self._scc(main_on)
+    self.safety.set_timer(t_us)
+    self._rx(self._moving_msg(moving))
+    self._rx(self._user_gas_msg(int(gas)))
+
+  def _lfa(self, t_us=None, counter=0):
+    if t_us is not None:
+      self.safety.set_timer(t_us)
+    return self._tx(_hda_btn(self.packer, COUNTER=counter % 15, LDA_BTN=1))
+
+
+class TestHyundaiCanfdAngleSteeringStockAutoCruise(StockAutoCruiseBase, TestHyundaiCanfdAngleSteering):
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE)
+
+  def test_auto_cruise_set_allowed(self):
+    self._ready()
+    self.assertTrue(self._set(5000, counter=1))
+    self.assertTrue(self._set(25000, counter=2))
+    self.assertTrue(self._set(45000, counter=3))
+    self.assertFalse(self._set(65000, counter=4))  # at most 3 copies per press
+
+  def test_auto_cruise_set_needs_main_on_main_needs_main_off(self):
+    self._ready(main_on=False)
+    self.assertFalse(self._set(5000))
+    self.assertTrue(self._main(6000))
+    self._ready(main_on=True, t_us=HYUNDAI_HDA_PRESS_GAP_US)
+    self.assertFalse(self._main(HYUNDAI_HDA_PRESS_GAP_US + 5000))  # MAIN never turns the camera MAIN off
+    self.assertTrue(self._set(HYUNDAI_HDA_PRESS_GAP_US + 6000))
+
+  def test_auto_cruise_needs_accelerator(self):
+    self._ready(gas=False)
+    self.assertFalse(self._set(5000))
+    self.assertFalse(self._main(6000))
+    # the accelerator last seen pressed counts for HYUNDAI_AUTO_CRUISE_GAS_US after its release
+    for delay, allowed in ((HYUNDAI_AUTO_CRUISE_GAS_US - 1000, True), (HYUNDAI_AUTO_CRUISE_GAS_US, False)):
+      self.setUp()
+      self._ready(gas=True, t_us=190000)
+      self.safety.set_timer(200000)
+      self._rx(self._user_gas_msg(0))
+      self.assertEqual(self._set(190000 + delay), allowed, delay)
+
+  def test_auto_cruise_blocked_while_braking_or_engaged(self):
+    self._ready()
+    self._rx(self._user_brake_msg(1))
+    self.assertFalse(self._set(5000))
+    self.assertFalse(self._main(5000))
+    self._rx(self._user_brake_msg(0))
+    self._scc(True, engaged=True)
+    self.assertFalse(self._set(6000))
+    self._scc(True, engaged=False)
+    self.assertTrue(self._set(7000))
+
+  def test_auto_cruise_raw_bytes_checked(self):
+    self._ready()
+    self.assertFalse(self._set(5000, LDA_BTN=1))
+    self.assertFalse(self._set(5000, ADAPTIVE_CRUISE_MAIN_BTN=1))
+    self.assertFalse(self._set(5000, NORMAL_CRUISE_MAIN_BTN=1))
+    self.assertFalse(self._set(5000, LEFT_PADDLE=1))
+    self.assertFalse(self._set(5000, SET_ME_1=0))
+    for btn in (Buttons.RESUME, 3, Buttons.CANCEL, 5, 6, 7):
+      self.assertFalse(self._tx(_hda_btn(self.packer, CRUISE_BUTTONS=btn)), btn)
+    self.assertFalse(self._tx(_hda_btn(self.packer, LDA_BTN=1)))
+    for bus in (0, 1):
+      self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=Buttons.SET)))
+    self.assertTrue(self._set(5000))
+
+  def test_auto_cruise_driver_first(self):
+    self.assertFalse(self._set(0))  # no driver frame seen yet
+    for values in ({"ADAPTIVE_CRUISE_MAIN_BTN": 1}, {"LDA_BTN": 1}, {"CRUISE_BUTTONS": Buttons.SET},
+                   {"CRUISE_BUTTONS": Buttons.CANCEL}, {"LEFT_PADDLE": 1}):
+      self.setUp()
+      self._ready()
+      self._driver(10000, counter=1, **values)
+      self.assertFalse(self._set(15000), values)
+      self.assertTrue(self._driver(30000, counter=2, **values), values)
+      self._driver(50000, counter=3)
+      self.assertTrue(self._set(55000), values)
+
+  def test_auto_cruise_holds_back_driver_frames(self):
+    self._ready()
+    fwd, acc = [], []
+    for k in range(8):
+      t = k * HYUNDAI_DRIVER_PERIOD_US
+      fwd.append(self._driver(t, counter=k))
+      if 1 <= k <= 3:
+        acc.append(self._set(t + 5000, counter=k + 1))
+    self.assertEqual(acc, [True] * 3)
+    self.assertEqual(fwd, [True, True, False, False, False, True, True, True])
+
+  def test_auto_cruise_flag_off(self):
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL, ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC,
+                    ALTERNATIVE_EXPERIENCE.PEDAL_RESUME, ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD | ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR):
+      self.setUp()
+      self.safety.set_alternative_experience(alt_exp)
+      self._ready()
+      self.assertFalse(self._set(5000), alt_exp)
+      self.assertFalse(self._main(5000), alt_exp)
+      self.assertFalse(self._tx(_hda_btn(self.packer, LDA_BTN=1)), alt_exp)
+      self.assertTrue(self._driver(20000), alt_exp)
+
+  def test_auto_cruise_controls_only_on_camera_cruise(self):
+    # the SET copies alone allow nothing
+    self._ready()
+    for k in range(3):
+      self.assertTrue(self._set(5000 + k * HYUNDAI_DRIVER_PERIOD_US, counter=k + 1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    # the camera cruise turning on right after them does, like after a driver SET
+    self._driver(70000, counter=1)
+    self._scc(True, engaged=True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._scc(True, engaged=False)
+    self.assertFalse(self.safety.get_controls_allowed())
+    # without a copy, the accelerator alone does not
+    self.setUp()
+    self._ready()
+    for k in range(1, PREV_BUTTON_SAMPLES + 1):
+      self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k)
+    self._scc(True, engaged=True)
+    self.assertFalse(self.safety.get_controls_allowed())
+    # the camera cruise turning on only after the button window (8 driver frames) does not
+    self.setUp()
+    self._ready()
+    self.assertTrue(self._set(5000))
+    for k in range(1, PREV_BUTTON_SAMPLES + 1):
+      self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k)
+    self._scc(True, engaged=True)
+    self.assertFalse(self.safety.get_controls_allowed())
+    # one driver frame less: still within the window
+    self.setUp()
+    self._ready()
+    self.assertTrue(self._set(5000))
+    for k in range(1, PREV_BUTTON_SAMPLES):
+      self._driver(k * HYUNDAI_DRIVER_PERIOD_US, counter=k)
+    self._scc(True, engaged=True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    # a MAIN copy counts like the driver MAIN (on the Ioniq 9 MAIN turns the camera MAIN on and engages at once, rlog 7a4)
+    self.setUp()
+    self._ready(main_on=False)
+    self.assertTrue(self._main(5000))
+    self._scc(True, engaged=True)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_auto_cruise_standby_at_standstill(self):
+    # janpoo 11/29 (a): MAIN and LFA standby standing still (after ignition, in Park), without the accelerator
+    self._ready(main_on=False, gas=False, moving=False)
+    self.assertTrue(self._main(5000))
+    self.assertTrue(self._lfa(5000 + HYUNDAI_HDA_PRESS_GAP_US))
+    # moving: no MAIN without the accelerator, never LFA
+    self.setUp()
+    self._ready(main_on=False, gas=False, moving=True)
+    self.assertFalse(self._main(5000))
+    self.assertFalse(self._lfa(6000))
+    self._rx(self._user_gas_msg(1))
+    self.assertFalse(self._lfa(7000))
+    self.assertTrue(self._main(8000))
+    # standing still: never SET without the accelerator, nothing with the brake or the camera MAIN already on (MAIN)
+    self.setUp()
+    self._ready(main_on=True, gas=False, moving=False)
+    self.assertFalse(self._set(5000))
+    self.assertFalse(self._main(5000))
+    self._rx(self._user_brake_msg(1))
+    self.assertFalse(self._lfa(5000))
+    self._rx(self._user_brake_msg(0))
+    self.assertTrue(self._lfa(6000))
+
+  def test_auto_cruise_lfa_copy_is_no_cruise_button(self):
+    self._ready(main_on=True, gas=False, moving=False)
+    self.assertTrue(self._lfa(5000))
+    self._scc(True, engaged=True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+
+class TestHyundaiCanfdAngleSteeringLongStockAutoCruise(StockAutoCruiseBase, TestHyundaiCanfdAngleSteeringLong):
+  # with openpilot longitudinal the flag allows nothing (openpilot engages there itself)
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE)
+
+  def test_auto_cruise_blocked_with_openpilot_longitudinal(self):
+    for moving in (True, False):
+      self.setUp()
+      self._ready(moving=moving)
+      self.assertFalse(self._set(5000))
+      self.assertFalse(self._main(5000))
+      self.assertFalse(self._lfa(5000))
+      self.assertTrue(self._driver(20000))
+
+
+@parameterized_class(ALL_GAS_EV_HYBRID_COMBOS)
+class TestHyundaiCanfdLFASteeringStockAutoCruiseFlag(StockAutoCruiseBase, TestHyundaiCanfdLFASteeringBase):
+  # other CAN FD configurations ignore the flag: SET stays blocked, cancel and resume as before (test_button_sends)
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    if cls.__name__ == "TestHyundaiCanfdLFASteeringStockAutoCruiseFlag":
+      raise unittest.SkipTest
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE)
+
+  def test_auto_cruise_blocked_on_other_configs(self):
+    for moving in (True, False):
+      self.setUp()
+      self._ready(moving=moving)
+      for bus in (0, 1, 2):
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, CRUISE_BUTTONS=Buttons.SET)))
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
+        self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
+      self.assertTrue(self.safety.safety_fwd_hook(0, 0x1CF) == 2)
 
 
 if __name__ == "__main__":

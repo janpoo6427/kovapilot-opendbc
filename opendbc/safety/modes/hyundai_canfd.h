@@ -69,6 +69,9 @@ static unsigned int hyundai_canfd_get_lka_addr(void) {
 #define HYUNDAI_CANFD_HDA_PRESS_HOLD_US 40000U
 #define HYUNDAI_CANFD_HDA_PRESS_COPIES 3U
 #define HYUNDAI_CANFD_HDA_PRESS_GAP_US 1000000U
+// ALT_EXP_STOCK_AUTO_CRUISE: a SET or MAIN copy only while the driver presses the accelerator or released it this recently
+// (the host presses at the accelerator press or release, carrot starts the stock cruise at the release)
+#define HYUNDAI_CANFD_AUTO_CRUISE_GAS_US 500000U
 
 static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
   uint8_t ret = 0;
@@ -91,8 +94,8 @@ static uint8_t hyundai_canfd_camera_mdps_state(uint8_t camera_state, uint8_t mdp
   return (camera_operational && mdps_operational) ? camera_state : mdps_state;
 }
 
-// ALT_EXP_STOCK_HDA_SYNC: CRUISE_BUTTONS (0x1CF) towards the camera. Only the angle steering longitudinal TX list
-// has 0x1CF (bus 2 only) and only the angle steering branch of the TX hook asks for this flag.
+// ALT_EXP_STOCK_HDA_SYNC: CRUISE_BUTTONS (0x1CF) towards the camera. Only the angle steering TX lists have 0x1CF (bus 2
+// only) and only the angle steering branch of the TX hook asks for this flag, with openpilot longitudinal.
 static bool hyundai_canfd_stock_hda_sync_enabled(void) {
   return (((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_HDA_SYNC) != 0U;
 }
@@ -108,6 +111,28 @@ static bool hyundai_canfd_buttons_other_bits_idle(const CANPacket_t *msg) {
 // the idle driver frame with exactly one of ADAPTIVE_CRUISE_MAIN_BTN (bit 19) or LDA_BTN (bit 23)
 static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
   return hyundai_canfd_buttons_other_bits_idle(msg) && ((msg->data[2] == 0x08U) || (msg->data[2] == 0x80U));
+}
+
+// ALT_EXP_STOCK_AUTO_CRUISE: only with stock longitudinal (angle steering, see hyundai_canfd_tx_hook)
+static bool hyundai_canfd_stock_auto_cruise_enabled(void) {
+  return !safety_setup.hyundai_longitudinal &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_AUTO_CRUISE) != 0U);
+}
+
+// The idle driver frame with SET (CRUISE_BUTTONS 2) while the camera cruise MAIN is on and the driver presses the accelerator
+// or released it within HYUNDAI_CANFD_AUTO_CRUISE_GAS_US; with ADAPTIVE_CRUISE_MAIN_BTN while the camera MAIN is off, at that
+// accelerator moment or standing still (MAIN standby after ignition, janpoo 11/29); with LDA_BTN (LFA standby) only standing
+// still. Only while the camera cruise is off and the brake is released.
+static bool hyundai_canfd_stock_auto_cruise_press(const CANPacket_t *msg) {
+  const bool gas_recent = safety.gas_pressed ||
+                          (safety.hyundai_gas_seen &&
+                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_gas_ts) < HYUNDAI_CANFD_AUTO_CRUISE_GAS_US));
+  const bool standstill = !safety.vehicle_moving;
+  const bool set_press = (msg->data[2] == HYUNDAI_BTN_SET) && safety.hyundai_scc_main_on && gas_recent;
+  const bool main_press = (msg->data[2] == 0x08U) && !safety.hyundai_scc_main_on && (gas_recent || standstill);
+  const bool lfa_press = (msg->data[2] == 0x80U) && standstill;
+  return hyundai_canfd_buttons_other_bits_idle(msg) && (set_press || main_press || lfa_press) && !safety.cruise_engaged_prev &&
+         !safety.brake_pressed;
 }
 
 // A press copy goes out only while the last driver frame was idle (the driver is not pressing), at most
@@ -333,6 +358,10 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     safety.gas_pressed = GET_BIT(msg, 176U);
     gas_msg = true;
   }
+  if (gas_msg && safety.gas_pressed) {
+    safety.hyundai_gas_seen = true;
+    safety.hyundai_gas_ts = safety_ts;
+  }
   if (gas_msg && hyundai_canfd_pedal_resume_enabled()) {
     // accelerator: the moment it is pressed or released
     hyundai_canfd_pedal_resume(safety.gas_pressed_prev != safety.gas_pressed);
@@ -372,6 +401,7 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     uint8_t cruise_status = (msg->data[8] >> 4) & 0x7U;
     bool cruise_engaged = (cruise_status == 1U) || (cruise_status == 2U);
     hyundai_common_cruise_state_check(cruise_engaged);
+    safety.hyundai_scc_main_on = GET_BIT(msg, 66U);  // MainMode_ACC
   }
 }
 
@@ -581,10 +611,19 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool is_resume = (button == HYUNDAI_BTN_RESUME);
 
     bool allowed = (is_cancel && safety.cruise_engaged_prev) || (is_resume && safety.controls_allowed);
-    // angle steering sends 0x1CF only for stock HDA sync (bus 2 only, see the TX list), never cancel or resume
+    // angle steering sends 0x1CF only for stock HDA sync with openpilot longitudinal or stock automatic cruise with stock
+    // longitudinal (bus 2 only, see the TX lists), never cancel or resume
     if (safety_setup.hyundai_canfd_angle_steering) {
-      allowed = hyundai_canfd_stock_hda_sync_enabled() && hyundai_canfd_stock_hda_button_press(msg) &&
-                hyundai_canfd_stock_hda_press_copy(msg);
+      const bool hda_press = safety_setup.hyundai_longitudinal && hyundai_canfd_stock_hda_sync_enabled() &&
+                             hyundai_canfd_stock_hda_button_press(msg);
+      const bool auto_cruise_press = hyundai_canfd_stock_auto_cruise_enabled() && hyundai_canfd_stock_auto_cruise_press(msg);
+      allowed = (hda_press || auto_cruise_press) && hyundai_canfd_stock_hda_press_copy(msg);
+      // an accepted SET or MAIN copy is the recent cruise button for the camera cruise state rising, like the driver SET or
+      // MAIN (hyundai_common_cruise_state_check, hyundai_common_cruise_buttons_check). On the Ioniq 9 the driver MAIN press
+      // turns the camera MAIN on and engages at once (all 5 starts in rlog 7a4, 2026-11-29).
+      if (allowed && auto_cruise_press && (msg->data[2] != 0x80U)) {
+        safety.hyundai_last_button_interaction = 0U;
+      }
     }
     if (!allowed) {
       tx = false;
@@ -640,7 +679,7 @@ static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
     const bool between_copies = (safety.hyundai_hda_press_copies > 0U) &&
                                 (safety.hyundai_hda_press_copies < HYUNDAI_CANFD_HDA_PRESS_COPIES);
     block_msg = press_recent && (safety.hyundai_hda_press_pending || between_copies) && !safety.hyundai_hda_driver_pressed &&
-                hyundai_canfd_stock_hda_sync_enabled();
+                (hyundai_canfd_stock_hda_sync_enabled() || hyundai_canfd_stock_auto_cruise_enabled());
     safety.hyundai_hda_press_pending = false;
   }
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 2) && (addr == 0x161)) {
@@ -718,6 +757,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0xEA, 2, 24, .check_relay = true},    // camera MDPS mirror
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
     {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
+    {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS SET/MAIN/LFA press, only with ALT_EXP_STOCK_AUTO_CRUISE
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
