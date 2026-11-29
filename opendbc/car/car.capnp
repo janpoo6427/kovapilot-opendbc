@@ -248,6 +248,11 @@ struct CarState {
     rightFront @4 :SideCell;
     leftRear @5 :SideCell;
     rightRear @6 :SideCell;
+    # KOVA: the road class the car's navigation sends (NAV_0x4A3 LINK_CLASS on the car bus, before any copy to the
+    # camera): navLinkClass is valid while a frame arrived within 1 s. 1 is a controlled-access road, where the stock
+    # HDA and the cells are on by themselves; on other roads the camera fills the cells only for a highway copy.
+    navValid @7 :Bool;
+    navLinkClass @8 :UInt8;
   }
 
   struct SideCell {

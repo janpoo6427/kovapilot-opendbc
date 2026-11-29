@@ -29,6 +29,12 @@ SIDE_CELL_SIGNALS = (  # carState.sideCells field, CCNC_0x162 status, distance, 
   ("leftRear", "LEAD_LEFT_REAR_STATUS", "LEAD_LEFT_REAR_DISTANCE", "LEAD_LEFT_REAR_LATERAL"),
   ("rightRear", "LEAD_RIGHT_REAR_STATUS", "LEAD_RIGHT_REAR_DISTANCE", "LEAD_RIGHT_REAR_LATERAL"),
 )
+# KOVA: the car's navigation road class (NAV_0x4A3 LINK_CLASS, car bus, 5 Hz) with the cells. Comma rlogs 2026-11-29
+# (000007aa~000007af, 108 segments, moving): with the camera MAIN and LFA on, the stock HDA icon was on in 91% of
+# LINK_CLASS 1 frames and the rear cells matched the blind-spot monitor (99.6% / 98.7% of warning frames had the cell
+# filled); on LINK_CLASS 0 / 2 / 5 the icon was off in 99.5% or more and the rear cells were empty in every frame, also
+# with the blind-spot warning on (33,249 side frames).
+SIDE_CELLS_NAV_FRESH_NS = 1_000_000_000
 # KOVA: CAN-FD cluster speed. CRUISE_BUTTONS_ALT CLUSTER_SPEED is the integer km/h shown on the instrument cluster
 # (IONIQ 9 rlogs 2026-11-27/28, ECAN every 20 ms: 3.0 km/h over the wheel speed at 70 km/h, 3.35 at 80-89, 3.6 at 90).
 # It is trusted only after it matched the wheel speed while moving, and dropped (wheel speed again) when it is
@@ -106,13 +112,18 @@ class CarState(CarStateBase):
     return seen > 0 and 0 <= cp._last_update_nanos - seen <= BLINDSPOT_FRESH_NS
 
   @staticmethod
-  def update_side_cells(cp_cam, ret) -> None:
-    """KOVA: carState.sideCells from CCNC_0x162 and CCNC_0x161 HDA_ICON on the camera bus (flag CANFD_SIDE_CELLS)."""
+  def update_side_cells(cp_cam, ret, cp=None) -> None:
+    """KOVA: carState.sideCells from CCNC_0x162 and CCNC_0x161 HDA_ICON on the camera bus (flag CANFD_SIDE_CELLS), with
+    the car's navigation road class from NAV_0x4A3 on the car bus when it is parsed (angle steering)."""
     cells = ret.sideCells
     cells.available = True
     now = cp_cam._last_update_nanos
     seen = (cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"], cp_cam.ts_nanos["CCNC_0x162"]["COUNTER"])
     cells.fresh = all(t > 0 and 0 <= now - t <= SIDE_CELLS_FRESH_NS for t in seen)
+    if cp is not None and "NAV_0x4A3" in cp.vl:
+      nav_seen = cp.ts_nanos["NAV_0x4A3"]["LINK_CLASS"]
+      cells.navValid = nav_seen > 0 and 0 <= cp._last_update_nanos - nav_seen <= SIDE_CELLS_NAV_FRESH_NS
+      cells.navLinkClass = int(cp.vl["NAV_0x4A3"]["LINK_CLASS"]) if cells.navValid else 0
     cells.hdaIcon = int(cp_cam.vl["CCNC_0x161"]["HDA_ICON"])
     frame = cp_cam.vl["CCNC_0x162"]
     for field, status, distance, lateral in SIDE_CELL_SIGNALS:
@@ -400,7 +411,7 @@ class CarState(CarStateBase):
       self.nav_road_nanos = cp.ts_nanos["NAV_0x4A3"]["LINK_CLASS"]
 
     if self.CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
-      self.update_side_cells(cp_cam, ret)
+      self.update_side_cells(cp_cam, ret, cp)
 
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),

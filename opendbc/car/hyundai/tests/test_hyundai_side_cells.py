@@ -11,7 +11,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint
 from opendbc.car.can_definitions import CanData
-from opendbc.car.hyundai.carstate import SIDE_CELLS_FRESH_NS
+from opendbc.car.hyundai.carstate import SIDE_CELLS_FRESH_NS, SIDE_CELLS_NAV_FRESH_NS
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface, side_cells_present
 from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
@@ -131,6 +131,49 @@ class TestSideCellsCarState(unittest.TestCase):
       CI.update([((i + 1) * 5 * STEP_NS, self.frames(packer, cam, counter=i * 7))])  # counters jump every frame
     self.assertLess(parser.message_states[0x162].counter_fail, 1)
     self.assertLess(parser.message_states[0x161].counter_fail, 1)
+
+
+class TestSideCellsNavRoad(unittest.TestCase):
+  """KOVA 2026-11-29: the car's own road class (NAV_0x4A3 LINK_CLASS on the car bus) next to the cells, so that the
+  host can tell a stock highway (cells filled by the camera itself) from a highway copy on other roads."""
+  def nav(self, packer, CP, link):
+    return CanData(*packer.make_can_msg("NAV_0x4A3", CanBus(CP).ECAN, {"LINK_CLASS": link}))
+
+  def test_link_class_decoded(self):
+    for link in (0, 1, 2, 5, 7):
+      with self.subTest(link=link):
+        CP, CI, packer = ioniq9()
+        CS = CI.update([(STEP_NS, [self.nav(packer, CP, link)])])
+        self.assertTrue(CS.sideCells.navValid)
+        self.assertEqual(CS.sideCells.navLinkClass, link)
+
+  def test_never_received_not_valid(self):
+    CP, CI, packer = ioniq9()
+    CS = CI.update([(STEP_NS, [])])
+    self.assertFalse(CS.sideCells.navValid)
+    self.assertEqual(CS.sideCells.navLinkClass, 0)
+
+  def test_stale_after_one_second(self):
+    CP, CI, packer = ioniq9()
+    t = STEP_NS
+    CI.update([(t, [self.nav(packer, CP, 1)])])
+    for i in range(1, 30):
+      t2 = t + i * 5 * STEP_NS
+      CS = CI.update([(t2, [])])
+      fresh = t2 - t <= SIDE_CELLS_NAV_FRESH_NS
+      self.assertEqual(CS.sideCells.navValid, fresh)
+      self.assertEqual(CS.sideCells.navLinkClass, 1 if fresh else 0)
+
+  def test_camera_bus_frame_is_not_the_car_road(self):
+    # a NAV_0x4A3 on the camera bus (the copy towards the camera) never sets the car road class
+    CP, CI, packer = ioniq9()
+    CS = CI.update([(STEP_NS, [CanData(*packer.make_can_msg("NAV_0x4A3", CanBus(CP).CAM, {"LINK_CLASS": 1}))])])
+    self.assertFalse(CS.sideCells.navValid)
+
+  def test_without_cells_flag_empty(self):
+    CP, CI, packer = ioniq9(cells=False)
+    CS = CI.update([(STEP_NS, [self.nav(packer, CP, 1)])])
+    self.assertFalse(CS.sideCells.navValid)
 
 
 if __name__ == "__main__":
