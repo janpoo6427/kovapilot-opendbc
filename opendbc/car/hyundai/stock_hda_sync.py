@@ -180,10 +180,36 @@ BUTTON_SIGNALS[SPEED_DOWN] = ("CRUISE_BUTTONS", 2)
 SPEED_BUTTONS = (SPEED_UP, SPEED_DOWN)
 
 
+# KOVA kova_surround_1130: byte 0 of CRUISE_BUTTONS (DBC _CHECKSUM, not filled by the packer) is a CRC-8, polynomial 0x1D,
+# over bytes 1 to 7, xor BUTTONS_CHECKSUM_XOR: all 6,047 driver frames of rlog 000007b5 segments 0 and 2 (2026-11-30, with
+# 22 MAIN and LFA press frames) and all 6,000 of 00000798 segments 14 and 41 (2026-11-27) match. Our copies had 0 there:
+# the camera followed our MAIN and RES copies, but none of our LFA copies (000007b5: 14 presses of 10 copies, 0.2 s, camera
+# LFA_ICON stayed 0 the whole drive, so its HDA stayed off and it left the side and rear cells empty), while it followed the
+# driver LFA presses with the checksum (000007b5 2:13.0, 000007ab). The copies now carry it like a driver frame. panda
+# leaves byte 0 free (hyundai_canfd_buttons_other_bits_idle).
+BUTTONS_CHECKSUM_POLY = 0x1D
+BUTTONS_CHECKSUM_XOR = 0x97
+
+
+def cruise_buttons_checksum(dat) -> int:
+  crc = 0
+  for byte in dat[1:8]:
+    crc ^= byte
+    for _ in range(8):
+      crc = ((crc << 1) ^ BUTTONS_CHECKSUM_POLY) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+  return crc ^ BUTTONS_CHECKSUM_XOR
+
+
 def create_button_copy(packer, CAN, counter, signal, value=1):
-  """The idle driver CRUISE_BUTTONS frame (only SET_ME_1) with one button signal set, towards the camera."""
+  """The idle driver CRUISE_BUTTONS frame (only SET_ME_1) with one button signal set, towards the camera, with the driver
+  frame checksum (cruise_buttons_checksum)."""
   values = {"COUNTER": counter % 0x10, "SET_ME_1": 1, signal: value}
-  return packer.make_can_msg("CRUISE_BUTTONS", CAN.CAM, values)
+  addr, dat, bus = packer.make_can_msg("CRUISE_BUTTONS", CAN.CAM, values)
+  if len(dat) != 8:
+    return addr, dat, bus
+  dat = bytearray(dat)
+  dat[0] = cruise_buttons_checksum(dat)
+  return addr, bytes(dat), bus
 
 
 def create_stock_hda_button(packer, CAN, counter, button):

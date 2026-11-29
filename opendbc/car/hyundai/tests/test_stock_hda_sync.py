@@ -693,6 +693,22 @@ class TestStockHdaPressCopies(unittest.TestCase):
     press.start(10, "set")
     self.assertEqual([f for f in range(10, 20) if press.copy(f, False) == "set"], [10, 12, 14])
 
+  def test_button_copy_checksum_like_driver_frames(self):
+    # KOVA kova_surround_1130: driver frames from rlog 000007b5 (2026-11-30): idle counter 0, LFA counters 1 and 14, MAIN
+    # counter 12; our copy with the same counter and button is the same frame
+    CP = ioniq9_cp()
+    CAN = CanBus(CP)
+    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+    for counter, button, frame in ((1, hs.LFA, "4f10802000000000"), (14, hs.LFA, "e6e0802000000000"),
+                                   (12, hs.MAIN, "23c0082000000000"), (13, hs.MAIN, "9ad0082000000000")):
+      addr, dat, bus = hs.create_stock_hda_button(packer, CAN, counter, button)
+      self.assertEqual(dat, bytes.fromhex(frame), (counter, button))
+    for frame in ("5600002000000000", "f600802000000000", "9920802000000000", "2030802000000000", "4ce0082000000000"):
+      dat = bytes.fromhex(frame)
+      self.assertEqual(hs.cruise_buttons_checksum(dat), dat[0], frame)
+    addr, dat, bus = hs.create_button_copy(packer, CAN, 3, "CRUISE_BUTTONS", 2)
+    self.assertEqual(dat[0], hs.cruise_buttons_checksum(dat))
+
   def test_counter_follows_driver(self):
     # the driver counter runs 0 to 14 (rlogs 7a4/7a5): the copy after 14 has counter 0
     self.assertEqual([hs.next_button_counter(c) for c in range(15)], list(range(1, 15)) + [0])
