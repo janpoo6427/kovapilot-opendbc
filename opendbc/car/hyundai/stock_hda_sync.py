@@ -13,6 +13,14 @@ later and each LFA (LDA_BTN) press toggles the camera LFA 0.2 to 0.4 s later. Bo
 The camera LFA turns on without the camera MAIN (1,815 frames camera MAIN off with LFA on) and turning the
 camera MAIN off leaves the camera LFA on, so MAIN follows openpilot longitudinal and LFA follows openpilot lateral.
 
+A short disengagement in Drive is a pause for MAIN: after an engagement of at least TARGET_STABLE_S the MAIN target
+stays on for MAIN_OFF_HOLD_S after the engagement ends, so pedal resume (or SET) engaging again in that time needs no
+press. A driver cruise button, leaving Drive or a longer disengagement turns MAIN off as before (janpoo 11/29 01:45).
+In the 11/29 drive (7a5) a light brake pressed MAIN off and pedal resume pressed it on again 1 to 2 s later (three
+presses in 6 s), the camera followed 8 of 33 MAIN presses and its MAIN differed from openpilot in 39 % of the moving
+frames. carrot never presses the camera MAIN off at a brake (carcontroller.py canfd_toggle_adas only turns MAIN or
+LFA on, ajouatom/openpilot carrot-wip befd9965), and the stock MAIN stays on in standby.
+
 Press: CRUISE_BUTTONS with one button bit, counter one past the last driver frame, burst of copies in one
 frame (the existing CAN-FD cancel/resume button method). A single burst holds one value, so it can make at most
 one press edge; the next forwarded driver frame (no button) is the release. Only presses are sent.
@@ -32,6 +40,7 @@ from opendbc.safety import ALTERNATIVE_EXPERIENCE
 DT_CTRL = 0.01
 TARGET_STABLE_S = 0.5      # openpilot target and camera mismatch must last this long
 LAT_OFF_HOLD_S = 2.0       # always-on lateral pauses (brake, steering, standstill) are not an off
+MAIN_OFF_HOLD_S = 3.0      # a disengagement in Drive (brake, pedal resume pending) is not a MAIN off until this long
 DRIVER_HOLDOFF_S = 1.0     # after the last driver cruise button frame
 VERIFY_S = 1.5             # camera reacts in 0.1 s (MAIN) and 0.2-0.4 s (LFA) in rlogs
 MAX_TRIES = 3              # presses per round for one unchanged target
@@ -96,6 +105,9 @@ class StockHdaSync:
     self.buttons = {MAIN: _Button(), LFA: _Button()}
     self.lat_target = False
     self.lat_off_frame = None
+    self.main_held = False      # MAIN stays on over a short disengagement
+    self.main_on_frame = None
+    self.main_off_frame = None
     self.driver_frame = None
     self.driver_start = 0
     self.press_frame = None
@@ -119,6 +131,21 @@ class StockHdaSync:
 
   def targets(self, frame, CC, CS, driver_recent=False):
     long_on = bool(CC.enabled)
+    # MAIN over a short disengagement in Drive: held for MAIN_OFF_HOLD_S after an engagement of TARGET_STABLE_S or more
+    if long_on:
+      self.main_off_frame = None
+      if self.main_on_frame is None:
+        self.main_on_frame = frame
+      self.main_held = self.main_held or frame - self.main_on_frame >= self._frames(TARGET_STABLE_S)
+    else:
+      self.main_on_frame = None
+      if self.main_held and (driver_recent or CS.out.gearShifter != GearShifter.drive):
+        self.main_held = False
+      if self.main_held:
+        if self.main_off_frame is None:
+          self.main_off_frame = frame
+        self.main_held = frame - self.main_off_frame < self._frames(MAIN_OFF_HOLD_S)
+      long_on = self.main_held
     lat_on = bool(CC.enabled or (self.always_on_lateral and CC.latActive))
     # always-on lateral pauses while braking, while the driver steers and at standstill: keep the target over the pause,
     # and turn it off only after LAT_OFF_HOLD_S without lateral and without a pause reason. A driver button (LFA off, cancel)
@@ -136,7 +163,7 @@ class StockHdaSync:
         lat_on = frame - self.lat_off_frame < self._frames(LAT_OFF_HOLD_S)
     self.lat_target = lat_on
     if LFA_OFF_WITH_LONG:
-      lat_on = lat_on and long_on
+      lat_on = lat_on and bool(CC.enabled)
     return {MAIN: long_on, LFA: lat_on}
 
   def update(self, frame, CC, CS, now_nanos):

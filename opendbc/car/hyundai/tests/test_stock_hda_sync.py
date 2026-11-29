@@ -123,7 +123,7 @@ class TestStockHdaSync(unittest.TestCase):
     d.ours.clear()
     d.enabled = d.lat_active = False
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
     self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
 
   def test_brake_without_always_on_lateral_turns_lfa_off(self):
@@ -134,7 +134,7 @@ class TestStockHdaSync(unittest.TestCase):
     d.brake = True  # brake cancel without always-on lateral: openpilot longitudinal and lateral both end
     d.enabled = d.lat_active = False
     d.run(10)
-    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
     self.assertFalse(d.camera.state[hs.MAIN] or d.camera.state[hs.LFA])
 
   def test_brake_with_always_on_lateral_keeps_lfa_on(self):
@@ -160,7 +160,7 @@ class TestStockHdaSync(unittest.TestCase):
       d.ours.clear()
       d.enabled = False
       d.run(10)
-      self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+      self.assertEqual(d.names(), [hs.LFA, hs.MAIN])  # MAIN after MAIN_OFF_HOLD_S (11/29)
 
   def test_driver_real_presses_need_no_press(self):
     d = Drive().run(1)
