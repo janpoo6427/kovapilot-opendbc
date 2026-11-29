@@ -34,10 +34,34 @@ def side_cells_present(cam_fingerprint) -> bool:
   return isinstance(cam_fingerprint, dict) and cam_fingerprint.get(SIDE_CELLS_ADDR) == SIDE_CELLS_LEN
 
 
+# KOVA: copies of stock frames that panda may drop by design (only ever sent on angle steering CAN-FD, towards the car)
+COPY_TX_ADDRS = frozenset((0x12A, 0x161, 0x4A3))
+REJECTED_SRC_OFFSET = 192  # pandad marks a TX frame panda rejected with src = bus + 192
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
   RadarInterface = RadarInterface
+
+  def __init__(self, CP: structs.CarParams):
+    super().__init__(CP)
+    flags = CP.flags
+    angle_canfd = bool(flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.copy_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if angle_canfd else None
+    self.copy_tx_rejected = 0
+
+  def update(self, can_packets):
+    ret = super().update(can_packets)
+    # KOVA: count the rejected stock-frame copies, so the host can tell them from panda refusing the steering frames
+    if self.copy_rejected_src is not None:
+      src = self.copy_rejected_src
+      for _, frames in can_packets:
+        for frame in frames:
+          if frame.src == src and frame.address in COPY_TX_ADDRS:
+            self.copy_tx_rejected += 1
+      ret.copyTxRejected = self.copy_tx_rejected
+    return ret
 
   DRIVABLE_GEARS = (structs.CarState.GearShifter.sport, structs.CarState.GearShifter.manumatic)
 
