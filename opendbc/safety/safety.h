@@ -190,6 +190,11 @@ static bool rx_hook_copy(const CANPacket_t *msg) {
   bool whitelisted = get_addr_check_index(msg, safety_setup.current_safety_config.rx_checks, safety_setup.current_safety_config.rx_checks_len) != -1;
   if (valid && whitelisted) {
     safety_setup.current_hooks->rx(msg);
+  } else if (!whitelisted && (safety_setup.current_hooks->rx_unchecked != NULL)) {
+    // KOVA: messages outside the RX checks, for modes that read one without making it part of RX validity
+    safety_setup.current_hooks->rx_unchecked(msg);
+  } else {
+    // a checked message that failed its checks, or a mode without the unchecked hook
   }
 
   // Handles gas, brake, and regen paddle

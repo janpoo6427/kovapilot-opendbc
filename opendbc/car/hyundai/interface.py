@@ -3,6 +3,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (CANFD_ANGLE_LONGITUDINAL_PROFILE, CANFD_ANGLE_STEERING_PROFILE, CAR, DBC,
                                        HyundaiCanFDEcuDisableStrategy, HyundaiFlags, HyundaiSafetyFlags)
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
+from opendbc.car.hyundai.spas_blinker import SPAS_MSGS, spas_blinker_present
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
@@ -57,18 +58,22 @@ class CarInterface(CarInterfaceBase):
     angle_canfd = bool(flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING)
     self.copy_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if angle_canfd else None
     self.copy_rejected_cam_src = CanBus(CP).CAM + REJECTED_SRC_OFFSET if angle_canfd else None
+    # KOVA: a turn signal frame later than panda allows after its stock frame is dropped by design (spas_blinker.py)
+    self.spas_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if CP.kovaSpasBlinker else None
     self.copy_tx_rejected = 0
 
   def update(self, can_packets):
     ret = super().update(can_packets)
     # KOVA: count the rejected stock-frame copies, so the host can tell them from panda refusing the steering frames
-    if self.copy_rejected_src is not None:
+    if self.copy_rejected_src is not None or self.spas_rejected_src is not None:
       src = self.copy_rejected_src
       cam_src = self.copy_rejected_cam_src
+      spas_src = self.spas_rejected_src
       # card passes plain (address, dat, src) tuples here, not CanData
       for _, frames in can_packets:
         for address, _, frame_src in frames:
-          if (frame_src == src and address in COPY_TX_ADDRS) or (frame_src == cam_src and address in COPY_TX_CAM_ADDRS):
+          if ((frame_src == src and address in COPY_TX_ADDRS) or (frame_src == cam_src and address in COPY_TX_CAM_ADDRS) or
+              (frame_src == spas_src and address in SPAS_MSGS)):
             self.copy_tx_rejected += 1
       ret.copyTxRejected = self.copy_tx_rejected
     return ret
@@ -160,6 +165,10 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
       if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ANGLE_STEERING.value
+
+      # KOVA steering.auto_blinker: the car takes a turn signal in SPAS2 (spas_blinker.py). Only marks the car; the panda
+      # flag CANFD_SPAS_BLINKER is set per session by kovapilot from the setting.
+      ret.kovaSpasBlinker = spas_blinker_present(ret.flags, fingerprint.get(CAN.ECAN, {}))
 
     else:
       # Shared configuration for non CAN-FD cars

@@ -233,6 +233,9 @@ typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the mes
 typedef struct {
   safety_hook_init init;
   rx_hook rx;
+  // KOVA: optional, sees the received messages that are not in the RX checks (no liveness, counter or checksum checks, the
+  // hook validates what it reads); NULL in most modes. Hyundai CAN-FD reads the parking ECU's SPAS frames here.
+  rx_hook rx_unchecked;
   tx_hook tx;
   fwd_hook fwd;
   get_checksum_t get_checksum;
@@ -400,6 +403,11 @@ typedef struct {
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_gas_seen;               // the accelerator was seen pressed since the safety mode was set
   uint32_t hyundai_gas_ts;             // last time the accelerator was seen pressed
+  // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER), [0] SPAS1 0x165, [1] SPAS2 0x16A on the car bus
+  bool hyundai_spas_stock_seen[2];     // a valid stock frame arrived since the safety mode was set
+  uint32_t hyundai_spas_stock_ts[2];   // last valid stock frame
+  uint8_t hyundai_spas_stock_counter[2];
+  bool hyundai_spas_host_sent[2];      // a host frame was allowed after the last stock frame
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
@@ -446,6 +454,7 @@ typedef struct {
   bool hyundai_canfd_alt_buttons;
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steering;
+  bool hyundai_canfd_spas_blinker;
 
   bool nissan_alt_eps;
 

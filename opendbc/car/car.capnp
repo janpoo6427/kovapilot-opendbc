@@ -229,10 +229,18 @@ struct CarState {
   pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
   sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
   # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
-  # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3), counted
+  # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3; with
+  # CarParams.kovaSpasBlinker the turn signal frames SPAS1 0x165 / SPAS2 0x16A towards the car), counted
   # since the interface started. panda drops such a copy by design when its stock frame was
   # already forwarded; pandaStates.safetyTxBlocked counts them together with the steering frames.
   copyTxRejected @65 :UInt32;
+  # KOVA: the driver's turn signal stalk (Hyundai CAN-FD BLINKER_STALKS 0x3C1 LEFT_BLINKER / RIGHT_BLINKER on the car bus,
+  # also set for a one-touch tap), read on cars with CarParams.kovaSpasBlinker. blinkerStalkFresh: a frame arrived within
+  # 0.5 s (false: no stalk frame, the stalk values are unknown). Unlike leftBlinker / rightBlinker (the lamps) this is the
+  # driver's own hand on the stalk, also while openpilot lights the lamp (steering.auto_blinker).
+  leftBlinkerStalk @66 :Bool;
+  rightBlinkerStalk @67 :Bool;
+  blinkerStalkFresh @68 :Bool;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
@@ -386,6 +394,11 @@ struct CarControl {
   # Blinker controls
   leftBlinker @15: Bool;
   rightBlinker @16: Bool;
+  # KOVA: openpilot lights the car's turn signal on that side (steering.auto_blinker: navigation turn or fork, or an
+  # openpilot lane change). Hyundai CAN-FD with CarParams.kovaSpasBlinker and the panda flag only; leftBlinker /
+  # rightBlinker above keep their stock meaning.
+  kovaLeftTurnSignal @19: Bool;
+  kovaRightTurnSignal @20: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);
@@ -521,6 +534,10 @@ struct CarParams {
   steerAtStandstill @77 :Bool;  # is steering available at standstill? just check if it faults
   safetyConfigs @62 :List(SafetyConfig);
   alternativeExperience @65 :Int16;      # panda flag for features like no disengage on gas
+  # KOVA: the car can take a turn signal request in the parking ECU's SPAS1 0x165 / SPAS2 0x16A frames (Hyundai CAN-FD
+  # camera SCC, the frames with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint,
+  # opendbc/car/hyundai/spas_blinker.py). Read only until the session sets the panda flag (steering.auto_blinker).
+  kovaSpasBlinker @78 :Bool;
 
   # Car docs fields, not used for control
   maxLateralAccel @68 :Float32;

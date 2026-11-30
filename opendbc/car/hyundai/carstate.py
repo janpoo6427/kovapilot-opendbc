@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.spas_blinker import SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR, SpasStock, stalk_state
 from opendbc.car.hyundai.stock_hda_road import lfa_frames
 from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
@@ -86,6 +87,8 @@ class CarState(CarStateBase):
                                  "CRUISE_BUTTONS"
     self.is_metric = False
     self.buttons_counter = 0
+    # KOVA steering.auto_blinker: the parking ECU's SPAS1 / SPAS2 (spas_blinker.py), on cars with CarParams.kovaSpasBlinker
+    self.spas_stock = SpasStock()
 
     self.cruise_info = {}
     # KOVA: the driver turned the cruise MAIN off (driver_main_off_supported): cruise unavailable until the next MAIN press
@@ -344,6 +347,10 @@ class CarState(CarStateBase):
       # IONIQ 9: USE_ALT_LAMP is 1 and only the ALT lamps flash (2026-11-27 drive, LEFT/RIGHT_LAMP stay 0)
       left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_lamp, right_lamp)
+    if self.CP.kovaSpasBlinker:
+      # KOVA: the driver's stalk (driver priority over the turn signal openpilot lights) and the stock SPAS frames
+      ret.leftBlinkerStalk, ret.rightBlinkerStalk, ret.blinkerStalkFresh = stalk_state(cp)
+      self.spas_stock.update(cp)
     if self.CP.flags & HyundaiFlags.HAS_BSM:
       # 0x1BA is on the ECAN behind some harnesses and only on the camera bus behind others (IONIQ 9 camera-SCC
       # harness: bus 2 every 50 ms, the ECAN only carries the comma's own copy). Read whichever bus has it newest.
@@ -455,6 +462,9 @@ class CarState(CarStateBase):
     if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
       # KOVA: navigation road info, copied towards the camera (stock_hda_road.py). Never part of CAN validity.
       msgs.append(("NAV_0x4A3", math.nan))
+    if CP.kovaSpasBlinker:
+      # KOVA steering.auto_blinker: the parking ECU's SPAS frames and the driver's stalk, read only. Never part of CAN validity.
+      msgs += [("SPAS1", math.nan), ("SPAS2", math.nan), ("BLINKER_STALKS", math.nan)]
     cam_msgs = []
     if CP.flags & HyundaiFlags.HAS_BSM:
       cam_msgs.append(("ADAS_CMD_50_50ms", math.nan))
@@ -487,6 +497,10 @@ class CarState(CarStateBase):
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):
         parsers[Bus.cam].message_states[addr].ignore_counter = True
+    if CP.kovaSpasBlinker:
+      # A counter gap in these read only frames must not invalidate the car bus. Checksum failures still drop the frame.
+      for addr in (SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR):
+        parsers[Bus.pt].message_states[addr].ignore_counter = True
     return parsers
 
   def get_can_parsers(self, CP):

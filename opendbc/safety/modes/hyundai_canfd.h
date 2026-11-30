@@ -104,6 +104,63 @@ static uint8_t hyundai_canfd_camera_mdps_state(uint8_t camera_state, uint8_t mdp
   return (camera_operational && mdps_operational) ? camera_state : mdps_state;
 }
 
+// KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
+// BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus. The host answers
+// each stock frame with one frame of the same id: it passes only within HYUNDAI_CANFD_SPAS_HOST_WINDOW_US of the stock frame
+// (so it cannot start together with the next stock frame), with the stock counter + 1 and a valid checksum, zero apart
+// from checksum, counter and SPAS2 byte 16 BLINKER_CONTROL (bits 5..7: 0, 3 left, 4 right), one per stock frame. A late
+// frame is dropped. No diagnostic request (0x7B1) passes. Camera SCC harness only (the car bus is bus 0).
+#define HYUNDAI_CANFD_SPAS_HOST_WINDOW_US 10000U
+#define HYUNDAI_CANFD_SPAS_NONE 2U
+
+// 0 SPAS1, 1 SPAS2 on the car bus with their lengths, HYUNDAI_CANFD_SPAS_NONE otherwise
+static uint8_t hyundai_canfd_spas_index(const CANPacket_t *msg) {
+  uint8_t index = HYUNDAI_CANFD_SPAS_NONE;
+  if (msg_matches(msg, 0x165U, 0U, 24U)) {
+    index = 0U;
+  } else if (msg_matches(msg, 0x16AU, 0U, 32U)) {
+    index = 1U;
+  } else {
+    // not a SPAS frame on the car bus
+  }
+  return index;
+}
+
+// The parking ECU's own frames (rx_unchecked hook: not part of RX validity, the parking ECU is not needed to drive)
+static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
+  if (safety_setup.hyundai_canfd_spas_blinker) {
+    const uint8_t index = hyundai_canfd_spas_index(msg);
+    if ((index != HYUNDAI_CANFD_SPAS_NONE) && (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+      safety.hyundai_spas_stock_seen[index] = true;
+      safety.hyundai_spas_stock_ts[index] = safety_ts;
+      safety.hyundai_spas_stock_counter[index] = msg->data[2];
+      safety.hyundai_spas_host_sent[index] = false;
+    }
+  }
+}
+
+// The host turn signal frame (see above); false also for a SPAS frame without the flag
+static bool hyundai_canfd_spas_host_allowed(const CANPacket_t *msg, uint8_t index) {
+  bool allowed = safety_setup.hyundai_canfd_spas_blinker && safety.hyundai_spas_stock_seen[index] &&
+                 !safety.hyundai_spas_host_sent[index] &&
+                 (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_stock_ts[index]) <= HYUNDAI_CANFD_SPAS_HOST_WINDOW_US) &&
+                 (msg->data[2] == ((safety.hyundai_spas_stock_counter[index] + 1U) & 0xFFU)) &&
+                 (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+  const uint32_t len = GET_LEN(msg);
+  for (uint32_t i = 3U; i < len; i++) {
+    const uint8_t b = msg->data[i];
+    const uint8_t blink = b >> 5U;
+    const bool blinker = (index == 1U) && (i == 16U) && ((b & 0x1FU) == 0U) && ((blink == 3U) || (blink == 4U));
+    if ((b != 0U) && !blinker) {
+      allowed = false;
+    }
+  }
+  if (allowed) {
+    safety.hyundai_spas_host_sent[index] = true;
+  }
+  return allowed;
+}
+
 // ALT_EXP_STOCK_HDA_SYNC: CRUISE_BUTTONS (0x1CF) towards the camera. Only the angle steering TX lists have 0x1CF (bus 2
 // only) and only the angle steering branch of the TX hook asks for this flag, with openpilot longitudinal.
 static bool hyundai_canfd_stock_hda_sync_enabled(void) {
@@ -732,6 +789,12 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // KOVA steering.auto_blinker: SPAS1 / SPAS2 turn signal frames (hyundai_canfd_spas_host_allowed)
+  const uint8_t spas_index = hyundai_canfd_spas_index(msg);
+  if ((spas_index != HYUNDAI_CANFD_SPAS_NONE) && !hyundai_canfd_spas_host_allowed(msg, spas_index)) {
+    tx = false;
+  }
+
   return tx;
 }
 
@@ -791,6 +854,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT = 128;
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
+  const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -825,6 +889,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
     {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
     {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS SET/MAIN/LFA press, only with ALT_EXP_STOCK_AUTO_CRUISE
+    {0x165, 0, 24, .check_relay = false},  // SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER (hyundai_canfd_spas_host_allowed)
+    {0x16A, 0, 32, .check_relay = false},  // SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
@@ -835,6 +901,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS MAIN/LFA press, only with ALT_EXP_STOCK_HDA_SYNC
     {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
     {0x4A3, 2,  8, .check_relay = false},  // navigation road info copy (highway class), only with ALT_EXP_STOCK_HDA_ROAD
+    {0x165, 0, 24, .check_relay = false},  // SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER (hyundai_canfd_spas_host_allowed)
+    {0x16A, 0, 32, .check_relay = false},  // SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER
   };
 
   // ADRV_0x160 is checked for radar liveness
@@ -852,12 +920,17 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     HYUNDAI_CANFD_LFA_STEERING_COMMON_TX_MSGS(0) \
     HYUNDAI_CANFD_SCC_CONTROL_COMMON_TX_MSGS(0, (longitudinal)) \
     {0x160, 0, 16, .check_relay = (longitudinal)}, /* ADRV_0x160 */ \
+    {0x165, 0, 24, .check_relay = false}, /* SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER */ \
+    {0x16A, 0, 32, .check_relay = false}, /* SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER */ \
 
   hyundai_common_init(param);
 
   safety_setup.hyundai_canfd_alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
   safety_setup.hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT);
   safety_setup.hyundai_canfd_angle_steering = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ANGLE_STEERING);
+  // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
+  safety_setup.hyundai_canfd_spas_blinker = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS_BLINKER) && safety_setup.hyundai_camera_scc &&
+                                             !safety_setup.hyundai_canfd_lka_steer_msg;
 
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||
@@ -1007,6 +1080,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 static const safety_hooks hyundai_canfd_hooks = {
   .init = hyundai_canfd_init,
   .rx = hyundai_canfd_rx_hook,
+  .rx_unchecked = hyundai_canfd_rx_unchecked_hook,
   .tx = hyundai_canfd_tx_hook,
   .fwd = hyundai_canfd_fwd_hook,
   .get_counter = hyundai_canfd_get_counter,

@@ -9,6 +9,7 @@ from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torqu
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_blinker_enabled, turn_signal_request
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
 from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
@@ -292,6 +293,10 @@ class CarController(CarControllerBase):
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
+    # KOVA steering.auto_blinker (spas_blinker.py): read at the first frame, the host sets the panda flag on this
+    # CarParams after the controller exists
+    self.spas_blinker = None
+    self.turn_signal = 0
 
   def update(self, CC, CS, now_nanos):
     if not self.always_on_lateral_checked:
@@ -348,6 +353,14 @@ class CarController(CarControllerBase):
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []
+
+    # KOVA steering.auto_blinker: the turn signal answers each new stock SPAS frame at once, first in this batch so it
+    # reaches the bus as soon as possible after the stock frame (spas_blinker.py; panda passes it within 10 ms only)
+    if self.spas_blinker is None:
+      self.spas_blinker = spas_blinker_enabled(self.CP)
+    if self.spas_blinker:
+      self.turn_signal = turn_signal_request(CC, CS.out)
+      can_sends.extend(create_spas_blinker_messages(self.packer, self.CAN, CS.spas_stock, self.turn_signal))
 
     # *** common hyundai stuff ***
 

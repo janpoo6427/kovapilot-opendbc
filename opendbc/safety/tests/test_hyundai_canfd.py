@@ -10,6 +10,9 @@ from opendbc.car.hyundai.tests import test_hyundai as hyundai_car_tests
 from opendbc.car.hyundai.values import CAR, DBC
 from opendbc.car.structs import CarControl, CarState
 from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.crc import CRC16_XMODEM
+from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.spas_blinker import BLINKER_LEFT, BLINKER_RIGHT, SpasStock, create_spas_blinker_messages
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.vehicle_model import VehicleModel
@@ -2564,6 +2567,219 @@ class TestHyundaiCanfdLFASteeringStockAutoCruiseFlag(StockAutoCruiseBase, TestHy
         self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, ADAPTIVE_CRUISE_MAIN_BTN=1)))
         self.assertFalse(self._tx(_hda_btn(self.packer, bus=bus, LDA_BTN=1)))
       self.assertTrue(self.safety.safety_fwd_hook(0, 0x1CF) == 2)
+
+
+# *** KOVA steering.auto_blinker: SPAS1 / SPAS2 turn signal frames right after the parking ECU's own (CANFD_SPAS_BLINKER) ***
+SPAS_PERIOD_US = 20000  # the parking ECU sends SPAS1 / SPAS2 every 20 ms on the car bus (IONIQ 9 rlogs)
+SPAS_WINDOW_US = 10000  # panda passes a host frame this long after the stock frame (hyundai_canfd.h)
+SPAS_NAMES = ("SPAS1", "SPAS2")
+SPAS_ADDRS = {"SPAS1": 0x165, "SPAS2": 0x16A}
+
+
+def _spas_checksum(addr, dat):
+  crc = 0
+  for b in bytes(dat[2:]) + addr.to_bytes(2, "little"):
+    crc = ((crc << 8) ^ CRC16_XMODEM[(crc >> 8) ^ b]) & 0xFFFF
+  return crc ^ {24: 0x819D, 32: 0x9F5B}[len(dat)]
+
+
+class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
+  """Mixin for a camera SCC CAN-FD configuration with HyundaiSafetyFlags.CANFD_SPAS_BLINKER."""
+
+  def _spas(self, name, counter, bus=0, blinker=None, **values):
+    if name == "SPAS2" and blinker is not None:
+      values["BLINKER_CONTROL"] = blinker
+    return self.packer.make_can_msg_safety(name, bus, {"COUNTER": counter, **values})
+
+  def _spas_raw(self, name, counter, patch):
+    """A frame with bytes changed by patch(data) and a correct checksum."""
+    msg = self._spas(name, counter)
+    dat = bytearray(msg.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
+    patch(dat)
+    dat[:2] = _spas_checksum(SPAS_ADDRS[name], dat).to_bytes(2, "little")
+    return libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat))
+
+  def _stock(self, t_us, name, counter, bus=0):
+    self.safety.set_timer(t_us)
+    self._rx(self._spas(name, counter, bus=bus))
+
+  def _host(self, t_us, name, counter, blinker=3, msg=None):
+    self.safety.set_timer(t_us)
+    return self._tx(self._spas(name, counter, blinker=blinker) if msg is None else msg)
+
+  def test_spas_host_right_after_stock(self):
+    for name in SPAS_NAMES:
+      for blinker in ((3, 4, 0) if name == "SPAS2" else (None,)):
+        self.setUp()
+        for frame in range(1, 10):
+          t = frame * SPAS_PERIOD_US
+          self._stock(t, name, frame)
+          self.assertTrue(self._host(t + 3000, name, frame + 1, blinker), (name, blinker, frame))
+
+  def test_spas_host_window_10ms(self):
+    for name in SPAS_NAMES:
+      for delay, allowed in ((0, True), (SPAS_WINDOW_US, True), (SPAS_WINDOW_US + 1, False), (15000, False),
+                             (SPAS_PERIOD_US - 1, False)):
+        self.setUp()
+        self._stock(SPAS_PERIOD_US, name, 7)
+        self.assertEqual(self._host(SPAS_PERIOD_US + delay, name, 8), allowed, (name, delay))
+
+  def test_spas_one_host_frame_per_stock_frame(self):
+    for name in SPAS_NAMES:
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, name, 7)
+      self.assertTrue(self._host(SPAS_PERIOD_US + 2000, name, 8))
+      self.assertFalse(self._host(SPAS_PERIOD_US + 4000, name, 8))
+      self.assertFalse(self._host(SPAS_PERIOD_US + 5000, name, 9))
+      self._stock(2 * SPAS_PERIOD_US, name, 8)
+      self.assertTrue(self._host(2 * SPAS_PERIOD_US + 2000, name, 9))
+
+  def test_spas_counter_stock_plus_one(self):
+    for name in SPAS_NAMES:
+      for stock, host, allowed in ((7, 8, True), (7, 7, False), (7, 9, False), (7, 6, False), (255, 0, True), (255, 255, False)):
+        self.setUp()
+        self._stock(SPAS_PERIOD_US, name, stock)
+        self.assertEqual(self._host(SPAS_PERIOD_US + 2000, name, host), allowed, (name, stock, host))
+
+  def test_spas_needs_stock_frame(self):
+    for name in SPAS_NAMES:
+      self.setUp()
+      for counter in range(256):
+        self.assertFalse(self._host(SPAS_PERIOD_US + counter * 1000, name, counter))
+      # a stock frame on another bus does not count
+      self.setUp()
+      for bus in (1, 2):
+        self._stock(SPAS_PERIOD_US, name, 7, bus=bus)
+        self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8))
+
+  def test_spas_stock_bad_checksum_ignored(self):
+    for name in SPAS_NAMES:
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, name, 7)
+      bad = self._spas(name, 8)
+      dat = bytearray(bad.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
+      dat[0] ^= 0xFF
+      self.safety.set_timer(2 * SPAS_PERIOD_US)
+      self._rx(libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat)))
+      # the bad frame is not a stock frame: the 10 ms after the good one have passed, counter 9 is not next either
+      self.assertFalse(self._host(2 * SPAS_PERIOD_US + 2000, name, 9))
+      self.assertFalse(self._host(2 * SPAS_PERIOD_US + 2500, name, 8))
+
+  def test_spas_host_bad_checksum(self):
+    for name in SPAS_NAMES:
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, name, 7)
+      msg = self._spas(name, 8, blinker=3)
+      dat = bytearray(msg.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
+      dat[1] ^= 0x01
+      self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8, msg=libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat))))
+      # a rejected frame does not use the slot
+      self.assertTrue(self._host(SPAS_PERIOD_US + 3000, name, 8))
+
+  def test_spas_payload_only_blinker(self):
+    # SPAS2 byte 16 bits 5..7: 0, 3 left, 4 right only, nothing in its low bits
+    for blinker in range(8):
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+      self.assertEqual(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8, blinker), blinker in (0, 3, 4), blinker)
+    for low in (0x01, 0x10, 0x1F):
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+      msg = self._spas_raw("SPAS2", 8, lambda dat, low=low: dat.__setitem__(16, 0x60 | low))
+      self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8, msg=msg), low)
+    # any other byte must stay 0
+    for name, size in (("SPAS1", 24), ("SPAS2", 32)):
+      for index in range(3, size):
+        if name == "SPAS2" and index == 16:
+          continue
+        self.setUp()
+        self._stock(SPAS_PERIOD_US, name, 7)
+        msg = self._spas_raw(name, 8, lambda dat, index=index: dat.__setitem__(index, 0x01))
+        self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8, msg=msg), (name, index))
+    # SPAS1 has no turn signal field: byte 16 is like any other
+    self.setUp()
+    self._stock(SPAS_PERIOD_US, "SPAS1", 7)
+    msg = self._spas_raw("SPAS1", 8, lambda dat: dat.__setitem__(16, 0x60))
+    self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS1", 8, msg=msg))
+
+  def test_spas_frames_independent(self):
+    self._stock(SPAS_PERIOD_US, "SPAS1", 7)
+    self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8))
+    self._stock(SPAS_PERIOD_US + 1000, "SPAS2", 40)
+    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 41))
+    self.assertTrue(self._host(SPAS_PERIOD_US + 2500, "SPAS1", 8))
+
+  def test_spas_only_car_bus(self):
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    for bus in (1, 2):
+      self.assertFalse(self._tx(self._spas("SPAS2", 8, bus=bus, blinker=3)))
+    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8))
+
+  def test_spas_no_diagnostic_request(self):
+    # the parking ECU is never asked to go quiet (carrot sends 0x7B1 UDS)
+    for bus in (0, 1, 2):
+      for dat in (b"\x02\x10\x03\x00\x00\x00\x00\x00", b"\x03\x28\x83\x01\x00\x00\x00\x00", b"\x02\x3E\x80\x00\x00\x00\x00\x00"):
+        self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x7B1, bus, dat)))
+
+  def test_spas_stock_forwarded(self):
+    # the parking ECU's frames keep going to the camera as before
+    for addr in SPAS_ADDRS.values():
+      self.assertEqual(self.safety.safety_fwd_hook(0, addr), 2)
+
+  def test_spas_carcontroller_frames_allowed(self):
+    # the frames opendbc builds (spas_blinker.create_spas_blinker_messages) pass, the counter following the stock one
+    CP = CarInterface.get_non_essential_params("HYUNDAI_IONIQ_9")
+    CAN = CanBus(CP)
+    stock = SpasStock()
+    for frame, counter in enumerate((5, 6, 255, 0)):
+      t = (frame + 1) * SPAS_PERIOD_US
+      for name in SPAS_NAMES:
+        self._stock(t, name, counter)
+      stock.counter = {addr: counter for addr in stock.counter}
+      stock.new = {addr: True for addr in stock.new}
+      msgs = create_spas_blinker_messages(self.packer_cc, CAN, stock, BLINKER_LEFT if frame % 2 else BLINKER_RIGHT)
+      self.assertEqual(len(msgs), 2)
+      self.safety.set_timer(t + 4000)
+      for addr, dat, bus in msgs:
+        self.assertTrue(self._tx(libsafety_py.make_CANPacket(addr, bus, dat)), (frame, hex(addr)))
+
+  @property
+  def packer_cc(self):
+    from opendbc.can import CANPacker
+    return CANPacker("hyundai_canfd_generated")
+
+
+class TestHyundaiCanfdAngleSteeringSpasBlinker(HyundaiCanfdSpasBlinkerBase, TestHyundaiCanfdAngleSteering):
+  SAFETY_PARAM = TestHyundaiCanfdAngleSteering.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
+
+
+class TestHyundaiCanfdLFASteeringCameraSccSpasBlinker(HyundaiCanfdSpasBlinkerBase, TestHyundaiCanfdLFASteeringBase):
+  GAS_MSG = ("ACCELERATOR", "ACCELERATOR_PEDAL")
+  SCC_BUS = 2
+  EXTRA_SAFETY_PARAM = HyundaiSafetyFlags.EV_GAS | HyundaiSafetyFlags.CAMERA_SCC | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
+
+
+class SpasBlinkerBlockedBase(common.SafetyTest):
+  """Without the flag, or where the car bus is not bus 0, panda passes no SPAS frame even right after a stock one."""
+
+  def test_spas_blocked(self):
+    for name in SPAS_NAMES:
+      for bus in (0, 1, 2):
+        self.setUp()
+        self.safety.set_timer(SPAS_PERIOD_US)
+        self._rx(self.packer.make_can_msg_safety(name, bus, {"COUNTER": 7}))
+        self.safety.set_timer(SPAS_PERIOD_US + 2000)
+        for tx_bus in (0, 1, 2):
+          values = {"COUNTER": 8, **({"BLINKER_CONTROL": 3} if name == "SPAS2" else {})}
+          self.assertFalse(self._tx(self.packer.make_can_msg_safety(name, tx_bus, values)), (name, bus, tx_bus))
+
+
+class TestHyundaiCanfdAngleSteeringSpasBlinkerOff(SpasBlinkerBlockedBase, TestHyundaiCanfdAngleSteering):
+  pass
+
+
+class TestHyundaiCanfdLKASteeringSpasBlinkerIgnored(SpasBlinkerBlockedBase, TestHyundaiCanfdLKASteeringEV):
+  SAFETY_PARAM = TestHyundaiCanfdLKASteeringEV.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
 
 
 if __name__ == "__main__":

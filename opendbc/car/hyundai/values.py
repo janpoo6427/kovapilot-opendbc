@@ -73,6 +73,9 @@ class HyundaiSafetyFlags(IntFlag):
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
   CANFD_ANGLE_STEERING = 1024
+  # KOVA steering.auto_blinker: the turn signal request in SPAS1 0x165 / SPAS2 0x16A on the car bus right after the parking
+  # ECU's own frame (safety/modes/hyundai_canfd.h, opendbc/car/hyundai/spas_blinker.py). Set per session by kovapilot.
+  CANFD_SPAS_BLINKER = 2048
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
