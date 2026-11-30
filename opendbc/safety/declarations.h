@@ -263,6 +263,10 @@ void safety_alternative_experience(int alt_exp);
 // Pedal resume (Hyundai CAN FD with openpilot longitudinal): the driver releasing the brake or the
 // accelerator re-allows controls while the car reports cruise available, unless the driver pressed
 // CANCEL since the last SET/RES. Brake, CANCEL and cruise unavailable still exit controls at once.
+// With angle steering (camera SCC) it is also the automatic cruise MAIN start: panda follows the openpilot MAIN toggle
+// from the driver's own MAIN presses on the car bus; a press that turns it on while openpilot is not engaged allows
+// controls at its release like SET (brake released, cruise available, no other button in the press). A press that turns
+// it off, or any press while openpilot is engaged, exits controls at once.
 #define ALT_EXP_PEDAL_RESUME 2048U
 
 // Stock HDA sync (Hyundai CAN FD angle steering, camera SCC, openpilot longitudinal): the host may press only the
@@ -401,6 +405,9 @@ typedef struct {
   uint8_t hyundai_hda_press_copies;    // copies accepted in the current press
   uint8_t hyundai_hda_press_button;    // button byte (0x08 MAIN or 0x80 LFA) of the current press
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
+  bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)
+  bool hyundai_main_button_prev;       // the last driver CRUISE_BUTTONS frame had the MAIN bit
+  bool hyundai_main_on_press;          // the driver MAIN press in progress turns the openpilot MAIN on (MAIN start)
   bool hyundai_gas_seen;               // the accelerator was seen pressed since the safety mode was set
   uint32_t hyundai_gas_ts;             // last time the accelerator was seen pressed
   // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER), [0] SPAS1 0x165, [1] SPAS2 0x16A on the car bus

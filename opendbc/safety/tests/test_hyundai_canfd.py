@@ -1253,7 +1253,174 @@ class TestHyundaiCanfdAngleSteeringLong(HyundaiLongitudinalBase, TestHyundaiCanf
 
 
 class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, TestHyundaiCanfdAngleSteeringLong):
-  pass
+  """
+    The automatic cruise MAIN start (ALT_EXP_PEDAL_RESUME, angle steering, openpilot longitudinal): panda follows the
+    openpilot MAIN toggle (opendbc carstate driver_main_off) from the driver's own MAIN presses on the car bus, starting on.
+    A press that turns it on while openpilot is not engaged allows controls at its release; a press that turns it off,
+    or any press while openpilot is engaged, exits controls.
+  """
+  GAP = 3  # CRUISE_BUTTONS GAP_DIST
+
+  def _main_ready(self, alt_exp=ALTERNATIVE_EXPERIENCE.PEDAL_RESUME, engaged=False, acc_enable=0, safety_param=None, main_off=True):
+    self._pedal_resume(alt_exp, safety_param)
+    self.safety.safety_heartbeat(engaged)
+    self._rx(self._moving_msg(True))
+    self._rx(self._tcs_msg(0, acc_enable))
+    self._rx(self._button_msg(Buttons.NONE))
+    if main_off:
+      # the openpilot MAIN starts on (standby): the first driver press turns it off
+      self._main_press()
+      self.assertFalse(self.safety.get_controls_allowed())
+
+  def _cam_main(self, on):
+    self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC_CONTROL", 2, {"MainMode_ACC": int(on)})))
+
+  def _main_press(self, frames=3, buttons=Buttons.NONE, lfa_button=0):
+    # a driver MAIN press is 3 CRUISE_BUTTONS frames 20 ms apart (rlog 7a4/7a5), then the idle frame
+    for _ in range(frames):
+      self._rx(self._button_msg(buttons, main_button=1, lfa_button=lfa_button))
+      self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+
+  def tearDown(self):
+    self.safety.safety_heartbeat(False)
+    super().tearDown()
+
+  def test_main_cruise_on_press_allows_at_release(self):
+    for moving in (True, False):
+      for frames in (1, 3, 10):
+        self._main_ready()
+        self._rx(self._moving_msg(moving))
+        self._main_press(frames)
+        self.assertTrue(self.safety.get_controls_allowed())
+        # only at the release frame
+        self.safety.set_controls_allowed(False)
+        for _ in range(10):
+          self._rx(self._button_msg(Buttons.NONE))
+        self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_toggle_starts_on(self):
+    # after the safety mode is set the openpilot MAIN is on (standby): the first press turns it off and exits controls,
+    # the second turns it on, the third off again
+    self._main_ready(main_off=False)
+    self.safety.set_controls_allowed(True)
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._main_press()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_camera_main_does_not_matter(self):
+    # the camera is kept in HDA: its MAIN does not tell the openpilot MAIN
+    for cam_main in (False, True):
+      self._main_ready()
+      self._cam_main(cam_main)
+      self._main_press()
+      self.assertTrue(self.safety.get_controls_allowed())
+      self._cam_main(not cam_main)
+      self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_engaged_is_off(self):
+    # openpilot engaged (heartbeat): the press is a MAIN off, also when the panda toggle says off
+    for main_off in (False, True):
+      self._main_ready(engaged=True, main_off=main_off)
+      self.safety.set_controls_allowed(True)
+      self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      self.assertFalse(self.safety.get_controls_allowed())
+      self._rx(self._button_msg(Buttons.NONE))
+      self.assertFalse(self.safety.get_controls_allowed())
+      # the next press with openpilot disengaged turns it on again
+      self.safety.safety_heartbeat(False)
+      self._main_press()
+      self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_main_cruise_off_wins_while_allowed_by_pedal(self):
+    # standby (MAIN on): controls allowed by a pedal moment, the MAIN press turns it off and exits them
+    self._main_ready(main_off=False)
+    self._gas_tap()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_not_while_braking(self):
+    for brake_at in ("press", "release", "held"):
+      self._main_ready()
+      if brake_at == "held":
+        self._rx(self._tcs_msg(1))
+      self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      if brake_at == "press":
+        self._rx(self._tcs_msg(1))
+        self._rx(self._tcs_msg(0))  # a brake release is a pedal moment of its own
+        self.safety.set_controls_allowed(False)
+      if brake_at == "release":
+        self._rx(self._tcs_msg(1))
+      self._rx(self._button_msg(Buttons.NONE))
+      self.assertEqual(brake_at == "press", self.safety.get_controls_allowed())
+
+  def test_main_cruise_cruise_unavailable(self):
+    self._main_ready(acc_enable=1)
+    self._main_press()
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_other_button_in_press(self):
+    for buttons, lfa in ((self.GAP, 0), (Buttons.CANCEL, 0), (Buttons.NONE, 1)):
+      for at in ("first", "last"):
+        self._main_ready()
+        self._rx(self._button_msg(buttons if at == "first" else Buttons.NONE, main_button=1, lfa_button=lfa if at == "first" else 0))
+        self._rx(self._button_msg(buttons if at == "last" else Buttons.NONE, main_button=1, lfa_button=lfa if at == "last" else 0))
+        self._rx(self._button_msg(Buttons.NONE))
+        self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_copy_alone_does_not_toggle(self):
+    # host copies go to the camera bus: neither the accepted copy nor a frame seen on the camera bus allows controls
+    # or turns the panda toggle
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.PEDAL_RESUME, ALTERNATIVE_EXPERIENCE.PEDAL_RESUME | ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC):
+      self._main_ready(alt_exp)
+      for t_us in (0, 20000, 40000):
+        self.safety.set_timer(t_us)
+        self._tx(_hda_btn(self.packer, ADAPTIVE_CRUISE_MAIN_BTN=1))
+      self._tx(_hda_btn(self.packer))
+      self.assertFalse(self.safety.get_controls_allowed())
+      for _ in range(3):
+        self._rx(_hda_btn(self.packer, bus=2, ADAPTIVE_CRUISE_MAIN_BTN=1))
+      self._rx(_hda_btn(self.packer, bus=2))
+      self.assertFalse(self.safety.get_controls_allowed())
+      # the driver press still turns it on afterwards
+      self._main_press()
+      self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_main_cruise_needs_flag(self):
+    # without the automatic cruise flag the MAIN press neither allows nor exits controls (unchanged)
+    for alt_exp in (ALTERNATIVE_EXPERIENCE.DEFAULT, ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC,
+                    ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE):
+      self._main_ready(alt_exp, main_off=False)
+      for _ in range(2):
+        self._main_press()
+        self.assertFalse(self.safety.get_controls_allowed())
+      self.safety.set_controls_allowed(True)
+      for _ in range(2):
+        self._main_press_held_allowed()
+
+  def _main_press_held_allowed(self):
+    for _ in range(3):
+      self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_main_cruise_needs_longitudinal(self):
+    self._main_ready(safety_param=self.SAFETY_PARAM & ~HyundaiSafetyFlags.LONG, main_off=False)
+    for _ in range(2):
+      self._main_press()
+      self.assertFalse(self.safety.get_controls_allowed())
 
 
 # Tests longitudinal for ICE, hybrid, EV cars with LFA steering
@@ -1320,6 +1487,20 @@ class TestHyundaiCanfdLFASteeringLongPedalResume(HyundaiCanfdPedalResumeBase, Te
     super().setUpClass()
     if cls.__name__ == "TestHyundaiCanfdLFASteeringLongPedalResume":
       raise unittest.SkipTest
+
+  def test_main_cruise_needs_angle_steering(self):
+    # the MAIN start is for angle steering (camera SCC) cars only: here a MAIN press neither allows nor exits controls
+    self._rx(self._tcs_msg(0))
+    for _ in range(2):
+      for _ in range(3):
+        self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      self._rx(self._button_msg(Buttons.NONE))
+      self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_controls_allowed(True)
+    for _ in range(2):
+      self._rx(self._button_msg(Buttons.NONE, main_button=1))
+      self._rx(self._button_msg(Buttons.NONE))
+      self.assertTrue(self.safety.get_controls_allowed())
 
 
 HYUNDAI_HDA_PRESS_HOLD_US = 40000  # hyundai_canfd.h HYUNDAI_CANFD_HDA_PRESS_HOLD_US

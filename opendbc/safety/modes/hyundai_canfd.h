@@ -320,6 +320,43 @@ static void hyundai_canfd_pedal_resume(bool pedal_edge) {
   }
 }
 
+// ALT_EXP_PEDAL_RESUME (automatic cruise) on angle steering with openpilot longitudinal: the MAIN start. On the Ioniq 9
+// the stock cruise engages with the driver MAIN press alone (rlog 7a4, 2026-11-29); with openpilot longitudinal the
+// same press starts openpilot cruise (janpoo 11/29 19:50). The driver MAIN press toggles the openpilot MAIN whatever the
+// camera MAIN shows (opendbc carstate driver_main_off since f493d05a, like carrot and sunnypilot; the camera is kept in
+// HDA, so its MAIN no longer tells the openpilot MAIN). Panda keeps the same toggle from the driver's own frames on the
+// car bus, starting on like the host; host copies go to the camera bus and are never seen here.
+// A press while openpilot is engaged (heartbeat) is always a MAIN off. A press that turns the MAIN off exits controls at
+// once (the driver MAIN off always wins). A press that turns it on while openpilot is not engaged allows controls at
+// its release like SET, with the brake released, cruise available and no other cruise or LFA button in the press.
+// If the two toggles ever differ, the next press while engaged lines them up again; a disagreeing press allows
+// nothing the host does not ask for (heartbeat check), or the host start gets no authority and waits.
+// (angle steering is only set up with camera SCC and the standard buttons, see hyundai_canfd_init; the same cars as the
+// host driver_main_off_supported)
+static bool hyundai_canfd_main_cruise_enabled(void) {
+  return hyundai_canfd_pedal_resume_enabled() && safety_setup.hyundai_canfd_angle_steering;
+}
+
+static void hyundai_canfd_main_cruise(const bool main_button, const uint8_t cruise_button, const bool lfa_button) {
+  if (main_button && !safety.hyundai_main_button_prev) {
+    safety.hyundai_driver_main_off = safety.heartbeat_engaged || !safety.hyundai_driver_main_off;
+    if (safety.hyundai_driver_main_off) {
+      safety.controls_allowed = false;
+    }
+    safety.hyundai_main_on_press = !safety.hyundai_driver_main_off;
+  }
+  if ((cruise_button != 0U) || lfa_button) {
+    safety.hyundai_main_on_press = false;
+  }
+  if (!main_button && safety.hyundai_main_button_prev) {
+    if (safety.hyundai_main_on_press && safety.acc_main_on && !safety.brake_pressed) {
+      safety.controls_allowed = true;
+    }
+    safety.hyundai_main_on_press = false;
+  }
+  safety.hyundai_main_button_prev = main_button;
+}
+
 // Without control authority the host may still show the openpilot cruise as ready on the cluster: the copy must be
 // the held stock camera frame with only the display bits below changed, and those icons only hidden or gray (0 or 1),
 // so warnings, sounds and every other camera signal stay stock and nothing looks engaged.
@@ -450,6 +487,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     }
     const uint8_t cruise_button_prev = safety.cruise_button_prev;
     hyundai_common_cruise_buttons_check(cruise_button, main_button);
+    if (hyundai_canfd_main_cruise_enabled()) {
+      hyundai_canfd_main_cruise(main_button, cruise_button, lfa_button);
+    }
     if (hyundai_canfd_pedal_resume_enabled()) {
       if (cruise_button == HYUNDAI_BTN_CANCEL) {
         safety.hyundai_pedal_resume_blocked = true;
