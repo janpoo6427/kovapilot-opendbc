@@ -222,8 +222,7 @@ class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
       self._gas_tap()
       self.assertFalse(self.safety.get_controls_allowed())
       # the main and LFA buttons do not clear the block
-      self._rx(self._button_msg(Buttons.NONE, main_button=1, lfa_button=1))
-      self._rx(self._button_msg(Buttons.NONE))
+      self._main_button_tap(lfa_button=1)
       self._brake_tap()
       self.assertFalse(self.safety.get_controls_allowed())
       # CANCEL straight to SET/RES and held: not yet a SET/RES release
@@ -238,9 +237,13 @@ class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
       self._brake_tap()
       self.assertTrue(self.safety.get_controls_allowed())
 
-  def test_pedal_resume_main_button_does_not_block(self):
-    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+  def _main_button_tap(self, lfa_button=0):
+    # one driver MAIN press (optionally with the LFA button)
+    self._rx(self._button_msg(Buttons.NONE, main_button=1, lfa_button=lfa_button))
     self._rx(self._button_msg(Buttons.NONE))
+
+  def test_pedal_resume_main_button_does_not_block(self):
+    self._main_button_tap()
     self._brake_tap()
     self.assertTrue(self.safety.get_controls_allowed())
 
@@ -1286,6 +1289,13 @@ class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, 
     self.safety.safety_heartbeat(False)
     super().tearDown()
 
+  def _main_button_tap(self, lfa_button=0):
+    # KOVA 11/30: here a press turns the openpilot MAIN off and pedal resume waits (test_main_cruise_off_refuses_resume_moments);
+    # the second press turns it on again, so the inherited pedal resume tests still check that the MAIN button neither
+    # blocks pedal resume nor clears the CANCEL block
+    for _ in range(2):
+      super()._main_button_tap(lfa_button)
+
   def test_main_cruise_on_press_allows_at_release(self):
     for moving in (True, False):
       for frames in (1, 3, 10):
@@ -1415,6 +1425,111 @@ class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, 
       self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self._button_msg(Buttons.NONE))
     self.assertTrue(self.safety.get_controls_allowed())
+
+  # KOVA 11/30 (janpoo 14:13): the moments that re-allow controls with the openpilot MAIN on (standby)
+  RESUME_MOMENTS = ("gas_press", "gas_held", "gas_release", "brake_release", "set", "resume")
+
+  def _resume_moment(self, moment):
+    # the frames of one moment; returns controls_allowed after each frame (frames are made after the setup press, in order:
+    # the packer counts the message counter when a frame is made)
+    if moment == "gas_release":
+      # released after a press held while controls were not allowed
+      self._rx(self._user_gas_msg(1))
+      self.safety.set_controls_allowed(False)
+    if moment == "gas_press":
+      frames = [self._user_gas_msg(1)]
+    elif moment == "gas_held":
+      frames = [self._user_gas_msg(1) for _ in range(10)]
+    elif moment == "gas_release":
+      frames = [self._user_gas_msg(0)]
+    elif moment == "brake_release":
+      frames = [self._tcs_msg(1), self._tcs_msg(0)]
+    else:
+      frames = [self._button_msg(Buttons.SET if moment == "set" else Buttons.RESUME), self._button_msg(Buttons.NONE)]
+    allowed = []
+    for msg in frames:
+      self._rx(msg)
+      allowed.append(self.safety.get_controls_allowed())
+    if moment.startswith("gas"):
+      self._rx(self._user_gas_msg(0))  # the accelerator ends released
+    return allowed
+
+  def test_main_cruise_off_refuses_resume_moments(self):
+    # the driver turned the openpilot MAIN off: no pedal moment and no SET or RES release allows controls,
+    # the MAIN press that turns it on again does, and then the same moments allow again
+    for moment in self.RESUME_MOMENTS:
+      self._main_ready()
+      allowed = self._resume_moment(moment)
+      self.assertFalse(any(allowed), moment)
+      self.assertFalse(self.safety.get_controls_allowed(), moment)
+      self._main_press()
+      self.assertTrue(self.safety.get_controls_allowed(), moment)
+      self.safety.set_controls_allowed(False)
+      self.assertTrue(self._resume_moment(moment)[-1], moment)
+
+  def test_main_cruise_off_while_gas_held(self):
+    # MAIN off with the accelerator held: the held pedal does not allow controls again
+    self._main_ready(main_off=False)
+    self._rx(self._user_gas_msg(1))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    for _ in range(10):
+      self._rx(self._button_msg(Buttons.NONE))
+      self._rx(self._user_gas_msg(1))
+      self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._user_gas_msg(0))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_off_clears_controls_on_buttons(self):
+    # with the MAIN off no cruise button frame keeps controls allowed
+    self._main_ready()
+    self.safety.set_controls_allowed(True)
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_standby_after_ignition_allows_resume_moments(self):
+    # the openpilot MAIN starts on (standby) after the safety mode is set: the moments allow as before
+    for moment in self.RESUME_MOMENTS:
+      self._main_ready(main_off=False)
+      self.assertTrue(self._resume_moment(moment)[-1], moment)
+
+  def test_main_cruise_off_keeps_always_on_lateral(self):
+    # always-on lateral keeps steering while the driver turns the openpilot MAIN off and back on
+    alt_exp = ALTERNATIVE_EXPERIENCE.PEDAL_RESUME | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL
+    self._main_ready(alt_exp, main_off=False)
+    self._gas_tap()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_lateral_engaged())
+    self._main_press()
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_lateral_engaged())
+    self.assertTrue(self._lateral_cmd_allowed())
+    for moment in self.RESUME_MOMENTS:
+      self.assertFalse(any(self._resume_moment(moment)), moment)
+      self.assertFalse(self.safety.get_controls_allowed(), moment)
+      self.assertTrue(self.safety.get_lateral_engaged(), moment)
+      self.assertTrue(self._lateral_cmd_allowed(), moment)
+    self._rx(self._tcs_msg(1))
+    self.assertTrue(self._lateral_cmd_allowed())
+    self._rx(self._tcs_msg(0))
+    self._main_press()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self._lateral_cmd_allowed())
+
+  def test_main_cruise_off_lfa_still_engages_lateral(self):
+    # with the MAIN off from the start the LFA button still turns always-on lateral on, without cruise controls
+    alt_exp = ALTERNATIVE_EXPERIENCE.PEDAL_RESUME | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL
+    self._main_ready(alt_exp)
+    self.assertFalse(self.safety.get_lateral_engaged())
+    self._gas_tap()
+    self.assertFalse(self.safety.get_lateral_engaged())
+    self.assertFalse(self._lateral_cmd_allowed())
+    self._rx(self._button_msg(Buttons.NONE, lfa_button=1))
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_lateral_engaged())
+    self.assertTrue(self._lateral_cmd_allowed())
 
   def test_main_cruise_needs_longitudinal(self):
     self._main_ready(safety_param=self.SAFETY_PARAM & ~HyundaiSafetyFlags.LONG, main_off=False)

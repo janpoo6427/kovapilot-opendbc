@@ -312,14 +312,6 @@ static bool hyundai_canfd_pedal_resume_enabled(void) {
          ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_PEDAL_RESUME) != 0U);
 }
 
-// ALT_EXP_PEDAL_RESUME: the driver's own pedal input seen here on the car bus, a brake release or
-// an accelerator press, hold or release, re-allows controls while cruise is available. The host decides whether to engage.
-static void hyundai_canfd_pedal_resume(bool pedal_edge) {
-  if (pedal_edge && safety.acc_main_on && !safety.hyundai_pedal_resume_blocked && !safety.brake_pressed) {
-    safety.controls_allowed = true;
-  }
-}
-
 // ALT_EXP_PEDAL_RESUME (automatic cruise) on angle steering with openpilot longitudinal: the MAIN start. On the Ioniq 9
 // the stock cruise engages with the driver MAIN press alone (rlog 7a4, 2026-11-29); with openpilot longitudinal the
 // same press starts openpilot cruise (janpoo 11/29 19:50). The driver MAIN press toggles the openpilot MAIN whatever the
@@ -335,6 +327,27 @@ static void hyundai_canfd_pedal_resume(bool pedal_edge) {
 // host driver_main_off_supported)
 static bool hyundai_canfd_main_cruise_enabled(void) {
   return hyundai_canfd_pedal_resume_enabled() && safety_setup.hyundai_canfd_angle_steering;
+}
+
+// The openpilot MAIN turned off by the driver (the MAIN start toggle above). KOVA 11/30 (janpoo 14:13: the driver turned
+// it off, so it does not come on again by itself): while it is off neither a pedal moment nor the SET or RES release
+// allows controls, like the host (carstate driver_main_off makes cruiseState.available false, so the host never engages
+// then; before, panda allowed controls on those moments and only the heartbeat check took them back). Only the driver MAIN
+// press that turns it on again allows (at its release), then pedal resume and SET/RES work as before. Always-on lateral
+// keeps its own driver engagement (lateral_engaged, see lateral_controls_allowed): the steering stays while the MAIN is
+// off, and the LFA button still turns it on there.
+static bool hyundai_canfd_driver_main_off(void) {
+  return hyundai_canfd_main_cruise_enabled() && safety.hyundai_driver_main_off;
+}
+
+// ALT_EXP_PEDAL_RESUME: the driver's own pedal input seen here on the car bus, a brake release or
+// an accelerator press, hold or release, re-allows controls while cruise is available and the driver did not turn the
+// openpilot MAIN off (hyundai_canfd_driver_main_off). The host decides whether to engage.
+static void hyundai_canfd_pedal_resume(bool pedal_edge) {
+  if (pedal_edge && safety.acc_main_on && !safety.hyundai_pedal_resume_blocked && !safety.brake_pressed &&
+      !hyundai_canfd_driver_main_off()) {
+    safety.controls_allowed = true;
+  }
 }
 
 static void hyundai_canfd_main_cruise(const bool main_button, const uint8_t cruise_button, const bool lfa_button) {
@@ -487,6 +500,10 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     }
     const uint8_t cruise_button_prev = safety.cruise_button_prev;
     hyundai_common_cruise_buttons_check(cruise_button, main_button);
+    // the SET or RES release allows nothing while the driver turned the openpilot MAIN off (hyundai_canfd_driver_main_off)
+    if (hyundai_canfd_driver_main_off()) {
+      safety.controls_allowed = false;
+    }
     if (hyundai_canfd_main_cruise_enabled()) {
       hyundai_canfd_main_cruise(main_button, cruise_button, lfa_button);
     }
