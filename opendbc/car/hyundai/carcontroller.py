@@ -49,6 +49,28 @@ ANGLE_SAFETY_MARGIN = 0.5  # deg
 # Only a driver who turns the wheel past the command limit plus the measured error ends active control.
 ANGLE_ACTIVE_MEASURED_MAX = ANGLE_ACTIVE_COMMAND_MAX + ANGLE_MAX_MEASURED_ERROR
 ANGLE_ENGAGE_GRACE_FRAMES = 50
+# KOVA kova_mdpsrel_1130 (janpoo 11/30 22:12 "1.A 2.A"): openpilot lets go of the wheel before and when the MDPS faults.
+# IONIQ 9 drive 7ba segment 2: the driver turned the wheel at 384 deg/s (5.0 km/h, driver torque 438) and at 324 deg/s
+# (18.9 km/h, 390) while openpilot held it, the MDPS reported an external fault (ADAS_AciFltSig_Lv2 = 2) and the camera
+# showed the ADAS check message, 0.2 s and 4.9 s; the fault cleared 0.12 s after openpilot let go.
+# kova_mdpsrel3_1130 (janpoo 11/30 23:24 "as long as no fault comes"): thresholds from the replay of that segment.
+# The wheel passed 150 deg/s 0.33 s (5.1 km/h, torque 382) and 0.22 s (18.1 km/h, 366) before the two faults, 200 deg/s
+# only 0.28 s and 0.17 s before. Up to 367 driver torque below 64 deg/s (144.8 to 153 s, 3.0 to 10.2 km/h) gave no fault
+# and stays held. The first fault came at 4.9 to 5.4 km/h in the second before it, so the range starts at 0; it ends at
+# 25 km/h, 6 km/h above the second one.
+ANGLE_RELEASE_SPEED_RANGE = (0.0, 25.0 * CV.KPH_TO_MS)
+ANGLE_RELEASE_RATE = 150.0  # deg/s
+ANGLE_RELEASE_TORQUE = 250.0  # driver torque (MDPS_StrTqSnsrVal)
+# the fast turn ends once the wheel is slower and the hands are lighter than these
+ANGLE_RELEASE_END_RATE = 50.0  # deg/s
+ANGLE_RELEASE_END_TORQUE = 100.0
+# MDPS_ADASAciActvSta_Lv2 2 "ACTIVE", MDPS_ADAS_AciFltSig_Lv2 bit 1 "Fault Except MDPS" (values 2, 3, 6, 7)
+MDPS_LV2_ACTIVE = 2
+MDPS_LV2_EXTERNAL_FAULT_BIT = 0x2
+# KOVA kova_mdpsrel_1130 (janpoo 11/30 22:14 "B"): an external-only fault that began while openpilot steered reaches the
+# camera as no fault this many frames at most; panda allows 0.5 s (HYUNDAI_CANFD_EXT_FAULT_HIDE_US), the host stops
+# earlier so a late host frame is not blocked.
+CAMERA_MDPS_FAULT_HIDE_FRAMES = 45
 # Torque reduction gain recovery: floor to ceiling in 0.5 s, slower when the driver steers again soon
 ANGLE_GAIN_DOWN_RATE = 0.014  # per frame
 ANGLE_GAIN_RECOVERY_TIME = 0.5  # s
@@ -82,7 +104,51 @@ def update_hyundai_angle_engage(lateral_authorized, engage_frames):
   return engage_frames >= ANGLE_ENGAGE_GRACE_FRAMES, engage_frames
 
 
-# The driver's torque never releases angle control. It lowers the MDPS torque ceiling
+class HyundaiAngleRelease:
+  """One state for letting go of the wheel. openpilot lets go while any of these holds:
+  - the driver turns the wheel fast and hard at low speed (ANGLE_RELEASE_SPEED_RANGE, faster than ANGLE_RELEASE_RATE with
+    more driver torque than ANGLE_RELEASE_TORQUE); the turn lasts until the wheel is slower than ANGLE_RELEASE_END_RATE
+    with less driver torque than ANGLE_RELEASE_END_TORQUE, at any speed,
+  - the MDPS reports an external fault (MDPS_LV2_EXTERNAL_FAULT_BIT),
+  - the MDPS stops accepting the commands (its Lv2 state leaves ACTIVE) while openpilot steers.
+  It holds again through the engage grace (ANGLE_ENGAGE_GRACE_FRAMES, 0.5 s) after none is left, also with always-on
+  lateral. The driver torque alone still only lowers the torque ceiling.
+  hide_fault: an external-only fault (2) that began while openpilot steered goes to the camera as no fault for its first
+  CAMERA_MDPS_FAULT_HIDE_FRAMES, and unchanged after that."""
+
+  def __init__(self):
+    self.driver_turn = False
+    self.mdps_accepted = False
+    self.fault_frames = 0
+    self.fault_hideable = False
+    self.hide_fault = False
+    self.release = False
+
+  def update(self, v_ego, steering_rate, steering_torque, mdps_fault, mdps_state, steering):
+    """steering: openpilot held the wheel in the last frame. Returns whether to let go in this frame."""
+    fast_turn = abs(steering_rate) > ANGLE_RELEASE_RATE and abs(steering_torque) > ANGLE_RELEASE_TORQUE
+    if fast_turn and ANGLE_RELEASE_SPEED_RANGE[0] <= v_ego <= ANGLE_RELEASE_SPEED_RANGE[1]:
+      self.driver_turn = True
+    elif abs(steering_rate) < ANGLE_RELEASE_END_RATE and abs(steering_torque) < ANGLE_RELEASE_END_TORQUE:
+      self.driver_turn = False
+
+    mdps_dropped = steering and self.mdps_accepted and mdps_state != MDPS_LV2_ACTIVE
+    self.mdps_accepted = steering and mdps_state == MDPS_LV2_ACTIVE
+
+    if mdps_fault == hyundaicanfd.MDPS_LV2_EXTERNAL_FAULT:
+      if self.fault_frames == 0:
+        self.fault_hideable = steering
+      self.fault_frames += 1
+    else:
+      self.fault_frames = 0
+      self.fault_hideable = False
+    self.hide_fault = self.fault_hideable and self.fault_frames <= CAMERA_MDPS_FAULT_HIDE_FRAMES
+
+    self.release = self.driver_turn or bool(mdps_fault & MDPS_LV2_EXTERNAL_FAULT_BIT) or mdps_dropped
+    return self.release
+
+
+# The driver's torque alone never releases angle control (a fast low speed turn does, HyundaiAngleRelease). It lowers the MDPS torque ceiling
 # (ADAS_ACIAnglTqRedcGainVal) so the driver can overpower the MDPS, and the ceiling comes back after.
 # Torque reduction gain curve from sunnypilot hkg-angle-steering-2025 compute_torque_reduction_gain (MIT).
 # Recovery time from carrot 47b1d34 carcontroller.py (MIT), without its model uncertainty term.
@@ -273,6 +339,7 @@ class CarController(CarControllerBase):
     self.angle_gain_recovery = HyundaiAngleGainRecovery()
     self.angle_active = False
     self.angle_engage_frames = 0
+    self.angle_release = HyundaiAngleRelease()
     self.ccnc_161_nanos_last = 0
     self.lfa_stock_nanos_last = 0
     self.nav_road_nanos_last = 0
@@ -324,7 +391,13 @@ class CarController(CarControllerBase):
     if angle_steering:
       lateral_authorized = hyundai_angle_lateral_authorized(CC.latActive, self.CP.openpilotLongitudinalControl,
                                                             CS.out.cruiseState.enabled, self.always_on_lateral)
-      angle_engage_ready, self.angle_engage_frames = update_hyundai_angle_engage(lateral_authorized, self.angle_engage_frames)
+      # KOVA kova_mdpsrel_1130: a fast low speed driver turn or an MDPS fault lets go of the wheel, and holding comes back
+      # through the same engage grace (HyundaiAngleRelease)
+      angle_release = self.angle_release.update(CS.out.vEgoRaw, CS.out.steeringRateDeg, CS.out.steeringTorque,
+                                                getattr(CS, "mdps_lv2_fault", 0), getattr(CS, "mdps_lv2_state", 0),
+                                                self.angle_active)
+      angle_engage_ready, self.angle_engage_frames = update_hyundai_angle_engage(lateral_authorized and not angle_release,
+                                                                                 self.angle_engage_frames)
       # driver torque and steeringPressed only lower the torque ceiling, they do not release control
       authority_allowed = angle_engage_ready
       recovery_time = self.angle_gain_recovery.update(lateral_authorized, CS.out.steeringPressed, self.angle_gain, CS.out.vEgoRaw)
@@ -464,7 +537,8 @@ class CarController(CarControllerBase):
     if angle_steering:
       can_sends.append(hyundaicanfd.create_angle_steering(self.packer, self.CAN, self.frame, self.angle_active,
                                                           self.apply_angle_last, self.angle_torque_reduction_gain, CS.lfa_alt))
-      can_sends.append(hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt))
+      can_sends.append(hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt,
+                                                             self.angle_release.hide_fault))
       # While openpilot steers, send one copy of each new stock CCNC_0x161 frame with the camera hands-on warning
       # removed and the cluster LFA icon green (also with always-on lateral, see lateral_hud_enabled).
       # With openpilot longitudinal, the copy shows the openpilot cruise state instead of the stock camera one:

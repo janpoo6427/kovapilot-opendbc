@@ -95,6 +95,10 @@ class CarState(CarStateBase):
     self.driver_main_off = False
     self.lfa_alt = {}
     self.mdps = {}
+    # KOVA kova_mdpsrel_1130: MDPS angle control fault (MDPS_ADAS_AciFltSig_Lv2) and state (MDPS_ADASAciActvSta_Lv2),
+    # read by the angle controller to let go of the wheel (carcontroller.HyundaiAngleRelease)
+    self.mdps_lv2_fault = 0
+    self.mdps_lv2_state = 0
     self.ccnc_161 = {}
     self.ccnc_161_nanos = 0
     self.lfa_stock = {}
@@ -408,6 +412,8 @@ class CarState(CarStateBase):
     if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
       self.lfa_alt = copy.copy(cp_cam.vl["LFA_ALT"])
       self.mdps = copy.copy(cp.vl["MDPS"])
+      self.mdps_lv2_fault = int(self.mdps["MDPS_ADAS_AciFltSig_Lv2"])
+      self.mdps_lv2_state = int(self.mdps["MDPS_ADASAciActvSta_Lv2"])
       self.ccnc_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.ccnc_161_nanos = cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"]
       # KOVA: stock camera LFA (hands-off warning) and the car's navigation road info, copied (stock_hda_road.py)

@@ -382,6 +382,9 @@ typedef struct {
   uint8_t hyundai_angle_mdps_tx_counter;
   bool hyundai_angle_mdps_tx_counter_valid;
   bool hyundai_angle_mdps_fault;  // last MDPS frame had an invalid angle or an MDPS fault
+  bool hyundai_angle_steer_active;        // the last accepted LFA_ALT (0xCB) command was active (state 2)
+  bool hyundai_angle_ext_fault_hideable;  // the current MDPS external-only fault (Lv2 = 2) began while openpilot steered
+  uint32_t hyundai_angle_ext_fault_ts;    // first MDPS frame of the current external-only fault
   bool hyundai_ccnc_host_seen;      // host sent a valid CCNC_0x161 copy and has not fallen behind since
   uint32_t hyundai_ccnc_host_ts;    // last valid host CCNC_0x161 copy
   bool hyundai_ccnc_stock_pending;  // the last stock CCNC_0x161 was held back and waits for its host copy

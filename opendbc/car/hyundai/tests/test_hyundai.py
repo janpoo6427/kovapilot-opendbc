@@ -427,6 +427,93 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
     self.assertFalse(ready)
     self.assertEqual(frames, 0)
 
+  # *** KOVA kova_mdpsrel_1130: let go of the wheel on a fast low speed driver turn and on an MDPS fault ***
+
+  @staticmethod
+  def _mdps_release_step(controller, CS, CC, rate=0.0, torque=0.0, fault=0, state=2):
+    CS.out.steeringRateDeg = rate
+    CS.out.steeringTorque = torque
+    CS.out.steeringPressed = abs(torque) > 150
+    CS.out.steeringAngleDeg = controller.apply_angle_last
+    CS.mdps = CS.mdps | {"MDPS_ADAS_AciFltSig_Lv2": fault, "MDPS_ADASAciActvSta_Lv2": state}
+    CS.mdps_lv2_fault = fault
+    CS.mdps_lv2_state = state
+    CC.actuators.steeringAngleDeg = 0.0
+    _, msgs = controller.update(CC.as_reader(), CS, 0)
+    lfa = next(dat for address, dat, _ in msgs if address == 0xCB)
+    mirror = next(dat for address, dat, bus in msgs if address == 0xEA and bus == controller.CAN.CAM)
+    return (lfa[3] >> 4) == 2, (mirror[18] >> 4) & 0x7
+
+  def _mdps_release_controller(self, speed_kph):
+    controller, CS, CC = self._angle_controller(speed_kph / 3.6)
+    for _ in range(60):
+      active, _ = self._mdps_release_step(controller, CS, CC)
+    self.assertTrue(active)
+    return controller, CS, CC
+
+  def _assert_holds_after_half_second(self, controller, CS, CC, **step):
+    for frame in range(49):
+      active, _ = self._mdps_release_step(controller, CS, CC, **step)
+      self.assertFalse(active, frame)
+    active, _ = self._mdps_release_step(controller, CS, CC, **step)
+    self.assertTrue(active)
+
+  def test_angle_fast_driver_turn_lets_go(self):
+    # 7ba segment 2: 384 deg/s with 438 driver torque at 5.0 km/h, 324 deg/s with 390 at 18.9 km/h; the replay
+    # (kova_mdpsrel3_1130) sets the release at 150 deg/s and 250 torque from 0 to 25 km/h
+    for sign in (1, -1):
+      for speed_kph in (1.0, 5.0, 10.0, 18.9, 24.5):
+        controller, CS, CC = self._mdps_release_controller(speed_kph)
+        active, _ = self._mdps_release_step(controller, CS, CC, rate=sign * 160.0, torque=sign * 260.0)
+        self.assertFalse(active, speed_kph)
+        # the wheel slows down but the hands are still on it, or it is still fast: still let go
+        for rate, torque in ((sign * 100.0, sign * 50.0), (sign * 30.0, sign * 150.0), (sign * 300.0, 0.0)):
+          for _ in range(100):
+            active, _ = self._mdps_release_step(controller, CS, CC, rate=rate, torque=torque)
+            self.assertFalse(active)
+        # slow and light: holds again 0.5 s later
+        self._assert_holds_after_half_second(controller, CS, CC, rate=sign * 30.0, torque=sign * 50.0)
+
+  def test_angle_fast_driver_turn_keeps_hold_outside_the_case(self):
+    # above 25 km/h, a slower wheel or lighter hands: openpilot keeps the wheel (torque ceiling only). 7ba segment 2
+    # 144.8 to 153 s: up to 367 driver torque below 64 deg/s gave no fault
+    for speed_kph, rate, torque in ((30.0, 300.0, 350.0), (10.0, 140.0, 400.0), (10.0, 64.0, 367.0), (10.0, 300.0, 240.0)):
+      controller, CS, CC = self._mdps_release_controller(speed_kph)
+      for _ in range(100):
+        active, _ = self._mdps_release_step(controller, CS, CC, rate=rate, torque=torque)
+        self.assertTrue(active, (speed_kph, rate, torque))
+
+  def test_angle_mdps_external_fault_lets_go(self):
+    # MDPS_ADAS_AciFltSig_Lv2 with the external fault bit: let go in the same frame, hold again 0.5 s after it clears
+    for fault in (2, 3, 6, 7):
+      controller, CS, CC = self._mdps_release_controller(10.0)
+      for _ in range(200):
+        active, _ = self._mdps_release_step(controller, CS, CC, fault=fault, state=1)
+        self.assertFalse(active, fault)
+      self._assert_holds_after_half_second(controller, CS, CC)
+
+  def test_angle_mdps_stops_accepting_lets_go(self):
+    controller, CS, CC = self._mdps_release_controller(30.0)
+    active, _ = self._mdps_release_step(controller, CS, CC, state=1)
+    self.assertFalse(active)
+    # holds again 0.5 s later, also while the MDPS has not taken the commands yet
+    self._assert_holds_after_half_second(controller, CS, CC, state=1)
+    for _ in range(100):
+      active, _ = self._mdps_release_step(controller, CS, CC, state=1)
+      self.assertTrue(active)
+
+  def test_camera_mdps_hides_short_external_fault(self):
+    # a 2 that began while openpilot steered reaches the camera as 4 (no fault) for 45 frames, then as 2
+    controller, CS, CC = self._mdps_release_controller(10.0)
+    sent = [self._mdps_release_step(controller, CS, CC, fault=2, state=1)[1] for _ in range(60)]
+    self.assertEqual(sent, [4] * 45 + [2] * 15)
+    # cleared and back while openpilot lets go: shown at once
+    self.assertEqual(self._mdps_release_step(controller, CS, CC)[1], 4)
+    self.assertEqual(self._mdps_release_step(controller, CS, CC, fault=2, state=1)[1], 2)
+    # the MDPS fault bit too (3): never hidden
+    controller, CS, CC = self._mdps_release_controller(10.0)
+    self.assertEqual(self._mdps_release_step(controller, CS, CC, fault=3, state=1)[1], 3)
+
   def test_camera_mdps_tracks_stock_lfa_request_and_preserves_faults(self):
     template = {
       "COUNTER": 7,

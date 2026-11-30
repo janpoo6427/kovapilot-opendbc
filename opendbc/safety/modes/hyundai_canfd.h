@@ -104,6 +104,23 @@ static uint8_t hyundai_canfd_camera_mdps_state(uint8_t camera_state, uint8_t mdp
   return (camera_operational && mdps_operational) ? camera_state : mdps_state;
 }
 
+// KOVA kova_mdpsrel_1130 (janpoo 11/30 22:14 "B"): a driver who turns the wheel fast at low speed while openpilot steers makes
+// the MDPS report an external-only fault (ADAS_AciFltSig_Lv2 = 2, "Fault Except MDPS"), and the camera shows the ADAS check
+// message while it reads that value in the camera MDPS mirror (0xEA on bus 2). The host lets go of the wheel at once and the
+// fault clears about 0.12 s later (IONIQ 9 drive 7ba, segment 2). For such a fault that began while openpilot steered, the
+// mirror may carry the no-fault value (4, see hyundai_canfd_camera_mdps_fault_ok) in place of 2 for the first
+// HYUNDAI_CANFD_EXT_FAULT_HIDE_US only. A longer fault, a fault that began without openpilot steering and every other fault
+// value reach the camera unchanged.
+#define HYUNDAI_CANFD_EXT_FAULT_HIDE_US 500000U
+
+// The mirror sends 4 (temporarily unavailable) for a stock 0 so the isolated camera does not start its own LFA, and every
+// other stock fault value unchanged, apart from the short external-only fault above.
+static bool hyundai_canfd_camera_mdps_fault_ok(uint8_t requested_fault, uint8_t stock_fault, bool ext_fault_hide) {
+  const uint8_t expected_fault = (stock_fault == 0U) ? 4U : stock_fault;
+  const bool hidden_fault = ext_fault_hide && (stock_fault == 2U) && (requested_fault == 4U);
+  return (requested_fault == expected_fault) || hidden_fault;
+}
+
 // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
 // BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus. The host answers
 // each stock frame with one frame of the same id: it passes only within HYUNDAI_CANFD_SPAS_HOST_WINDOW_US of the stock frame
@@ -456,6 +473,17 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       }
       safety.hyundai_angle_stock_mdps_prev_valid = safety.hyundai_angle_stock_mdps_valid;
       safety.hyundai_angle_stock_mdps_valid = true;
+
+      // the external-only fault episode for the camera mirror (HYUNDAI_CANFD_EXT_FAULT_HIDE_US)
+      const uint8_t lv2_fault_last = (safety.hyundai_angle_stock_mdps_prev[18] >> 4U) & 0x7U;
+      const uint8_t lv2_fault_new = (msg->data[18] >> 4U) & 0x7U;
+      if ((lv2_fault_new == 2U) && (lv2_fault_last != 2U)) {
+        safety.hyundai_angle_ext_fault_hideable = safety.hyundai_angle_steer_active;
+        safety.hyundai_angle_ext_fault_ts = safety_ts;
+      }
+      if (lv2_fault_new != 2U) {
+        safety.hyundai_angle_ext_fault_hideable = false;
+      }
     }
 
     int torque_driver_new = from_offset(GET_BYTES_LE(msg, 10, 2) & 0x1FFFU, 4095);
@@ -674,6 +702,10 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       safety.hyundai_angle_tx_counter = counter;
       safety.hyundai_angle_tx_counter_valid = true;
     }
+    // whether openpilot steers, for an MDPS external-only fault that begins now (camera mirror)
+    if (tx) {
+      safety.hyundai_angle_steer_active = steer_control_enabled;
+    }
   }
 
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xEAU, 2U)) {
@@ -693,6 +725,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     const uint8_t current_stock_fault = (safety.hyundai_angle_stock_mdps[18] >> 4U) & 0x7U;
     const uint8_t previous_stock_fault = (safety.hyundai_angle_stock_mdps_prev[18] >> 4U) & 0x7U;
     const uint8_t requested_fault = (msg->data[18] >> 4U) & 0x7U;
+    const bool ext_fault_hide = safety.hyundai_angle_ext_fault_hideable &&
+                                (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ext_fault_ts) < HYUNDAI_CANFD_EXT_FAULT_HIDE_US);
     // Reflect the CAM-side request only for operational Lv2 states. Preserve
     // the measured MDPS state otherwise, including fault or unavailable states.
     const uint8_t camera_state = safety.hyundai_angle_stock_lfa_state;
@@ -702,12 +736,12 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     current_payload_matches = current_payload_matches &&
                               (sent_mdps_state == expected_current_state) &&
                               ((msg->data[6] & 0xF0U) == (safety.hyundai_angle_stock_mdps[6] & 0xF0U)) &&
-                              (requested_fault == (current_stock_fault == 0U ? 4U : current_stock_fault)) &&
+                              hyundai_canfd_camera_mdps_fault_ok(requested_fault, current_stock_fault, ext_fault_hide) &&
                               ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps[18] & 0x80U));
     previous_payload_matches = previous_payload_matches &&
                                (sent_mdps_state == expected_previous_state) &&
                                ((msg->data[6] & 0xF0U) == (safety.hyundai_angle_stock_mdps_prev[6] & 0xF0U)) &&
-                               (requested_fault == (previous_stock_fault == 0U ? 4U : previous_stock_fault)) &&
+                               hyundai_canfd_camera_mdps_fault_ok(requested_fault, previous_stock_fault, ext_fault_hide) &&
                                ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps_prev[18] & 0x80U));
     const bool payload_violation = ((msg->data[6] & 0xFU) != 0x4U) ||
                                    !safety.hyundai_angle_stock_lfa_valid ||

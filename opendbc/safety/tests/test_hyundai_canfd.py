@@ -806,6 +806,81 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     self.assertFalse(self._tx(self._camera_mdps_msg(2, {"COUNTER": 11})))
     self.assertFalse(self._tx(self._camera_mdps_msg(3, {"COUNTER": 12, "MDPS_ADAS_AciFltSig_Lv2": 4})))
 
+  # *** KOVA kova_mdpsrel_1130: a short MDPS external-only fault (Lv2 = 2) that began while openpilot steered ***
+
+  def _rx_stock_mdps(self, counter, **values):
+    self.stock_mdps |= {"COUNTER": counter, **values}
+    return self._rx(self.packer.make_can_msg_safety("MDPS", self.PT_BUS, self.stock_mdps))
+
+  def _tx_camera_mdps_fault(self, t_us, counter, fault):
+    self.safety.set_timer(t_us)
+    return self._tx(self._camera_mdps_msg(1, {"COUNTER": counter, "MDPS_ADAS_AciFltSig_Lv2": fault}))
+
+  def _steer_active(self):
+    self._rx(self._stock_angle_msg())
+    self._reset_angle_measurement(0)
+    self.safety.set_controls_allowed(True)
+    self._set_prev_desired_angle(0)
+    return self._tx(self._angle_cmd_msg(0, True))
+
+  def test_camera_mdps_mirror_hides_short_external_fault(self):
+    # 7ba segment 2: the MDPS reported 2 while openpilot steered and the camera showed the ADAS check message.
+    # The mirror may carry the no-fault value 4 for the first 0.5 s of the fault, and 2 at any time.
+    self._reset_safety_hooks()
+    self.assertTrue(self._steer_active())
+    t0 = 10_000_000
+    self.safety.set_timer(t0)
+    # the frame before the fault is the same apart from the fault, so the one frame lag allowance is checked too
+    self._rx_stock_mdps(0, MDPS_ADAS_AciFltSig_Lv2=0)
+    self._rx_stock_mdps(1, MDPS_ADAS_AciFltSig_Lv2=2)
+    self.assertTrue(self._tx_camera_mdps_fault(t0, 10, 4))
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 1000, 11, 2))
+    self.assertFalse(self._tx_camera_mdps_fault(t0 + 1000, 12, 6))
+    # the fault goes on: the window still starts at its first frame
+    self.safety.set_timer(t0 + 400_000)
+    self._rx_stock_mdps(2)
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 499_999, 13, 4))
+    self.assertFalse(self._tx_camera_mdps_fault(t0 + 500_000, 14, 4))
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 500_001, 15, 2))
+    # other values are never hidden
+    for counter, fault in enumerate((0, 1, 3, 5, 6, 7), start=16):
+      self.assertFalse(self._tx_camera_mdps_fault(t0 + 1000, counter, fault))
+
+  def test_camera_mdps_mirror_shows_external_fault_without_steering(self):
+    # a fault that begins while openpilot does not steer reaches the camera unchanged
+    self._reset_safety_hooks()
+    self.assertTrue(self._steer_active())
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+    t0 = 10_000_000
+    self.safety.set_timer(t0)
+    self._rx_stock_mdps(1, MDPS_ADAS_AciFltSig_Lv2=2)
+    self.assertFalse(self._tx_camera_mdps_fault(t0, 10, 4))
+    self.assertTrue(self._tx_camera_mdps_fault(t0, 11, 2))
+
+  def test_camera_mdps_mirror_external_fault_episode(self):
+    # the first fault began while steering; openpilot then lets go, the fault clears and comes back: not hidden
+    self._reset_safety_hooks()
+    self.assertTrue(self._steer_active())
+    t0 = 10_000_000
+    self.safety.set_timer(t0)
+    self._rx_stock_mdps(1, MDPS_ADAS_AciFltSig_Lv2=2)
+    self.assertTrue(self._tx_camera_mdps_fault(t0, 10, 4))
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+    self.safety.set_timer(t0 + 120_000)
+    self._rx_stock_mdps(2, MDPS_ADAS_AciFltSig_Lv2=0)
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 120_000, 11, 4))
+    self.safety.set_timer(t0 + 200_000)
+    # (another angle, so the one frame lag allowance for the cleared frame does not apply)
+    self._rx_stock_mdps(3, MDPS_ADAS_AciFltSig_Lv2=2, MDPS_EstStrAnglVal=1.0)
+    self.assertFalse(self._tx_camera_mdps_fault(t0 + 200_000, 12, 4))
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 200_000, 13, 2))
+    # a fault with the MDPS fault bit too (3) is never hidden, also right after steering
+    self.assertTrue(self._steer_active())
+    self.safety.set_timer(t0 + 300_000)
+    self._rx_stock_mdps(4, MDPS_ADAS_AciFltSig_Lv2=3)
+    self.assertFalse(self._tx_camera_mdps_fault(t0 + 300_000, 14, 4))
+    self.assertTrue(self._tx_camera_mdps_fault(t0 + 300_000, 15, 3))
+
   def test_camera_mdps_mirror_accepts_one_frame_lag_only(self):
     self._reset_safety_hooks()
     previous = self.stock_mdps | {"COUNTER": 10, "MDPS_EstStrAnglVal": 1.0}

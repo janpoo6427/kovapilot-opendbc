@@ -3,6 +3,9 @@ from opendbc.car import CanBusBase
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import HyundaiFlags
 
+# MDPS_ADAS_AciFltSig_Lv2 (DBC VAL_ 234): 2 "Fault Except MDPS", the external-only fault
+MDPS_LV2_EXTERNAL_FAULT = 2
+
 
 class CanBus(CanBusBase):
   def __init__(self, CP, fingerprint=None, lka_steering=None) -> None:
@@ -73,7 +76,7 @@ def create_angle_steering(packer, CAN, frame, lat_active, apply_angle, torque_re
   return packer.make_can_msg("LFA_ALT", CAN.ECAN, values)
 
 
-def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt):
+def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=False):
   values = {key: value for key, value in mdps.items() if key != "COUNTER"}
   values.update({
     "MDPS_LkaToiActvSta": 0,
@@ -84,7 +87,11 @@ def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt):
   requested_state = lfa_alt.get("ADAS_ActvACILvl2Sta")
   if requested_state in (1, 2) and values.get("MDPS_ADASAciActvSta_Lv2") in (1, 2):
     values["MDPS_ADASAciActvSta_Lv2"] = requested_state
-  if values.get("MDPS_ADAS_AciFltSig_Lv2") == 0:
+  # KOVA kova_mdpsrel_1130: a short MDPS external-only fault (2) that began while openpilot steered goes to the camera
+  # as no fault, so it does not show the ADAS check message (carcontroller.HyundaiAngleRelease.hide_fault, panda
+  # HYUNDAI_CANFD_EXT_FAULT_HIDE_US). Every other fault value goes unchanged.
+  fault = values.get("MDPS_ADAS_AciFltSig_Lv2")
+  if fault == 0 or (hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT):
     # The isolated camera must not start its own LFA while openpilot owns the
     # LFA_ALT path. Preserve every real MDPS/external fault unchanged.
     values["MDPS_ADAS_AciFltSig_Lv2"] = 4
