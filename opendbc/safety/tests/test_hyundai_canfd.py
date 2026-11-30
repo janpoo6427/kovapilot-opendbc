@@ -1606,6 +1606,24 @@ class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, 
     self.assertTrue(self.safety.get_lateral_engaged())
     self.assertTrue(self._lateral_cmd_allowed())
 
+  def test_main_cruise_off_ccnc_lca_icons_with_always_on_lateral(self):
+    # KOVA 12/01 (janpoo 12/01 00:52, decision 1 A): with the openpilot MAIN off always-on lateral keeps steering, and the host
+    # copy with the lane lines and the LCA icons white (line seen, no lane change) or gray goes out in place of the stock
+    # frame (lateral control allowed, no panda change); at standstill without lateral control the stock frame goes out
+    alt_exp = ALTERNATIVE_EXPERIENCE.PEDAL_RESUME | ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL
+    self._main_ready(alt_exp, main_off=False)
+    self._gas_tap()
+    self._main_press()
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self._lateral_cmd_allowed())
+    lanes = {"LANELINE_LEFT": 2, "LANELINE_RIGHT": 0, "LCA_LEFT_ICON": 4, "LCA_RIGHT_ICON": 1, "LFA_ICON": 2}
+    cycles = self._ccnc_display_cycles(1, 5, **lanes)
+    self.assertEqual(cycles[0], (True, False))
+    self.assertEqual(cycles[1:], [(False, True)] * 4)
+    self._rx(self._moving_msg(False))
+    self.assertFalse(self._lateral_cmd_allowed())
+    self.assertEqual(self._ccnc_display_cycles(6, 3, **lanes), [(True, False)] * 3)
+
   def test_main_cruise_needs_longitudinal(self):
     self._main_ready(safety_param=self.SAFETY_PARAM & ~HyundaiSafetyFlags.LONG, main_off=False)
     for _ in range(2):

@@ -151,15 +151,22 @@ CCNC_NAV_ICON_READY = 1
 # carrot-wip befd9965 (hyundaicanfd.py create_ccnc_messages) sends the same codes to the IONIQ 9: line 2 white when the
 # line is seen, 6 green when the model allows a lane change there, 0 when not seen; LCA icon 2 green, 1 gray with a car in
 # the blind spot. While openpilot steers the copy shows openpilot's view (janpoo 11/29 17:44): not seen gray, seen white,
-# lane change allowed to that side green; LCA icon green when a lane change to that side is allowed, else gray.
+# lane change allowed to that side green; LCA icon green when a lane change to that side is allowed, else white with the
+# line seen and gray without it (KOVA 12/01, below).
 # Green only for a seen line: the side-lane check looks at the lane width, not the line probability, and allowed a lane
 # change with the line next to the car below 0.4 in 701 of 55,196 steering frames (left, rlog 000007ab replay); such a
 # line stays gray, the LCA icon still shows the lane change.
+# KOVA 12/01 (janpoo 11/30 00:42, 00:52): the LCA icon has three colors per side while openpilot steers: gray (1) the lane line
+# on that side is not seen, white (4) seen but no lane change to that side now, green (2) a lane change to that side is
+# allowed now (the same hudControl.left/rightLaneChangeAvailable the lane change itself uses, kovapilot lane_display.py; with
+# the cruise MAIN off it is never allowed, so the icon is white or gray then). Before, gray meant both 'not seen' and
+# 'seen but not allowed'.
 CCNC_LANE_LINE_UNSEEN = 0
 CCNC_LANE_LINE_SEEN = 2
 CCNC_LANE_LINE_CHANGE = 6
-CCNC_LCA_ICON_BLOCKED = 1
-CCNC_LCA_ICON_AVAILABLE = 2
+CCNC_LCA_ICON_UNSEEN = 1  # GRAY
+CCNC_LCA_ICON_BLOCKED = 4  # WHITE
+CCNC_LCA_ICON_AVAILABLE = 2  # GREEN
 
 
 def ccnc_lane_line(seen, change_available):
@@ -168,8 +175,10 @@ def ccnc_lane_line(seen, change_available):
   return CCNC_LANE_LINE_CHANGE if change_available else CCNC_LANE_LINE_SEEN
 
 
-def ccnc_lca_icon(change_available):
-  return CCNC_LCA_ICON_AVAILABLE if change_available else CCNC_LCA_ICON_BLOCKED
+def ccnc_lca_icon(seen, change_available):
+  if change_available:
+    return CCNC_LCA_ICON_AVAILABLE
+  return CCNC_LCA_ICON_BLOCKED if seen else CCNC_LCA_ICON_UNSEEN
 
 
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
@@ -215,8 +224,8 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
       left_seen, right_seen, left_change, right_change = lanes
       values["LANELINE_LEFT"] = ccnc_lane_line(left_seen, left_change)
       values["LANELINE_RIGHT"] = ccnc_lane_line(right_seen, right_change)
-      values["LCA_LEFT_ICON"] = ccnc_lca_icon(left_change)
-      values["LCA_RIGHT_ICON"] = ccnc_lca_icon(right_change)
+      values["LCA_LEFT_ICON"] = ccnc_lca_icon(left_seen, left_change)
+      values["LCA_RIGHT_ICON"] = ccnc_lca_icon(right_seen, right_change)
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)

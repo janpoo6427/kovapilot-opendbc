@@ -6,7 +6,8 @@
 - with the stock MAIN sync the engaged cruise icons at once (000007b0) and, since kova_clustate_1129, the ready (gray) ones
   while the openpilot cruise MAIN is on whatever the camera MAIN (test_hyundai_cluster_states_1129.py);
 - while openpilot steers the cluster lane lines are gray (not seen), white (seen) or green (lane change allowed there)
-  and the LCA icons green (lane change allowed) or gray (janpoo 11/29 17:44).
+  and the LCA icons green (lane change allowed), white (line seen, no lane change) or gray (line not seen) (janpoo 11/29
+  17:44, 12/01 00:52).
 
 KOVA: 운전자 MAIN 끄기는 언제나 이김, MAIN 꺼지면 크루즈 아이콘 숨김, 조향 중 차선 회색·흰색·초록과 LCA 아이콘."""
 import unittest
@@ -184,20 +185,22 @@ class TestClusterLanes(unittest.TestCase):
   def test_codes(self):
     self.assertEqual((hyundaicanfd.CCNC_LANE_LINE_UNSEEN, hyundaicanfd.CCNC_LANE_LINE_SEEN, hyundaicanfd.CCNC_LANE_LINE_CHANGE),
                      (0, 2, 6))  # DBC VAL_ 353 LANELINE_*: GRAY, WHITE, GREEN
-    self.assertEqual((hyundaicanfd.CCNC_LCA_ICON_BLOCKED, hyundaicanfd.CCNC_LCA_ICON_AVAILABLE), (1, 2))  # GRAY, GREEN
+    self.assertEqual((hyundaicanfd.CCNC_LCA_ICON_UNSEEN, hyundaicanfd.CCNC_LCA_ICON_BLOCKED, hyundaicanfd.CCNC_LCA_ICON_AVAILABLE),
+                     (1, 4, 2))  # GRAY, WHITE, GREEN (KOVA 12/01)
 
   def test_lanes_while_steering(self):
+    # KOVA 12/01 (janpoo 11/30 00:42): LCA icon gray = that line not seen, white = seen but no lane change, green = lane change
     cases = {
       (False, False, False, False): (0, 0, 1, 1),
-      (True, False, False, False): (2, 0, 1, 1),
-      (False, True, False, False): (0, 2, 1, 1),
-      (True, True, False, False): (2, 2, 1, 1),
-      (True, True, True, False): (6, 2, 2, 1),
-      (True, True, False, True): (2, 6, 1, 2),
+      (True, False, False, False): (2, 0, 4, 1),
+      (False, True, False, False): (0, 2, 1, 4),
+      (True, True, False, False): (2, 2, 4, 4),
+      (True, True, True, False): (6, 2, 2, 4),
+      (True, True, False, True): (2, 6, 4, 2),
       (True, True, True, True): (6, 6, 2, 2),
       # a line not seen stays gray, the LCA icon still shows the lane change
-      (False, True, True, False): (0, 2, 2, 1),
-      (True, False, False, True): (2, 0, 1, 2),
+      (False, True, True, False): (0, 2, 2, 4),
+      (True, False, False, True): (2, 0, 4, 2),
     }
     for lanes, expected in cases.items():
       # cruise steering, or always-on lateral alone
@@ -209,13 +212,27 @@ class TestClusterLanes(unittest.TestCase):
     for lanes in ((True, True, True, True), (False, False, False, False)):
       self.assertEqual(self._lanes(car_control(False, False, lanes)), (0, 0, 0, 0), lanes)
 
+  def test_lca_icons_with_the_driver_main_off(self):
+    # KOVA 12/01 (janpoo 12/01 00:52, decision 1 A): with the cruise MAIN off always-on lateral keeps steering and the copy
+    # still draws the LCA icons; no lane change is allowed then (kovapilot lane_display), so seen = white, not seen = gray
+    car = Car(alt_exp=ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    car.step()
+    self.assertFalse(car.press_main().cruiseState.available)
+    for lanes, expected in (((True, True, False, False), (2, 2, 4, 4)), ((False, False, False, False), (0, 0, 1, 1)),
+                            ((True, False, False, False), (2, 0, 4, 1))):
+      copy = car.copy(car_control(False, True, lanes), STOCK_MAIN_OFF)
+      self.assertIsNotNone(copy, lanes)
+      self.assertEqual(tuple(copy[name] for name in LANE_SIGNALS), expected, lanes)
+
   def test_helpers(self):
     self.assertEqual(hyundaicanfd.ccnc_lane_line(False, False), 0)
     self.assertEqual(hyundaicanfd.ccnc_lane_line(False, True), 0)
     self.assertEqual(hyundaicanfd.ccnc_lane_line(True, False), 2)
     self.assertEqual(hyundaicanfd.ccnc_lane_line(True, True), 6)
-    self.assertEqual(hyundaicanfd.ccnc_lca_icon(False), 1)
-    self.assertEqual(hyundaicanfd.ccnc_lca_icon(True), 2)
+    self.assertEqual(hyundaicanfd.ccnc_lca_icon(False, False), 1)
+    self.assertEqual(hyundaicanfd.ccnc_lca_icon(True, False), 4)
+    self.assertEqual(hyundaicanfd.ccnc_lca_icon(False, True), 2)
+    self.assertEqual(hyundaicanfd.ccnc_lca_icon(True, True), 2)
 
 
 if __name__ == "__main__":
