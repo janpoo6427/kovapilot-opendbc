@@ -215,11 +215,12 @@ class TestClusterLanes(unittest.TestCase):
   def test_lca_icons_with_the_driver_main_off(self):
     # KOVA 12/01 (janpoo 12/01 00:52, decision 1 A): with the cruise MAIN off always-on lateral keeps steering and the copy
     # still draws the LCA icons; no lane change is allowed then (kovapilot lane_display), so seen = white, not seen = gray
-    car = Car(alt_exp=ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
-    car.step()
-    self.assertFalse(car.press_main().cruiseState.available)
+    # (kova_txfix_1202: a new car for each case, the LCA icons of one car change only after 1 s, test_hyundai_lca_hold_1202.py)
     for lanes, expected in (((True, True, False, False), (2, 2, 4, 4)), ((False, False, False, False), (0, 0, 1, 1)),
                             ((True, False, False, False), (2, 0, 4, 1))):
+      car = Car(alt_exp=ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+      car.step()
+      self.assertFalse(car.press_main().cruiseState.available)
       copy = car.copy(car_control(False, True, lanes), STOCK_MAIN_OFF)
       self.assertIsNotNone(copy, lanes)
       self.assertEqual(tuple(copy[name] for name in LANE_SIGNALS), expected, lanes)

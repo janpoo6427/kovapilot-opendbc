@@ -183,10 +183,47 @@ def ccnc_lca_icon(seen, change_available):
   return CCNC_LCA_ICON_BLOCKED if seen else CCNC_LCA_ICON_UNSEEN
 
 
+# KOVA kova_txfix_1202 (janpoo 12/02 05:16, decision 1 = B): a cluster LCA icon changes only after its new value has held for
+# LCA_ICON_HOLD_NS, so the icon no longer flickers and shows a change 1 s late. The model's lane change availability behind it
+# flickered: in rlog 000007c8 (14 segments) our copies switched the LCA icons 602 times (green and white 294, gray and white 160).
+# The lane change itself still uses the live value (kovapilot); only the cluster icon waits.
+LCA_ICON_HOLD_NS = 1_000_000_000
+# no copy for this long (steering off, no stock frame): start again from the live value
+LCA_ICON_RESET_NS = 500_000_000
+
+
+class LcaIconHold:
+  """The (left, right) LCA icons shown: a side takes a new value once it has been the live value for LCA_ICON_HOLD_NS."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.shown = [None, None]
+    self.pending = [None, None]
+    self.pending_since = [0, 0]
+    self.last_nanos = None
+
+  def update(self, now_nanos, live):
+    if self.last_nanos is not None and not 0 <= now_nanos - self.last_nanos <= LCA_ICON_RESET_NS:
+      self.reset()
+    self.last_nanos = now_nanos
+    for i, value in enumerate(live):
+      if self.shown[i] is None or value == self.shown[i]:
+        self.shown[i] = value
+        self.pending[i] = None
+      elif value != self.pending[i]:
+        self.pending[i] = value
+        self.pending_since[i] = now_nanos
+      elif now_nanos - self.pending_since[i] >= LCA_ICON_HOLD_NS:
+        self.shown[i] = value
+        self.pending[i] = None
+    return tuple(self.shown)
+
+
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
-                                 stock_hands_off=False):
+                                 stock_hands_off=False, lca_icons=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -234,6 +271,9 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
       values["LANELINE_RIGHT"] = ccnc_lane_line(right_seen, right_change)
       values["LCA_LEFT_ICON"] = ccnc_lca_icon(left_seen, left_change)
       values["LCA_RIGHT_ICON"] = ccnc_lca_icon(right_seen, right_change)
+      # lca_icons: the held icons (LcaIconHold, kova_txfix_1202) instead of the live ones
+      if lca_icons is not None:
+        values["LCA_LEFT_ICON"], values["LCA_RIGHT_ICON"] = lca_icons
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
