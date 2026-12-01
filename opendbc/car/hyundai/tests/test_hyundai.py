@@ -10,10 +10,12 @@ from opendbc.car.structs import CarControl, CarParams, CarState as CarStateStruc
 from opendbc.car.fw_versions import build_fw_dict
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.carcontroller import (hyundai_angle_lateral_authorized, ANGLE_ENGAGE_GRACE_FRAMES, CarController,
+                                                ANGLE_DRIVER_MEASURED_ERROR, ANGLE_GAIN_DOWN_RATE, ANGLE_MAX_MEASURED_ERROR,
                                                 HyundaiAngleGainRecovery, apply_hyundai_angle_limits,
                                                 get_hyundai_angle_gain_limits, get_hyundai_angle_safety_limits,
                                                 get_hyundai_steering_output_can,
                                                 quantize_hyundai_angle_gain, update_hyundai_angle_engage,
+                                                update_hyundai_angle_measured_error,
                                                 update_hyundai_angle_torque_reduction_gain)
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.hyundaicanfd import (CanBus, create_acc_control_from_stock, create_angle_camera_mdps,
@@ -165,7 +167,7 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
   def test_driver_torque_lowers_gain_without_release(self):
     # neither 225 for one frame, nor 700, nor steeringPressed releases control; the gain drops to the floor
     for speed in (2.0, 6.0, 12.0, 25.0):
-      _, _, floor = get_hyundai_angle_gain_limits(speed)
+      _, floor = get_hyundai_angle_gain_limits(speed)
       for torque, pressed in ((225.0, False), (700.0, True), (-700.0, True), (800.0, True)):
         controller, CS, CC = self._angle_controller(speed)
         self._run_angle_controller(controller, CS, CC, 100)
@@ -178,10 +180,11 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
 
   def test_angle_torque_reduction_gain_yields_faster_than_recovery(self):
     for speed in (2.0, 12.0, 25.0):
-      ceiling, _, floor = get_hyundai_angle_gain_limits(speed)
-      # yield at 0.014 per frame
+      ceiling, floor = get_hyundai_angle_gain_limits(speed)
+      # yield at ANGLE_GAIN_DOWN_RATE per frame (0.025, kova_handover_1201; 0.014 before)
       reduced = update_hyundai_angle_torque_reduction_gain(700.0, speed, True, ceiling)
-      self.assertAlmostEqual(ceiling - reduced, 0.014)
+      self.assertAlmostEqual(ceiling - reduced, ANGLE_GAIN_DOWN_RATE)
+      self.assertEqual(ANGLE_GAIN_DOWN_RATE, 0.025)
       # restore from floor to ceiling in 0.5 s, not yet at 0.45 s
       for recovery_time in (0.5, 1.0, 2.0, 3.0):
         gain = floor
@@ -196,7 +199,7 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
 
   def test_angle_gain_recovery_slows_for_repeated_interventions(self):
     speed = 12.0
-    ceiling, _, floor = get_hyundai_angle_gain_limits(speed)
+    ceiling, floor = get_hyundai_angle_gain_limits(speed)
     recovery = HyundaiAngleGainRecovery()
     gain = ceiling
 
@@ -314,14 +317,100 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
       self.assertAlmostEqual(actuators.steeringAngleDeg, sign * 38.0, delta=0.01)
 
   def test_angle_light_driver_torque_keeps_measured_error(self):
-    # below the gain shelf end torque (245 at 30 km/h) the command stays up to 8 degrees from the measured angle, as before
-    for torque, pressed in ((0.0, False), (200.0, False), (240.0, True)):
+    # without driver torque, and with hand rest torque up to 40, the command stays up to 8 degrees from the measured angle
+    # as before; past it the command comes closer to the wheel the harder the driver holds it (kova_handover_1201)
+    last = None
+    for torque, pressed in ((0.0, False), (40.0, False), (100.0, False), (200.0, False), (240.0, True), (330.0, True)):
       controller, CS, CC = self._angle_controller(30 / 3.6)
       self._run_angle_controller(controller, CS, CC, 100, request=30.0)
       actuators, active, _ = self._run_angle_controller(controller, CS, CC, 100, request=30.0, torque=torque, pressed=pressed,
                                                         measured=40.0)
       self.assertTrue(active)
-      self.assertAlmostEqual(actuators.steeringAngleDeg, 32.0, delta=0.01)
+      if torque <= 40.0:
+        self.assertAlmostEqual(actuators.steeringAngleDeg, 32.0, delta=0.01)
+      else:
+        self.assertGreater(actuators.steeringAngleDeg, last)
+      last = actuators.steeringAngleDeg
+    self.assertAlmostEqual(last, 38.0, delta=0.01)
+
+  # KOVA kova_handover_1201 (janpoo 12/01 21:31 "핸들을 잡을 때 ... 힘싸움 ... 자연스럽게 인계"): the wheel goes to the driver
+  # along one smooth curve that starts as soon as the driver torque rises. Before, the gain had corners (at 20 km/h from
+  # 0.85 to 0.51 between 95 and 135 torque, then flat) and the command stayed 8 degrees from the wheel up to 215 torque.
+  def test_angle_handover_is_one_smooth_curve(self):
+    for speed in (1.0, 2.0, 5.6, 12.0, 25.0, 33.0):
+      ceiling, floor = get_hyundai_angle_gain_limits(speed)
+      for sign in (1.0, -1.0):
+        gains, errors = [], []
+        gain, error = ceiling, ANGLE_MAX_MEASURED_ERROR
+        for torque in range(801):
+          gain = update_hyundai_angle_torque_reduction_gain(sign * torque, speed, True, gain)
+          error = update_hyundai_angle_measured_error(sign * torque, speed, True, error)
+          gains.append(gain)
+          errors.append(error)
+        self.assertAlmostEqual(gains[0], ceiling)
+        self.assertAlmostEqual(gains[-1], floor)
+        self.assertAlmostEqual(errors[0], ANGLE_MAX_MEASURED_ERROR)
+        self.assertAlmostEqual(errors[-1], ANGLE_DRIVER_MEASURED_ERROR)
+        for values, top, bottom in ((gains, ceiling, floor), (errors, ANGLE_MAX_MEASURED_ERROR, ANGLE_DRIVER_MEASURED_ERROR)):
+          span = top - bottom
+          steps = [b - a for a, b in zip(values[:-1], values[1:], strict=True)]
+          # lighter the harder the driver holds it, never heavier again
+          self.assertTrue(all(step <= 1e-12 for step in steps), speed)
+          # begins as soon as the driver torque rises: a part of it is handed over at 100 torque
+          self.assertLess(values[100], top - 0.03 * span, speed)
+          # no corner: the change per torque unit itself changes by less than 0.1 % of the span per unit
+          bends = [abs(b - a) for a, b in zip(steps[:-1], steps[1:], strict=True)]
+          self.assertLess(max(bends), 0.001 * span, speed)
+
+  def test_angle_handover_follows_a_quick_grip(self):
+    # 20 km/h, the driver torque rises from 0 to 300 in 0.3 s (000007c2/000007c3 grips: 0.12 to 0.69 s from 50 to
+    # steeringPressed): steering stays active with gain above 0 throughout, and the gain is at the floor 0.05 s later
+    speed = 20 / 3.6
+    _, floor = get_hyundai_angle_gain_limits(speed)
+    controller, CS, CC = self._angle_controller(speed)
+    self._run_angle_controller(controller, CS, CC, 100)
+    for frame in range(36):
+      torque = min(300.0, frame * 10.0)
+      _, active, gain = self._run_angle_controller(controller, CS, CC, 1, torque=torque, pressed=torque > 250.0)
+      self.assertTrue(active)
+      self.assertGreater(gain, 0)
+    self.assertLessEqual(gain, round(floor / 0.004) + 1)
+
+  def test_angle_engage_starts_next_to_the_wheel(self):
+    # after angle control stopped (latActive off, the engage grace) the command starts again within
+    # ANGLE_DRIVER_MEASURED_ERROR of the measured angle and leaves it no faster than the measured error widens back
+    # (6 degrees in the 0.5 s gain recovery). Before it went to 8 degrees from the wheel within 0.1 s at 60 km/h
+    # (000007c2/000007c3: 1.2 s after the release the command moved at 100 deg/s, 90th percentile 424 deg/s).
+    controller, CS, CC = self._angle_controller(60 / 3.6)
+    self._run_angle_controller(controller, CS, CC, 100)
+    CC.latActive = False
+    self._run_angle_controller(controller, CS, CC, 50, measured=5.0)
+    CC.latActive = True
+    widen = (ANGLE_MAX_MEASURED_ERROR - ANGLE_DRIVER_MEASURED_ERROR) / 50
+    frames_active = 0
+    for _ in range(ANGLE_ENGAGE_GRACE_FRAMES + 100):
+      actuators, active, _ = self._run_angle_controller(controller, CS, CC, 1, request=10.0, measured=5.0)
+      if active:
+        frames_active += 1
+        self.assertLessEqual(abs(actuators.steeringAngleDeg - 5.0), ANGLE_DRIVER_MEASURED_ERROR + widen * frames_active + 1e-6)
+    self.assertGreater(frames_active, 90)
+    self.assertAlmostEqual(actuators.steeringAngleDeg, 10.0, delta=0.01)
+
+  def test_angle_always_on_lateral_alone_keeps_steering_while_the_driver_steers(self):
+    # always-on lateral without cruise: the driver's grip only hands the wheel over, like with cruise engaged
+    speed = 20 / 3.6
+    _, floor = get_hyundai_angle_gain_limits(speed)
+    controller, CS, CC = self._angle_controller(speed)
+    controller.always_on_lateral_checked = True
+    controller.always_on_lateral = True
+    CS.out.cruiseState.enabled = False
+    CC.enabled = False
+    self._run_angle_controller(controller, CS, CC, 100, request=5.0)
+    for frame in range(200):
+      _, active, gain = self._run_angle_controller(controller, CS, CC, 1, request=5.0, torque=-400.0, pressed=frame >= 5)
+      self.assertTrue(active)
+      self.assertGreater(gain, 0)
+    self.assertAlmostEqual(gain, round(floor / 0.004), delta=1)
 
   def test_angle_measured_error_widens_back_over_gain_recovery(self):
     # after the driver lets go, the command returns to 8 degrees from the measured angle over the 0.5 s gain recovery, not at once
