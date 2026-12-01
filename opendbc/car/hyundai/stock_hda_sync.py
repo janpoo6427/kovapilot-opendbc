@@ -124,6 +124,12 @@ camera MAIN or LFA the driver turned off himself stays off until he turns it on 
 steering on (targets: the driver MAIN off, CarState.driver_main_off, and the steering off with the LFA button,
 hudControl.lateralOff, are the openpilot state of that choice); a driver press that leaves openpilot on is still pressed back.
 STANDBY_SET is off again and panda accepts SET and RES towards the camera only while its own cruise is engaged.
+
+LFA presses only with openpilot cruise engaged (kova_lfapress_1202, janpoo 12/02 07:04, LFA_ONLY_ENGAGED): the camera LFA target is
+on only while openpilot cruise is engaged and the driver did not turn the steering off with the LFA button, one round of MAX_TRIES
+presses per engagement and a new round at most every LFA_ROUND_GAP_S; a driver LFA press gives no new budget. In the rlogs the
+camera followed no LFA press of ours in any state (see LFA_ONLY_ENGAGED), so this bounds the presses, it is not a fix that makes
+the camera follow.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -178,6 +184,19 @@ IDLE = "idle"  # press_copy(): the idle driver frame after a press
 # each camera standby to engaged, often back to standby 0.14 to 10 s later), and panda now refuses SET and RES towards the camera
 # unless its own cruise is engaged (hyundai_canfd.h hyundai_canfd_stock_hda_set_press), so turning this on again does nothing.
 STANDBY_SET = False
+# KOVA kova_lfapress_1202 (janpoo 12/02 07:04 "시동 후 콤마가 LFA버튼을 먹힐 수 있게 ... 정차 상태에서 눌러 안되는거라면 크루즈가
+# enabled될때 켜지게 해줘"): with the kept camera the LFA is pressed only while openpilot cruise is engaged (CC.enabled), one round
+# of MAX_TRIES presses KEEP_PRESS_GAP_S apart per engagement, a new round at most every LFA_ROUND_GAP_S, and a driver LFA press
+# gives no new budget. Before, the LFA target was on whenever the sync ran (also openpilot off, always-on lateral alone) and
+# every driver LFA press re-armed it. Measured (rlogs 000007c8 0-13 and 000007ca 0-11, judgement f64af162d, presses inside the
+# driver frames): the camera LFA followed 22 of 22 driver LFA presses (0.29 to 0.48 s) and none of our 92 (2 more were followed
+# by a driver press 0.32 and 0.48 s later), at 0 to 54 km/h, with openpilot cruise engaged (51) or not (39), the camera cruise
+# engaged (ACCMode 1: 29), with the same bytes and counter towards the camera; the only difference found is the LFA bit in the
+# car bus frame (CRUISE_BUTTONS src 0), which only the driver press has. So the press at engagement is not expected to make the
+# camera follow; it limits our presses to the engaged cruise (cruise rules 4 and 5 of janpoo 11/30 kept: kova_txfix_1202 1B).
+LFA_ONLY_ENGAGED = True
+LFA_ENGAGE_ROUNDS = 1      # rounds of MAX_TRIES LFA presses per engagement (a camera that ignored 3 presses 2 s apart ignores more)
+LFA_ROUND_GAP_S = 30.0     # a new engagement re-arms ignored LFA presses only this long after the last round started (BACKOFF_S)
 
 MAIN = "main"
 LFA = "lfa"
@@ -382,6 +401,7 @@ class StockHdaSync:
     self.enabled_prev = False
     self.speed = CameraSetSpeedSync()
     self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
+    self.lfa_round_frame = None  # LFA_ONLY_ENGAGED: the first press of the last LFA round
 
   @staticmethod
   def _frames(seconds):
@@ -445,6 +465,9 @@ class StockHdaSync:
       # back on DRIVER_HOLDOFF_S later (rlog 000007c8: the 4 driver MAIN offs at 23:11:33 to 23:11:48 each 1.5 to 1.6 s later).
       main_keep = None if bool(getattr(CS, "driver_main_off", False)) else True
       lfa_keep = None if lateral_off else True
+      # kova_lfapress_1202: the LFA only while openpilot cruise is engaged (LFA_ONLY_ENGAGED, see there)
+      if LFA_ONLY_ENGAGED and not CC.enabled:
+        lfa_keep = None
       # STANDBY_SET (kova_hdasync_1201, off since kova_txfix_1202): SET while openpilot cruise is engaged without override
       override = bool(getattr(getattr(CC, "cruiseControl", None), "override", False))
       return {MAIN: main_keep, LFA: lfa_keep, SET: self.standby_set and bool(CC.enabled) and not override}
@@ -489,7 +512,7 @@ class StockHdaSync:
     # is turned off again after DRIVER_HOLDOFF_S, within the per-target press limit.
     for b in self.buttons.values():
       if b.driver_check:
-        if self.keep_camera and b.target:
+        if self.keep_camera and b.target and not (b is self.buttons[LFA] and LFA_ONLY_ENGAGED):
           b.reset()  # KEEP_CAMERA_HDA: the driver press reached the camera, press it back on (a new budget per driver press)
         elif b is not self.buttons[LFA] and b.target and b.target_frame < self.driver_start - self._frames(DRIVER_HOLDOFF_S):
           b.driver_owned = True
@@ -504,6 +527,8 @@ class StockHdaSync:
         b.mismatch_frame = None
         if self.keep_camera and b.target:
           b.reset()  # kova_hdasync_1201: reached, a later drop gets a new press budget
+          if b is self.buttons[LFA]:
+            self.lfa_round_frame = None  # kova_lfapress_1202: the camera follows, no LFA_ROUND_GAP_S wait
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
 
@@ -538,8 +563,16 @@ class StockHdaSync:
       # kova_hdasync_1201: LFA waits while a SET press for the camera standby is due
       if name == LFA and self._set_due(frame, camera, CS, stable):
         continue
-      if frame < b.next_frame or b.rounds >= MAX_ROUNDS or b.driver_owned:
+      lfa_engaged = name == LFA and self.keep_camera and LFA_ONLY_ENGAGED
+      max_rounds = LFA_ENGAGE_ROUNDS if lfa_engaged else MAX_ROUNDS
+      if frame < b.next_frame or b.rounds >= max_rounds or b.driver_owned:
         continue
+      # kova_lfapress_1202: a new LFA round (a new engagement) at most every LFA_ROUND_GAP_S
+      if lfa_engaged and b.tries == 0 and self.lfa_round_frame is not None and \
+         frame - self.lfa_round_frame < self._frames(LFA_ROUND_GAP_S):
+        continue
+      if lfa_engaged and b.tries == 0:
+        self.lfa_round_frame = frame
       b.tries += 1
       if b.tries >= MAX_TRIES:
         b.tries = 0

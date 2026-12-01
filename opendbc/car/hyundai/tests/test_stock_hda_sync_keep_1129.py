@@ -26,11 +26,14 @@ STOCK_STANDBY = {**STOCK_MAIN_OFF, "SETSPEED": 1, "SETSPEED_HUD": 1, "DISTANCE_C
 
 
 class TestKeepCamera(unittest.TestCase):
-  """KEEP_CAMERA_HDA on (the default since kova_camhda_1129)."""
+  """KEEP_CAMERA_HDA on (the default since kova_camhda_1129). kova_lfapress_1202: these pin the LFA target with
+  LFA_ONLY_ENGAGED off (kept whenever the sync runs, a new budget per driver press); the default (LFA only with openpilot cruise
+  engaged) is pinned in test_stock_hda_sync_lfapress_1202.py."""
   def setUp(self):
-    patcher = mock.patch.object(hs, "KEEP_CAMERA_HDA", True)
-    patcher.start()
-    self.addCleanup(patcher.stop)
+    for name, value in (("KEEP_CAMERA_HDA", True), ("LFA_ONLY_ENGAGED", False)):
+      patcher = mock.patch.object(hs, name, value)
+      patcher.start()
+      self.addCleanup(patcher.stop)
 
   def test_constants(self):
     self.assertTrue(hs.KEEP_CAMERA_HDA)  # patched on in this class
@@ -194,9 +197,14 @@ class TestDefaults(unittest.TestCase):
 
   def test_default_keeps_the_camera(self):
     d = Drive(always_on_lateral=True)
-    d.run(10)  # openpilot MAIN on, not engaged, no steering: the camera MAIN and LFA are turned on and kept
-    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    d.run(10)  # openpilot MAIN on, not engaged, no steering: the camera MAIN is turned on and kept
+    # kova_lfapress_1202 (janpoo 12/02 07:04): the camera LFA only once openpilot cruise is engaged
+    self.assertEqual(d.names(), [hs.MAIN])
     self.assertTrue(d.sync.keep_camera)
+    d.enabled = d.lat_active = True
+    d.run(10)
+    self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
+    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
 
 
 class TestLfaPressCopies(unittest.TestCase):
@@ -227,6 +235,7 @@ class TestLfaPressCopies(unittest.TestCase):
 
   def test_drive_sends_ten_lfa_copies(self):
     d = Drive(always_on_lateral=True)
+    d.enabled = d.lat_active = True  # kova_lfapress_1202: the LFA is pressed with openpilot cruise engaged
     d.run(10)
     self.assertEqual(d.names(), [hs.MAIN, hs.LFA])
     lfa_frame = [f for f, name, _ in d.sync.presses if name == hs.LFA][0]
