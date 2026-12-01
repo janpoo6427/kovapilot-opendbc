@@ -92,8 +92,12 @@ ANGLE_HANDOVER_TORQUE_END_BP = (2.0, 22.0)  # m/s
 ANGLE_HANDOVER_TORQUE_END_V = (220.0, 420.0)
 ANGLE_FILTER_RC_BP = (5.0, 10.0, 20.0)
 ANGLE_FILTER_RC_V = (0.2, 0.1, 0.0)
-# A CCNC_0x161 copy must reach panda before the next stock frame (50 ms); copies of older frames are not sent
-CCNC_COPY_MAX_AGE_NS = 20_000_000
+# A CCNC_0x161 copy is made only of a stock frame read at most this long ago. kova_txfix_1202 (janpoo 12/02 05:16, plan C): panda
+# keeps the newest copy and puts its cluster bits into every stock frame it forwards while the copy is less than 150 ms old
+# (hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US), so a late copy is still used; the same 150 ms here. Before, 20 ms: a copy
+# had to reach panda before the next stock frame, and in rlog 000007c8 222 stock frames got no copy (copy delay median 13.3 ms,
+# 99% 21.0 ms) and the stock frame without our icons went to the cluster.
+CCNC_COPY_MAX_AGE_NS = 150_000_000
 CCNC_SET_SPEED_UNSET = 255
 # KOVA: the set speed shown gray while ready before any set speed, in either unit (janpoo 11/30 07:05 "0으로 해줘";
 # kova_standby_1130 showed the openpilot initial set speed 40 km/h, 25 mph)
@@ -639,7 +643,7 @@ class CarController(CarControllerBase):
       # (hudControl.navigationActive), gray otherwise.
       # The hands-on warning and the green LFA icon change only while openpilot steers; without control authority
       # panda passes only copies that differ from the stock frame in these gray icons, set speed and gap bars.
-      # panda forwards the stock frame instead when this copy is missing, late or older than 150 ms.
+      # panda keeps the newest copy and uses it for the stock frames of the next 150 ms; without a copy the stock frame goes out.
       ccnc_161_nanos = getattr(CS, "ccnc_161_nanos", 0)
       ccnc_fresh = now_nanos is not None and 0 <= now_nanos - ccnc_161_nanos <= CCNC_COPY_MAX_AGE_NS
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)

@@ -1043,119 +1043,20 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self._rx(self._angle_meas_msg(0, MDPS_ADAS_AciFltSig_Lv2=status))
       self.assertEqual(status in (0, 2), self.safety.get_controls_allowed(), status)
 
-  # *** CCNC_0x161: host copy in place of the stock camera cluster frame ***
+  # *** CCNC_0x161: the host copy's cluster bits in the stock camera cluster frame (kova_txfix_1202) ***
+  # panda keeps the newest valid host copy (safety_tx_kept, it never goes out itself) and puts its cluster fields into every
+  # stock camera frame it forwards to the cluster while the copy is less than 150 ms old (safety_fwd_replace), with the stock
+  # counter and the checksum redone; without control authority only the display bits, rechecked on that stock frame.
 
   CCNC_PERIOD_US = 50000  # stock frame every 50 ms
   CCNC_HOST_DELAY_US = 20000
-
-  def _ccnc_msg(self, counter, alerts_2=0, sounds_2=0):
-    return self.packer.make_can_msg_safety("CCNC_0x161", 0, {"COUNTER": counter, "ALERTS_2": alerts_2, "SOUNDS_2": sounds_2,
-                                                             "LKA_ICON": 4, "SETSPEED_SPEED": 80})
-
-  def _ccnc_stock_forwarded(self, t_us):
-    self.safety.set_timer(t_us)
-    return self.safety.safety_fwd_hook(2, 0x161) == 0
-
-  def _ccnc_copy(self, t_us, counter, msg=None):
-    self.safety.set_timer(t_us)
-    return self._tx(self._ccnc_msg(counter) if msg is None else msg)
-
-  def _ccnc_cycles(self, start_frame, frames, copy=True):
-    # one stock frame per period, the host copy follows each stock frame; returns (forwarded, copy sent) per frame
-    out = []
-    for frame in range(start_frame, start_frame + frames):
-      t = frame * self.CCNC_PERIOD_US
-      forwarded = self._ccnc_stock_forwarded(t)
-      sent = self._ccnc_copy(t + self.CCNC_HOST_DELAY_US, frame & 0xFF) if copy else None
-      out.append((forwarded, sent))
-    return out
-
-  def test_ccnc_copy_replaces_stock_while_steering(self):
-    self.safety.set_controls_allowed(True)
-    cycles = self._ccnc_cycles(1, 30)
-    # first stock frame goes out before the host is known; its late copy is dropped so no counter is sent twice
-    self.assertEqual(cycles[0], (True, False))
-    # afterwards each stock frame is replaced by exactly one host copy
-    self.assertEqual(cycles[1:], [(False, True)] * 29)
-
-  def test_ccnc_copy_sent_only_once_per_stock_frame(self):
-    self.safety.set_controls_allowed(True)
-    self._ccnc_cycles(1, 3)
-    self.assertFalse(self._ccnc_stock_forwarded(4 * self.CCNC_PERIOD_US))
-    self.assertTrue(self._ccnc_copy(4 * self.CCNC_PERIOD_US + 10000, 4))
-    self.assertFalse(self._ccnc_copy(4 * self.CCNC_PERIOD_US + 20000, 4))
-
-  def test_ccnc_stock_when_not_steering(self):
-    self.safety.set_controls_allowed(False)
-    self.assertEqual(self._ccnc_cycles(1, 20), [(True, False)] * 20)
-    # stock is forwarded with no host copy at all
-    self.safety.set_controls_allowed(True)
-    self.assertEqual(self._ccnc_cycles(21, 20, copy=False), [(True, None)] * 20)
-
-  def test_ccnc_stock_after_disengage(self):
-    self.safety.set_controls_allowed(True)
-    self.assertEqual(self._ccnc_cycles(1, 5)[1:], [(False, True)] * 4)
-    self.safety.set_controls_allowed(False)
-    self.assertEqual(self._ccnc_cycles(6, 10), [(True, False)] * 10)
-
-  def test_ccnc_copy_with_always_on_lateral(self):
-    self._always_on()
-    self._engage_without_cruise()
-    self.assertEqual(self._ccnc_cycles(1, 5)[1:], [(False, True)] * 4)
-    # braking keeps always-on lateral, and with it the copy
-    self._rx(self._user_brake_msg(True))
-    self.assertEqual(self._ccnc_cycles(6, 3), [(False, True)] * 3)
-    # without lateral control (standstill) stock goes out again
-    self._rx(self._moving_msg(False))
-    self.assertEqual(self._ccnc_cycles(9, 3), [(True, False)] * 3)
-
-  def test_ccnc_stale_copy_forwards_stock(self):
-    max_age = 150000
-    for gap, forwarded in ((max_age - 1, False), (max_age, True), (max_age + 50000, True)):
-      self._reset_safety_hooks()
-      self._after_safety_reset()
-      self.safety.set_controls_allowed(True)
-      self._ccnc_cycles(1, 3)
-      last_copy = 3 * self.CCNC_PERIOD_US + self.CCNC_HOST_DELAY_US
-      self.assertEqual(self._ccnc_stock_forwarded(last_copy + gap), forwarded, gap)
-
-  def test_ccnc_bad_checksum_copy_forwards_stock(self):
-    self.safety.set_controls_allowed(True)
-    self._ccnc_cycles(1, 3)
-    t = 4 * self.CCNC_PERIOD_US
-    self.assertFalse(self._ccnc_stock_forwarded(t))
-    msg = self._ccnc_msg(4)
-    dat = bytearray(msg.data)[:32]
-    dat[0] ^= 1
-    self.assertFalse(self._ccnc_copy(t + self.CCNC_HOST_DELAY_US, 4, libsafety_py.make_CANPacket(msg.addr, msg.bus, bytes(dat))))
-    # the held-back frame is lost once, then stock is forwarded until a valid copy arrives
-    self.assertEqual(self._ccnc_cycles(5, 5, copy=False), [(True, None)] * 5)
-    self.assertEqual(self._ccnc_cycles(10, 3), [(True, False), (False, True), (False, True)])
-
-  def test_ccnc_late_copy_forwards_stock(self):
-    self.safety.set_controls_allowed(True)
-    self._ccnc_cycles(1, 3)
-    t = 4 * self.CCNC_PERIOD_US
-    self.assertFalse(self._ccnc_stock_forwarded(t))
-    # the copy of frame 4 has not arrived when frame 5 comes: frame 5 is forwarded and the late copy is dropped
-    self.assertTrue(self._ccnc_stock_forwarded(t + self.CCNC_PERIOD_US))
-    self.assertFalse(self._ccnc_copy(t + self.CCNC_PERIOD_US + 5000, 4))
-    self.assertEqual(self._ccnc_cycles(6, 3), [(False, True)] * 3)
-
-  def test_ccnc_copy_needs_stock_frame(self):
-    self.safety.set_controls_allowed(True)
-    # host copies alone never reach the cluster without a held-back stock frame
-    for frame in range(1, 10):
-      self.assertFalse(self._ccnc_copy(frame * self.CCNC_PERIOD_US, frame))
-
-  def test_ccnc_other_buses_and_modes_forwarded(self):
-    self.safety.set_controls_allowed(True)
-    self._ccnc_cycles(1, 3)
-    self.safety.set_timer(4 * self.CCNC_PERIOD_US)
-    self.assertEqual(self.safety.safety_fwd_hook(0, 0x161), 2)
-    self.assertEqual(self.safety.safety_fwd_hook(2, 0x162), 0)
-
-  # *** CCNC_0x161 without control authority: the cluster may show a ready (gray) openpilot cruise only ***
+  CCNC_HOST_MAX_AGE_US = 150000
+  # the cluster fields the host draws (hyundaicanfd.py create_ccnc_hands_on_cleared, hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_BITS)
+  CCNC_HOST_SIGNALS = ("LANELINE_LEFT", "LANELINE_RIGHT", "ALERTS_2", "SOUNDS_2", "SETSPEED_HUD", "DISTANCE_LEAD", "DISTANCE_CAR",
+                       "DISTANCE_SPACING", "DISTANCE", "SETSPEED_SPEED", "SETSPEED", "HDA_ICON", "NAV_ICON", "LFA_ICON",
+                       "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
+  CCNC_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "LFA_ICON": 2, "ALERTS_2": 0, "SOUNDS_2": 0,
+                  "SETSPEED_SPEED": 80}
 
   CCNC_STOCK_OFF = {"SETSPEED": 0, "SETSPEED_HUD": 0, "DISTANCE_CAR": 0, "DISTANCE": 0, "SETSPEED_SPEED": 255, "LFA_ICON": 0,
                     "LKA_ICON": 3, "ALERTS_2": 1, "SOUNDS_2": 2, "FCA_ICON": 1, "HDA_ICON": 1}
@@ -1172,43 +1073,215 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   def _ccnc_values(self, counter, **values):
     return {**self.CCNC_STOCK_OFF, "COUNTER": counter, **values}
 
-  def _ccnc_stock_frame(self, t_us, counter, bus=2):
-    # stock camera frame: received, then forwarded or held back
-    self.safety.set_timer(t_us)
-    self._rx(self.packer.make_can_msg_safety("CCNC_0x161", bus, self._ccnc_values(counter)))
-    return self.safety.safety_fwd_hook(2, 0x161) == 0
+  def _ccnc_stock_msg(self, counter, bus=2, **values):
+    return self.packer.make_can_msg_safety("CCNC_0x161", bus, self._ccnc_values(counter, **values))
 
-  def _ccnc_display_cycles(self, start_frame, frames, copy_counter_offset=0, stock_bus=2, **copy_values):
-    # (stock forwarded, host copy sent) per stock frame; the copy is the stock frame with copy_values changed
+  def _ccnc_frame(self, t_us, counter, bus=2, **stock_values):
+    """A stock camera frame like panda (fdcan.h): the forwarding decision, the RX hook, then the forwarded copy with the bits
+    the safety mode puts in (safety_fwd_replace). Returns (bytes the cluster gets, stock bytes, replaced)."""
+    self.safety.set_timer(t_us)
+    msg = self._ccnc_stock_msg(counter, bus, **stock_values)
+    self.assertEqual(self.safety.safety_fwd_hook(bus, 0x161), 0 if bus == 2 else 2)
+    self._rx(msg)
+    stock = bytes(msg[0].data[0:32])
+    out = libsafety_py.make_CANPacket(0x161, bus, stock)
+    replaced = self.safety.safety_fwd_replace(msg, out)
+    dat = bytes(out[0].data[0:32])
+    if replaced:
+      self.assertEqual(dat[2], stock[2])  # the stock counter
+    else:
+      self.assertEqual(dat, stock)
+    return dat, stock, replaced
+
+  def _ccnc_keep(self, t_us, msg):
+    """A host copy like the firmware: the TX hook, then safety_tx_kept (an accepted copy is always kept, never sent)."""
+    self.safety.set_timer(t_us)
+    accepted = self._tx(msg)
+    if accepted:
+      self.assertTrue(self.safety.safety_tx_kept(msg))
+      self.assertTrue(self.safety.safety_fwd_replace_source(msg))
+    return accepted
+
+  def _ccnc_display_cycles(self, start_frame, frames, copy_counter_offset=0, stock_bus=2, copy=True, **copy_values):
+    """Per stock frame: (the cluster got other bytes than the stock frame, the host copy of that frame accepted). The copy is
+    the stock frame with copy_values changed; panda uses it from the next stock frame on."""
     out = []
     for frame in range(start_frame, start_frame + frames):
       t = frame * self.CCNC_PERIOD_US
-      forwarded = self._ccnc_stock_frame(t, frame & 0xFF, stock_bus)
-      copy = self.packer.make_can_msg_safety("CCNC_0x161", 0, self._ccnc_values((frame + copy_counter_offset) & 0xFF, **copy_values))
-      out.append((forwarded, self._ccnc_copy(t + self.CCNC_HOST_DELAY_US, frame, copy)))
+      dat, stock, _ = self._ccnc_frame(t, frame & 0xFF, stock_bus)
+      sent = None
+      if copy:
+        msg = self._ccnc_stock_msg((frame + copy_counter_offset) & 0xFF, 0, **copy_values)
+        sent = self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, msg)
+      out.append((dat != stock, sent))
     return out
 
+  def _ccnc_cycles(self, start_frame, frames, copy=True):
+    # the engaged copy (needs control)
+    return self._ccnc_display_cycles(start_frame, frames, copy=copy, **self.CCNC_ENGAGED)
+
+  def test_ccnc_copy_bits_in_stock_frames_while_steering(self):
+    self.safety.set_controls_allowed(True)
+    cycles = self._ccnc_cycles(1, 30)
+    # the first stock frame goes out before any copy; from then on every stock frame carries the newest copy (no stock frame
+    # is held back any more, so none is lost and no counter is sent twice)
+    self.assertEqual(cycles, [(False, True)] + [(True, True)] * 29)
+
+  def test_ccnc_copy_never_goes_out_itself(self):
+    # an accepted copy is always kept (_ccnc_keep), also without a stock frame in between; the newest one is used
+    self.safety.set_controls_allowed(True)
+    for frame in range(1, 6):
+      self.assertTrue(self._ccnc_keep(frame * 10000, self._ccnc_stock_msg(frame, 0, **self.CCNC_ENGAGED)))
+    newest = {**self.CCNC_ENGAGED, "SETSPEED_SPEED": 90}
+    self.assertTrue(self._ccnc_keep(60000, self._ccnc_stock_msg(6, 0, **newest)))
+    dat, _, replaced = self._ccnc_frame(70000, 7)
+    self.assertTrue(replaced)
+    self.assertEqual(dat, bytes(self._ccnc_stock_msg(7, 2, **newest)[0].data[0:32]))
+
+  def test_ccnc_stock_when_not_steering(self):
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(self._ccnc_cycles(1, 20), [(False, False)] * 20)
+    # stock is forwarded with no host copy at all
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._ccnc_cycles(21, 20, copy=False), [(False, None)] * 20)
+
+  def test_ccnc_stock_after_disengage(self):
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._ccnc_cycles(1, 5)[1:], [(True, True)] * 4)
+    self.safety.set_controls_allowed(False)
+    # the kept engaged copy is not used without control: stock at once, and the engaged copies are refused
+    self.assertEqual(self._ccnc_cycles(6, 10), [(False, False)] * 10)
+
+  def test_ccnc_copy_with_always_on_lateral(self):
+    self._always_on()
+    self._engage_without_cruise()
+    self.assertEqual(self._ccnc_cycles(1, 5)[1:], [(True, True)] * 4)
+    # braking keeps always-on lateral, and with it the copy
+    self._rx(self._user_brake_msg(True))
+    self.assertEqual(self._ccnc_cycles(6, 3), [(True, True)] * 3)
+    # without lateral control (standstill) stock goes out again
+    self._rx(self._moving_msg(False))
+    self.assertEqual(self._ccnc_cycles(9, 3), [(False, False)] * 3)
+
+  def test_ccnc_stale_copy_forwards_stock(self):
+    for gap, replaced in ((self.CCNC_HOST_MAX_AGE_US - 1, True), (self.CCNC_HOST_MAX_AGE_US, False),
+                          (self.CCNC_HOST_MAX_AGE_US + 50000, False)):
+      self._reset_safety_hooks()
+      self._after_safety_reset()
+      self.safety.set_controls_allowed(True)
+      self._ccnc_cycles(1, 3)
+      last_copy = 3 * self.CCNC_PERIOD_US + self.CCNC_HOST_DELAY_US
+      self.assertEqual(self._ccnc_frame(last_copy + gap, 4)[2], replaced, gap)
+
+  def test_ccnc_bad_checksum_copy_forwards_stock(self):
+    self.safety.set_controls_allowed(True)
+    self._ccnc_cycles(1, 3)
+    t = 4 * self.CCNC_PERIOD_US
+    self.assertTrue(self._ccnc_frame(t, 4)[2])
+    msg = self._ccnc_stock_msg(4, 0, **self.CCNC_ENGAGED)
+    dat = bytearray(msg[0].data[0:32])
+    dat[0] ^= 1
+    self.assertFalse(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, libsafety_py.make_CANPacket(0x161, 0, bytes(dat))))
+    # a refused copy also ends the kept one: stock until a valid copy arrives
+    self.assertEqual(self._ccnc_cycles(5, 5, copy=False), [(False, None)] * 5)
+    self.assertEqual(self._ccnc_cycles(10, 3), [(False, True), (True, True), (True, True)])
+
+  def test_ccnc_late_copy_still_used(self):
+    # a stock frame whose copy is late carries the last copy (less than 150 ms old) with its own counter, and the late copy is
+    # still kept for the next ones (before: that stock frame went out as it was and the late copy was refused, rlog 000007c8)
+    self.safety.set_controls_allowed(True)
+    self._ccnc_cycles(1, 3)
+    t = 4 * self.CCNC_PERIOD_US
+    self.assertTrue(self._ccnc_frame(t, 4)[2])
+    self.assertTrue(self._ccnc_frame(t + self.CCNC_PERIOD_US, 5)[2])
+    self.assertTrue(self._ccnc_keep(t + self.CCNC_PERIOD_US + 5000, self._ccnc_stock_msg(4, 0, **self.CCNC_ENGAGED)))
+    self.assertEqual(self._ccnc_cycles(6, 3), [(True, True)] * 3)
+
+  def test_ccnc_other_buses_and_frames_unchanged(self):
+    self.safety.set_controls_allowed(True)
+    self._ccnc_cycles(1, 3)
+    self.safety.set_timer(4 * self.CCNC_PERIOD_US)
+    self.assertEqual(self.safety.safety_fwd_hook(0, 0x161), 2)
+    self.assertEqual(self.safety.safety_fwd_hook(2, 0x162), 0)
+    dat = bytes(range(32))
+    for addr, bus in ((0x161, 0), (0x161, 1), (0x162, 2), (0x1E0, 2)):
+      msg = libsafety_py.make_CANPacket(addr, bus, dat)
+      out = libsafety_py.make_CANPacket(addr, bus, dat)
+      self.assertFalse(self.safety.safety_fwd_replace(msg, out), (hex(addr), bus))
+      self.assertEqual(bytes(out[0].data[0:32]), dat, (hex(addr), bus))
+    # only a host copy towards the cluster (bus 0) only gives bytes
+    for bus in (1, 2):
+      self.assertFalse(self.safety.safety_fwd_replace_source(libsafety_py.make_CANPacket(0x161, bus, dat)), bus)
+
+  def test_ccnc_only_host_fields_from_copy(self):
+    # with control the cluster gets the stock frame forwarded now with only the cluster fields the host draws taken from the
+    # kept copy: every other signal (other warnings and sounds, the camera lane and lead drawing) and the counter follow the
+    # stock frame (carrot copies the whole frame)
+    sigs = self.packer.dbc.name_to_msg["CCNC_0x161"].sigs
+    self.assertTrue(set(self.CCNC_HOST_SIGNALS) <= set(sigs))
+    self.safety.set_controls_allowed(True)
+    t = 0
+    checked = 0
+    for name, sig in sigs.items():
+      if name in ("CHECKSUM", "COUNTER"):
+        continue
+      copy_value, stock_value = (1, 2) if sig.size >= 2 else (1, 0)
+      t += self.CCNC_PERIOD_US
+      self._ccnc_frame(t, 1)
+      self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, self._ccnc_stock_msg(1, 0, **{name: copy_value})))
+      t += self.CCNC_PERIOD_US
+      dat, _, replaced = self._ccnc_frame(t, 2, **{name: stock_value})
+      self.assertTrue(replaced, name)
+      take = copy_value if name in self.CCNC_HOST_SIGNALS else stock_value
+      expected = bytes(self._ccnc_stock_msg(2, 2, **{name: take})[0].data[0:32])
+      other = bytes(self._ccnc_stock_msg(2, 2, **{name: stock_value if take == copy_value else copy_value})[0].data[0:32])
+      self.assertNotEqual(expected, other, name)
+      self.assertEqual(dat, expected, name)
+      checked += 1
+    self.assertGreater(checked, 50)
+
+  # *** CCNC_0x161 without control authority: the cluster may show a ready (gray) openpilot cruise only ***
+
+  def test_ccnc_kept_copy_checked_again(self):
+    # safety_tx_kept runs the check again: an invalid copy the firmware would never offer is kept (never sent) but not used
+    self.safety.set_controls_allowed(True)
+    msg = self._ccnc_stock_msg(1, 0, **self.CCNC_ENGAGED)
+    dat = bytearray(msg[0].data[0:32])
+    dat[0] ^= 1
+    self.safety.set_timer(10000)
+    self.assertTrue(self.safety.safety_tx_kept(libsafety_py.make_CANPacket(0x161, 0, bytes(dat))))
+    self.assertFalse(self._ccnc_frame(20000, 2)[2])
+    # a frame of another length is neither kept nor changed
+    self.assertFalse(self.safety.safety_tx_kept(libsafety_py.make_CANPacket(0x161, 0, bytes(24))))
+    self.assertTrue(self._ccnc_keep(30000, self._ccnc_stock_msg(3, 0, **self.CCNC_ENGAGED)))
+    self.safety.set_timer(40000)
+    short = libsafety_py.make_CANPacket(0x161, 2, bytes(24))
+    out = libsafety_py.make_CANPacket(0x161, 2, bytes(24))
+    self.assertFalse(self.safety.safety_fwd_replace(short, out))
+    self.assertEqual(bytes(out[0].data[0:24]), bytes(24))
+    self.assertTrue(self._ccnc_frame(50000, 5)[2])
+
   def test_ccnc_gray_copy_needs_longitudinal(self):
-    # without openpilot longitudinal no copy goes out without control, even with the stock frame received
+    # without openpilot longitudinal no copy is accepted without control, even with the stock frame received
     if self.CCNC_DISPLAY_WITHOUT_CONTROL:
       self.skipTest("longitudinal mode")
-    self.assertEqual(self._ccnc_display_cycles(1, 10, **self.CCNC_GRAY), [(True, False)] * 10)
-    self.assertEqual(self._ccnc_display_cycles(11, 3), [(True, False)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(1, 10, **self.CCNC_GRAY), [(False, False)] * 10)
+    self.assertEqual(self._ccnc_display_cycles(11, 3), [(False, False)] * 3)
 
   def test_ccnc_gray_cruise_copy_without_control(self):
     self._ccnc_display_mode()
     self.safety.set_controls_allowed(False)
     cycles = self._ccnc_display_cycles(1, 20, **self.CCNC_GRAY)
-    self.assertEqual(cycles[0], (True, False))
-    self.assertEqual(cycles[1:], [(False, True)] * 19)
+    self.assertEqual(cycles, [(False, True)] + [(True, True)] * 19)
     self.assertFalse(self.safety.get_controls_allowed())
     # hidden icons, no set speed yet and other gap bars are display only too
     self.assertEqual(self._ccnc_display_cycles(21, 3, SETSPEED=0, SETSPEED_HUD=0, DISTANCE_CAR=0, LFA_ICON=0, DISTANCE=2),
-                     [(False, True)] * 3)
-    # an unchanged copy as well
-    self.assertEqual(self._ccnc_display_cycles(24, 3), [(False, True)] * 3)
+                     [(True, True)] * 3)
+    # an unchanged copy as well (the cluster gets the stock bytes)
+    self.assertEqual(self._ccnc_display_cycles(24, 3), [(True, True), (False, True), (False, True)])
     # the ready set speed 0 gray before any set speed (janpoo 11/30 07:05 "0으로 해줘") is display only too
-    self.assertEqual(self._ccnc_display_cycles(27, 3, **{**self.CCNC_GRAY, "SETSPEED_SPEED": 0}), [(False, True)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(27, 3, **{**self.CCNC_GRAY, "SETSPEED_SPEED": 0}),
+                     [(False, True), (True, True), (True, True)])
 
   def test_ccnc_copy_without_control_no_engaged_icons(self):
     self._ccnc_display_mode()
@@ -1217,13 +1290,13 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
                         ("NAV_ICON", 2), ("NAV_ICON", 4)):
       self._reset_safety_hooks()
       self._after_safety_reset()
-      self.assertEqual(self._ccnc_display_cycles(1, 3, **self.CCNC_GRAY)[1:], [(False, True)] * 2, (name, value))
-      self.assertEqual(self._ccnc_display_cycles(4, 1, **{**self.CCNC_GRAY, name: value}), [(False, False)], (name, value))
-      # the held-back frame is lost once, then stock goes out until a valid copy
-      self.assertEqual(self._ccnc_display_cycles(5, 2, **self.CCNC_GRAY), [(True, False), (False, True)], (name, value))
+      self.assertEqual(self._ccnc_display_cycles(1, 3, **self.CCNC_GRAY)[1:], [(True, True)] * 2, (name, value))
+      self.assertEqual(self._ccnc_display_cycles(4, 1, **{**self.CCNC_GRAY, name: value}), [(True, False)], (name, value))
+      # the refused copy ends the kept one: stock until a valid copy
+      self.assertEqual(self._ccnc_display_cycles(5, 2, **self.CCNC_GRAY), [(False, True), (True, True)], (name, value))
       # with control the same copy is fine
       self.safety.set_controls_allowed(True)
-      self.assertEqual(self._ccnc_display_cycles(7, 2, **{**self.CCNC_GRAY, name: value}), [(False, True)] * 2, (name, value))
+      self.assertEqual(self._ccnc_display_cycles(7, 2, **{**self.CCNC_GRAY, name: value}), [(True, True)] * 2, (name, value))
 
   def test_ccnc_copy_without_control_keeps_other_signals(self):
     self._ccnc_display_mode()
@@ -1241,60 +1314,60 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
         cycles = self._ccnc_display_cycles(3, 1, copy_counter_offset=1, **self.CCNC_GRAY)
       else:
         cycles = self._ccnc_display_cycles(3, 1, **{**self.CCNC_GRAY, name: other})
-      self.assertEqual(cycles, [(False, False)], name)
+      self.assertEqual(cycles, [(True, False)], name)
       self.safety.set_controls_allowed(True)
       self.assertEqual(self._ccnc_display_cycles(4, 2, **{**self.CCNC_GRAY, name: other} if name != "COUNTER" else self.CCNC_GRAY),
-                       [(True, False), (False, True)], name)
+                       [(False, True), (True, True)], name)
 
   def test_ccnc_copy_without_control_needs_camera_frame(self):
     self._ccnc_display_mode()
     # the comparison frame is the stock camera frame on bus 2 only
-    self.assertEqual(self._ccnc_display_cycles(1, 5, stock_bus=0, **self.CCNC_GRAY), [(True, False)] * 5)
+    self.assertEqual(self._ccnc_display_cycles(1, 5, stock_bus=0, **self.CCNC_GRAY), [(False, False)] * 5)
     # a copy of the previous stock frame no longer matches once the next one is received
     self._reset_safety_hooks()
     self._after_safety_reset()
     self._ccnc_display_cycles(1, 3, **self.CCNC_GRAY)
-    self.assertEqual(self._ccnc_display_cycles(4, 1, copy_counter_offset=-1, **self.CCNC_GRAY), [(False, False)])
+    self.assertEqual(self._ccnc_display_cycles(4, 1, copy_counter_offset=-1, **self.CCNC_GRAY), [(True, False)])
 
   def test_ccnc_gray_copy_then_control(self):
     self._ccnc_display_mode()
-    # the gray copy keeps replacing stock frames when control comes and goes; engaged-looking copies need control
+    # the gray copy keeps going into the stock frames when control comes and goes; engaged-looking copies need control
     self._ccnc_display_cycles(1, 2, **self.CCNC_GRAY)
     self.safety.set_controls_allowed(True)
     engaged = {**self.CCNC_GRAY, "SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "LFA_ICON": 2, "ALERTS_2": 0, "SOUNDS_2": 0}
-    self.assertEqual(self._ccnc_display_cycles(3, 3, **engaged), [(False, True)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(3, 3, **engaged), [(True, True)] * 3)
     self.safety.set_controls_allowed(False)
-    # the last copy looked engaged: stock goes out first, then the gray copy again
-    self.assertEqual(self._ccnc_display_cycles(6, 3, **self.CCNC_GRAY), [(True, False), (False, True), (False, True)])
+    # the kept copy looks engaged: stock first, then the gray copy again
+    self.assertEqual(self._ccnc_display_cycles(6, 3, **self.CCNC_GRAY), [(False, True), (True, True), (True, True)])
 
   def test_ccnc_engaged_gap_copy_needs_control(self):
     self._ccnc_display_mode()
     # KOVA 11/28: the engaged copy also shows the gap spacing and the followed lead (DISTANCE_SPACING, DISTANCE_LEAD),
-    # after an automatic engage too; with control it replaces the stock frame, without control it is not sent
+    # after an automatic engage too; with control it goes into the stock frames, without control it is refused
     engaged_gap = {**self.CCNC_GRAY, "SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "DISTANCE_SPACING": 1,
                    "DISTANCE_LEAD": 2, "ALERTS_2": 0, "SOUNDS_2": 0}
     self.safety.set_controls_allowed(True)
-    self.assertEqual(self._ccnc_display_cycles(1, 4, **engaged_gap)[1:], [(False, True)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(1, 4, **engaged_gap)[1:], [(True, True)] * 3)
     self.safety.set_controls_allowed(False)
     for frame, name in enumerate(("DISTANCE_SPACING", "DISTANCE_LEAD"), start=5):
-      self.assertEqual(self._ccnc_display_cycles(frame, 1, **{**self.CCNC_GRAY, name: engaged_gap[name]}), [(True, False)], name)
+      self.assertEqual(self._ccnc_display_cycles(frame, 1, **{**self.CCNC_GRAY, name: engaged_gap[name]}), [(False, False)], name)
 
   def test_ccnc_nav_icon_copy(self):
     self._ccnc_display_mode()
     # KOVA 11/28: the copy shows the NAV icon gray while ready (also over a hidden or green stock icon) and green only
-    # while engaged with navigation info; gray or hidden goes out without control, green or white only with control
+    # while engaged with navigation info; gray or hidden is accepted without control, green or white only with control
     self.safety.set_controls_allowed(False)
     for frame, nav in enumerate((1, 0, 1), start=1):
-      self.assertEqual(self._ccnc_display_cycles(frame, 1, **{**self.CCNC_GRAY, "NAV_ICON": nav})[0][1], frame > 1, nav)
+      self.assertTrue(self._ccnc_display_cycles(frame, 1, **{**self.CCNC_GRAY, "NAV_ICON": nav})[0][1], nav)
     for i, nav in enumerate((2, 4, 3, 15)):
-      # blocked; the held-back stock frame is lost once, then stock goes out until a gray copy again
-      self.assertEqual(self._ccnc_display_cycles(4 + 3 * i, 1, **{**self.CCNC_GRAY, "NAV_ICON": nav}), [(False, False)], nav)
-      self.assertEqual(self._ccnc_display_cycles(5 + 3 * i, 2, **{**self.CCNC_GRAY, "NAV_ICON": 1}), [(True, False), (False, True)], nav)
+      # refused; the kept copy ends, stock until a gray copy again
+      self.assertEqual(self._ccnc_display_cycles(4 + 3 * i, 1, **{**self.CCNC_GRAY, "NAV_ICON": nav}), [(True, False)], nav)
+      self.assertEqual(self._ccnc_display_cycles(5 + 3 * i, 2, **{**self.CCNC_GRAY, "NAV_ICON": 1}), [(False, True), (True, True)], nav)
     self.assertFalse(self.safety.get_controls_allowed())
     engaged = {**self.CCNC_GRAY, "SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "DISTANCE_SPACING": 1, "NAV_ICON": 2,
                "ALERTS_2": 0, "SOUNDS_2": 0}
     self.safety.set_controls_allowed(True)
-    self.assertEqual(self._ccnc_display_cycles(16, 3, **engaged), [(False, True)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(16, 3, **engaged), [(True, True)] * 3)
 
 
 class TestHyundaiCanfdAngleSteeringLong(HyundaiLongitudinalBase, TestHyundaiCanfdAngleSteering):
@@ -1659,11 +1732,10 @@ class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, 
     self.assertTrue(self._lateral_cmd_allowed())
     lanes = {"LANELINE_LEFT": 2, "LANELINE_RIGHT": 0, "LCA_LEFT_ICON": 4, "LCA_RIGHT_ICON": 1, "LFA_ICON": 2}
     cycles = self._ccnc_display_cycles(1, 5, **lanes)
-    self.assertEqual(cycles[0], (True, False))
-    self.assertEqual(cycles[1:], [(False, True)] * 4)
+    self.assertEqual(cycles, [(False, True)] + [(True, True)] * 4)
     self._rx(self._moving_msg(False))
     self.assertFalse(self._lateral_cmd_allowed())
-    self.assertEqual(self._ccnc_display_cycles(6, 3, **lanes), [(True, False)] * 3)
+    self.assertEqual(self._ccnc_display_cycles(6, 3, **lanes), [(False, False)] * 3)
 
   def test_main_cruise_needs_longitudinal(self):
     self._main_ready(safety_param=self.SAFETY_PARAM & ~HyundaiSafetyFlags.LONG, main_off=False)
@@ -1798,6 +1870,15 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     super().setUp()
     self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC)
     self.out = []
+    # kova_txfix_1202: the camera's own cruise engaged (SET and RES towards the camera need it, test_stock_hda_set_resume_need_camera_engaged)
+    self._cam_scc_cnt = 0
+    self._cam_scc(1)
+
+  def _cam_scc(self, acc_mode, main_on=True):
+    """The camera's own SCC_CONTROL on the camera bus (RX checked: counter and checksum)."""
+    self._cam_scc_cnt = (self._cam_scc_cnt + 1) % 256
+    values = {"MainMode_ACC": int(main_on), "ACCMode": acc_mode, "COUNTER": self._cam_scc_cnt}
+    self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC_CONTROL", 2, values)))
 
   def _driver_msg(self, counter=0, **values):
     """A driver CRUISE_BUTTONS frame on the car bus with the driver checksum (cruise_buttons_checksum)."""
@@ -2191,11 +2272,12 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
   def test_ccnc_hide_hda_and_lead_without_control(self):
     self.safety.set_controls_allowed(False)
     cycles = self._hide_cycles(1, 6, **self.CCNC_HIDDEN)
-    self.assertEqual(cycles, [(True, False)] + [(False, True)] * 5)
+    self.assertEqual(cycles, [(False, True)] + [(True, True)] * 5)
     self.assertFalse(self.safety.get_controls_allowed())
     for i, (name, value) in enumerate(self.CCNC_HIDDEN.items()):  # each alone, the others stock
-      self.assertEqual(self._hide_cycles(7 + 3 * i, 3, **{name: value}), [(False, True)] * 3, name)
-    self.assertEqual(self._hide_cycles(16, 3), [(False, True)] * 3)  # unchanged
+      self.assertEqual(self._hide_cycles(7 + 3 * i, 3, **{name: value}), [(True, True)] * 3, name)
+    # unchanged (the kept copy from frame 15 still hides the spacing)
+    self.assertEqual(self._hide_cycles(16, 3), [(True, True), (False, True), (False, True)])
 
   def test_ccnc_hide_only_without_control(self):
     # other values than 0 or stock are refused without control: nothing looks engaged
@@ -2206,9 +2288,9 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self._after_safety_reset()
       self.assertEqual(self._hide_cycles(1, 3)[1:], [(False, True)] * 2, (name, value))
       self.assertEqual(self._hide_cycles(4, 1, **{name: value}), [(False, False)], (name, value))
-      self.assertEqual(self._hide_cycles(5, 2), [(True, False), (False, True)], (name, value))
+      self.assertEqual(self._hide_cycles(5, 2), [(False, True), (False, True)], (name, value))
       self.safety.set_controls_allowed(True)  # with control the same copy is fine
-      self.assertEqual(self._hide_cycles(7, 2, **{name: value}), [(False, True)] * 2, (name, value))
+      self.assertEqual(self._hide_cycles(7, 2, **{name: value}), [(False, True), (True, True)], (name, value))
 
   def test_ccnc_gray_hda_without_control(self):
     # KOVA kova_standby_1130 (janpoo 11/30 05:58): with the openpilot MAIN ready the cluster HDA icon stays gray without
@@ -2219,14 +2301,15 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self.safety.set_controls_allowed(False)
       self.CCNC_STOCK_HDA = {**TestHyundaiCanfdAngleSteeringLongStockHdaSync.CCNC_STOCK_HDA, "HDA_ICON": stock_hda}
       cycles = self._hide_cycles(1, 4, HDA_ICON=1, DISTANCE_LEAD=0, DISTANCE_SPACING=0)
-      self.assertEqual(cycles, [(True, False)] + [(False, True)] * 3, stock_hda)
+      self.assertEqual(cycles, [(False, True)] + [(True, True)] * 3, stock_hda)
       self.assertFalse(self.safety.get_controls_allowed())
       frame = 5
       for value in (2, 3, 5):
         if value == stock_hda:
           continue
-        self.assertEqual(self._hide_cycles(frame, 1, HDA_ICON=value), [(False, False)], (stock_hda, value))
-        self.assertEqual(self._hide_cycles(frame + 1, 2), [(True, False), (False, True)], (stock_hda, value))
+        # the frame carries the kept copy (gray HDA, hidden lead) only right after the cycles above
+        self.assertEqual(self._hide_cycles(frame, 1, HDA_ICON=value), [(frame == 5, False)], (stock_hda, value))
+        self.assertEqual(self._hide_cycles(frame + 1, 2), [(False, True), (False, True)], (stock_hda, value))
         frame += 3
 
   def test_ccnc_gray_hda_needs_flag(self):
@@ -2241,7 +2324,7 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
     self.assertEqual(self._hide_cycles(1, 3)[1:], [(False, True)] * 2)
     for i, (name, value) in enumerate(self.CCNC_HIDDEN.items()):
       self.assertEqual(self._hide_cycles(4 + 3 * i, 1, **{name: value}), [(False, False)], name)
-      self.assertEqual(self._hide_cycles(5 + 3 * i, 2), [(True, False), (False, True)], name)
+      self.assertEqual(self._hide_cycles(5 + 3 * i, 2), [(False, True), (False, True)], name)
 
   def test_stock_hda_set_press_only_with_controls(self):
     # SET towards the camera (its cruise standby after a brake) only while controls are allowed (kova_cluster_1129)
@@ -2294,6 +2377,31 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
         self._driver(t, counter)
       self.assertEqual(accepted, 3 if controls_allowed else 0)
       self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
+
+  def test_stock_hda_set_resume_need_camera_engaged(self):
+    # kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): no SET towards a camera cruise in standby any more (it started the camera's
+    # own cruise, rlog 000007c8); SET and RES only while the camera cruise is engaged (MAIN on, ACCMode 1), to step its set speed
+    self._rx(self._moving_msg(True))
+    self.safety.set_controls_allowed(True)
+    t = 0
+    self._driver(t)
+    for acc_mode, main_on, allowed in ((1, True, True), (4, True, False), (2, True, False), (0, True, False), (0, False, False),
+                                       (1, False, False), (1, True, True)):
+      self._cam_scc(acc_mode, main_on)
+      for btn in (Buttons.SET, Buttons.RESUME):
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        self.assertEqual(self._speed_press(t, 1, btn), allowed, (acc_mode, main_on, btn))
+    # checked again when the button goes into the driver frame: the camera went to standby in between
+    t += HYUNDAI_HDA_PRESS_GAP_US
+    self.assertTrue(self._speed_press(t, 2, Buttons.SET))
+    self._cam_scc(4)
+    self._driver(t + 5000, counter=3)
+    self.assertEqual(self.out[-1][2], 0)
+    # MAIN and LFA presses do not depend on it
+    t += HYUNDAI_HDA_PRESS_GAP_US
+    self.assertTrue(self._press(t, 4, "LDA_BTN"))
+    self._driver(t + 5000, counter=5)
+    self.assertEqual(self.out[-1][2], 0x80)
 
   def test_stock_hda_cancel_resume_still_blocked(self):
     self.safety.set_controls_allowed(True)
@@ -3733,6 +3841,18 @@ class TestKeptHooksOtherModes(common.SafetyTestBase):
         self.assertFalse(self.safety.safety_fwd_replace(msg, out), (mode, hex(addr), bus))
         self.assertFalse(self.safety.safety_fwd_replace_source(msg), (mode, hex(addr), bus))
         self.assertEqual(bytes(out[0].data[0:8]), b"\x5a\x30\x80\x20\x00\x00\x00\x00")
+
+  def test_ccnc_not_kept_or_replaced_without_angle_steering(self):
+    # kova_txfix_1202: the CCNC_0x161 copy is kept and put into the stock frames only with angle steering
+    for param in (HyundaiSafetyFlags.CAMERA_SCC, HyundaiSafetyFlags.CAMERA_SCC | HyundaiSafetyFlags.LONG, 0):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundaiCanfd, param)
+      self.safety.set_controls_allowed(True)
+      dat = bytes(range(32))
+      self.assertFalse(self.safety.safety_tx_kept(libsafety_py.make_CANPacket(0x161, 0, dat)), param)
+      msg = libsafety_py.make_CANPacket(0x161, 2, dat)
+      out = libsafety_py.make_CANPacket(0x161, 2, dat)
+      self.assertFalse(self.safety.safety_fwd_replace(msg, out), param)
+      self.assertEqual(bytes(out[0].data[0:32]), dat, param)
 
 
 if __name__ == "__main__":

@@ -256,6 +256,10 @@ typedef struct {
   uint32_t fwd_replace_addr;
   uint8_t fwd_replace_rx_bus;
   uint8_t fwd_replace_host_bus;
+  // KOVA kova_txfix_1202: a second id the same way (0 none)
+  uint32_t fwd_replace_addr2;
+  uint8_t fwd_replace_rx_bus2;
+  uint8_t fwd_replace_host_bus2;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -408,12 +412,11 @@ typedef struct {
   bool hyundai_angle_steer_active;        // the last accepted LFA_ALT (0xCB) command was active (state 2)
   bool hyundai_angle_ext_fault_hideable;  // the current MDPS external-only fault (Lv2 = 2) began while openpilot steered
   uint32_t hyundai_angle_ext_fault_ts;    // first MDPS frame of the current external-only fault
-  bool hyundai_ccnc_host_seen;      // host sent a valid CCNC_0x161 copy and has not fallen behind since
+  bool hyundai_ccnc_host_seen;      // host sent a valid CCNC_0x161 copy (kept, kova_txfix_1202) and no invalid one since
   uint32_t hyundai_ccnc_host_ts;    // last valid host CCNC_0x161 copy
-  bool hyundai_ccnc_stock_pending;  // the last stock CCNC_0x161 was held back and waits for its host copy
+  uint8_t hyundai_ccnc_host[32];    // kova_txfix_1202: the last valid host CCNC_0x161 copy, put into the stock frames
   uint8_t hyundai_ccnc_stock[32];   // last stock CCNC_0x161 frame from the camera
   bool hyundai_ccnc_stock_valid;
-  bool hyundai_ccnc_host_display;   // the last valid host copy changed only the cruise display (no control needed)
   bool hyundai_nav_host_seen;       // host sent a valid 0x4A3 road class copy and has not fallen behind since
   uint32_t hyundai_nav_host_ts;     // last valid host 0x4A3 copy
   bool hyundai_nav_stock_pending;   // the last stock 0x4A3 from the car was held back and waits for its host copy
@@ -431,6 +434,7 @@ typedef struct {
   uint8_t hyundai_hda_press_copies;    // copies accepted in the current press
   uint8_t hyundai_hda_press_button;    // button byte (0x08 MAIN or 0x80 LFA) of the current press
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
+  bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)
   bool hyundai_main_button_prev;       // the last driver CRUISE_BUTTONS frame had the MAIN bit
   bool hyundai_main_on_press;          // the driver MAIN press in progress turns the openpilot MAIN on (MAIN start)

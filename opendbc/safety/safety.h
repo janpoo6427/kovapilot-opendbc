@@ -51,7 +51,8 @@
 // and counter). Only frames with the id and bus the mode names (safety_hooks fwd_replace_addr, fwd_replace_rx_bus) reach the
 // mode, every other forwarded frame costs one id check. A kept host frame with that id on fwd_replace_host_bus
 // (safety_fwd_replace_source) only gives bytes and waits for no received frame. Hyundai CAN-FD: the driver CRUISE_BUTTONS
-// towards the camera with our press bit (ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal, kova_hdasync_1201).
+// towards the camera with our press bit (ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal, kova_hdasync_1201), and the camera
+// CCNC_0x161 towards the cluster with our cluster bytes (second id, kova_txfix_1202).
 #define SAFETY_FWD_REPLACE_HOOKS
 
 static uint32_t GET_BYTES_LE(const CANPacket_t *msg, int start, int len) {
@@ -309,9 +310,13 @@ static bool rx_tx_copy(const CANPacket_t *msg, CANPacket_t *to_send) {
 }
 
 // the received msg is one the mode may change on its way out (both copies have the same hooks, see safety_fwd_replace)
+// KOVA kova_txfix_1202: one of two ids (fwd_replace_addr2 0 = none)
 static bool fwd_replace_wanted(const CANPacket_t *msg) {
   const safety_hooks *hooks = safety_setup.current_hooks;
-  return (hooks->fwd_replace != NULL) && (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_rx_bus);
+  const bool first = (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_rx_bus);
+  const bool second = (hooks->fwd_replace_addr2 != 0U) && (msg->addr == hooks->fwd_replace_addr2) &&
+                      (msg->bus == hooks->fwd_replace_rx_bus2);
+  return (hooks->fwd_replace != NULL) && (first || second);
 }
 
 // KOVA (SAFETY_FWD_REPLACE_HOOKS): the firmware asks safety_fwd_replace only when this is true; it only reads the setup
@@ -537,7 +542,10 @@ bool safety_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
 // so the firmware does not wait for a received frame for it
 bool safety_fwd_replace_source(const CANPacket_t *msg) {
   const safety_hooks *hooks = safety_setup.current_hooks;
-  return (hooks->fwd_replace != NULL) && (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_host_bus);
+  const bool first = (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_host_bus);
+  const bool second = (hooks->fwd_replace_addr2 != 0U) && (msg->addr == hooks->fwd_replace_addr2) &&
+                      (msg->bus == hooks->fwd_replace_host_bus2);
+  return (hooks->fwd_replace != NULL) && (first || second);
 }
 
 // 1Hz safety function called by main

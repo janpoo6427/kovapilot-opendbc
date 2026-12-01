@@ -32,8 +32,19 @@ class KeepBase(unittest.TestCase):
 
 
 class TestStandbySet(KeepBase):
-  def test_switch_on(self):
-    self.assertTrue(hs.STANDBY_SET)
+  def test_switch_off(self):
+    # kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): no SET towards the camera standby by default any more; the tests below
+    # turn the switch on to pin what it does (panda now refuses SET and RES unless the camera cruise is engaged)
+    self.assertFalse(hs.STANDBY_SET)
+
+  def test_no_set_in_standby_by_default(self):
+    d = StandbyDrive(always_on_lateral=True, camera=StandbyCamera())
+    d.enabled = d.lat_active = True
+    d.camera.state[hs.LFA] = False
+    d.run(60)
+    self.assertNotIn(hs.SET, d.names())
+    self.assertEqual(d.camera.acc_mode, 4)
+    self.assertEqual(d.names(), [hs.LFA])  # LFA does not wait for a SET
 
   def test_set_pressed_in_standby_with_flag(self):
     d = self.standby().run(10)

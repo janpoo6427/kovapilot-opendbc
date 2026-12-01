@@ -67,6 +67,8 @@ class Drive:
     self.steer = False
     self.gear = GearShifter.drive
     self.available = True  # openpilot cruise MAIN (cruiseState.available)
+    self.driver_main_off = False  # kova_txfix_1202: CarState.driver_main_off (the driver MAIN off)
+    self.lateral_off = False  # kova_txfix_1202: hudControl.lateralOff (the steering off with the LFA button)
     self.v_ego = 20.0
     self.driver = None  # (start, end, button) real press: reaches the camera and toggles openpilot
     self.camera_fresh = True
@@ -77,7 +79,7 @@ class Drive:
     button = self.driver[2] if pressed else None
     return SimpleNamespace(
       cruise_buttons=[1 if button == "set" else 0], main_buttons=[1 if button == hs.MAIN else 0],
-      lda_button=1 if button == hs.LFA else 0,
+      lda_button=1 if button == hs.LFA else 0, driver_main_off=self.driver_main_off,
       cruise_info={"MainMode_ACC": int(self.camera.state[hs.MAIN])}, ccnc_161={"LFA_ICON": int(self.camera.state[hs.LFA])},
       ccnc_161_nanos=self.frame * NS_PER_FRAME if self.camera_fresh else 1,
       out=SimpleNamespace(standstill=self.standstill, gearShifter=self.gear, brakePressed=self.brake, steeringPressed=self.steer,
@@ -89,7 +91,7 @@ class Drive:
       if self.driver is not None and self.frame == self.driver[0]:
         self.camera.press(self.frame, self.driver[2])
       self.camera.step(self.frame)
-      CC = SimpleNamespace(enabled=self.enabled, latActive=self.lat_active)
+      CC = SimpleNamespace(enabled=self.enabled, latActive=self.lat_active, hudControl=SimpleNamespace(lateralOff=self.lateral_off))
       button = self.sync.update(self.frame, CC, self.cs(), self.frame * NS_PER_FRAME)
       if button is not None:
         self.ours.append((self.frame, button))

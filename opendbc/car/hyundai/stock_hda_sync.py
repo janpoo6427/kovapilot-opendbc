@@ -118,6 +118,12 @@ above TURN_ON_MIN_SPEED and the camera MAIN on with its cruise in standby (SCC_C
 `elif CS.ACCMode in [0, 4]`, but rlogs 79c, 7c0 and 7c4 show the camera MAIN on only with ACCMode 1, 2 or 4), press SET every
 KEEP_PRESS_GAP_S. Of our 293 LFA presses 233 came while the camera was in standby (kova_camhdakeep_1201); a driver SET brought
 the camera out of standby 0.2 s later (000007ab). Our SCC_CONTROL still replaces the camera's towards the car.
+
+The driver choice and no SET in standby (kova_txfix_1202, janpoo 12/02 05:16, plan 1B and 2B): with the camera kept in HDA a
+camera MAIN or LFA the driver turned off himself stays off until he turns it on again or a new cruise engagement turns the
+steering on (targets: the driver MAIN off, CarState.driver_main_off, and the steering off with the LFA button,
+hudControl.lateralOff, are the openpilot state of that choice); a driver press that leaves openpilot on is still pressed back.
+STANDBY_SET is off again and panda accepts SET and RES towards the camera only while its own cruise is engaged.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -167,8 +173,11 @@ RELEASE_FRAMES = 3
 # [0, 4]), but the camera MAIN on came only with ACCMode 1, 2 or 4 in rlogs 79c, 7c0 and 7c4 (kova_hdasync_1201)
 CAMERA_STANDBY_MODES = (4,)
 IDLE = "idle"  # press_copy(): the idle driver frame after a press
-# KOVA kova_hdasync_1201 (janpoo 12/01 20:53, plan 2 A): SET towards the camera while its cruise is in standby (module doc)
-STANDBY_SET = True
+# KOVA kova_hdasync_1201 (janpoo 12/01 20:53, plan 2 A): SET towards the camera while its cruise is in standby (module doc).
+# Off since kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): a SET there started the camera's own cruise (rlog 000007c8: 12 SETs,
+# each camera standby to engaged, often back to standby 0.14 to 10 s later), and panda now refuses SET and RES towards the camera
+# unless its own cruise is engaged (hyundai_canfd.h hyundai_canfd_stock_hda_set_press), so turning this on again does nothing.
+STANDBY_SET = False
 
 MAIN = "main"
 LFA = "lfa"
@@ -428,9 +437,17 @@ class StockHdaSync:
     # off; the cluster draws the openpilot state and hides the camera HDA icon and lead without control authority
     self.keep_camera = KEEP_CAMERA_HDA
     if self.keep_camera:
-      # STANDBY_SET (kova_hdasync_1201): SET while openpilot cruise is engaged without override
+      # kova_txfix_1202 (janpoo 12/02 05:16, plan 1B; cruise rules 4 and 5 of janpoo 11/30): a camera MAIN or LFA the driver
+      # turned off himself is not pressed back on. The openpilot state already holds the driver choice: the driver MAIN off
+      # (CarState.driver_main_off, until his next MAIN press) and the steering off with the LFA button (hudControl.lateralOff,
+      # until his next LFA press or a new cruise engagement, kovapilot always_lateral_runtime.py). While it holds, the target is
+      # None (the camera stays as the driver left it); afterwards it is on again. Before, every driver MAIN or LFA off was pressed
+      # back on DRIVER_HOLDOFF_S later (rlog 000007c8: the 4 driver MAIN offs at 23:11:33 to 23:11:48 each 1.5 to 1.6 s later).
+      main_keep = None if bool(getattr(CS, "driver_main_off", False)) else True
+      lfa_keep = None if lateral_off else True
+      # STANDBY_SET (kova_hdasync_1201, off since kova_txfix_1202): SET while openpilot cruise is engaged without override
       override = bool(getattr(getattr(CC, "cruiseControl", None), "override", False))
-      return {MAIN: True, LFA: True, SET: self.standby_set and bool(CC.enabled) and not override}
+      return {MAIN: main_keep, LFA: lfa_keep, SET: self.standby_set and bool(CC.enabled) and not override}
     return {MAIN: main_target, LFA: lat_on, SET: bool(CC.enabled) and PRESS_SET}
 
   def update(self, frame, CC, CS, now_nanos):

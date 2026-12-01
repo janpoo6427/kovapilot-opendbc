@@ -53,8 +53,9 @@ class TestKeepCamera(unittest.TestCase):
     self.assertEqual(d.ours, [])
     self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
 
-  def test_driver_lfa_off_is_pressed_back_on(self):
-    # the cluster hides LFA (hudControl.lateralOff), the camera keeps LFA for its cells
+  def test_driver_lfa_off_stays_off(self):
+    # kova_txfix_1202 (janpoo 12/02 05:16, plan 1B): the driver turned the steering off with LFA (hudControl.lateralOff, the
+    # cluster hides LFA): the camera LFA his press turned off is not pressed back on; his next LFA press turns both on again
     d = Drive(always_on_lateral=True)
     d.enabled = d.lat_active = True
     d.run(10)
@@ -62,13 +63,39 @@ class TestKeepCamera(unittest.TestCase):
 
     def off():
       d.lat_active = False
+      d.lateral_off = True
     d.driver_press(hs.LFA, off)  # the real press turns the camera LFA off 0.3 s later
-    d.run(5)
+    d.run(10)
+    self.assertEqual(d.ours, [])
+    self.assertFalse(d.camera.state[hs.LFA])
+
+    def on():
+      d.lat_active = True
+      d.lateral_off = False
+    d.driver_press(hs.LFA, on)
+    d.run(10)
+    self.assertEqual(d.ours, [])
+    self.assertTrue(d.camera.state[hs.LFA])
+
+  def test_driver_lfa_off_until_new_engagement(self):
+    # a new cruise engagement turns the steering on again (kovapilot always_lateral_runtime.py): then the camera LFA too
+    d = Drive(always_on_lateral=True)
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+
+    def off():
+      d.lat_active = False
+      d.lateral_off = True
+    d.driver_press(hs.LFA, off)
+    d.enabled = False  # a brake: still off
+    d.run(10)
+    self.assertEqual(d.ours, [])
+    d.enabled = d.lat_active = True
+    d.lateral_off = False
+    d.run(10)
     self.assertEqual(d.names(), [hs.LFA])
     self.assertTrue(d.camera.state[hs.LFA])
-    driver = d.driver
-    assert driver is not None
-    self.assertGreaterEqual(d.ours[0][0] - driver[1], int(hs.DRIVER_HOLDOFF_S * 100) - 1)
 
   def test_every_driver_press_gets_a_new_budget(self):
     d = Drive(always_on_lateral=True)
@@ -89,34 +116,57 @@ class TestKeepCamera(unittest.TestCase):
     d.run(120)
     self.assertLessEqual(len(d.ours), hs.MAX_TRIES * hs.MAX_ROUNDS)
 
-  def test_driver_main_off_without_steering_keeps_camera_on(self):
-    # kova_camhda_1129 (janpoo 22:17 "콤마만 동작 중이면", 23:33): also with the openpilot MAIN off the camera stays in HDA; the
-    # cluster hides the cruise, HDA and lead icons (TestKeepCluster). Before: nothing kept, camera MAIN and LFA off.
+  def test_driver_lfa_press_that_leaves_steering_on_is_pressed_back(self):
+    # a driver LFA press that did not turn the openpilot steering off (hudControl.lateralOff stays off) still reached the
+    # camera: pressed back on DRIVER_HOLDOFF_S after it
+    d = Drive(always_on_lateral=True)
+    d.enabled = d.lat_active = True
+    d.run(10)
+    d.ours.clear()
+    d.driver_press(hs.LFA, lambda: None)
+    d.run(5)
+    self.assertEqual(d.names(), [hs.LFA])
+    self.assertTrue(d.camera.state[hs.LFA])
+    driver = d.driver
+    assert driver is not None
+    self.assertGreaterEqual(d.ours[0][0] - driver[1], int(hs.DRIVER_HOLDOFF_S * 100) - 1)
+
+  def test_driver_main_off_stays_off(self):
+    # kova_txfix_1202 (plan 1B, cruise rule 4): the driver MAIN off (CarState.driver_main_off) is his choice: the camera MAIN his
+    # press turned off is not pressed back on (before: 1.5 s later, rlog 000007c8 4 of 4); his next MAIN press turns both on
+    for lat_active in (False, True):
+      d = Drive(always_on_lateral=True)
+      d.lat_active = lat_active
+      d.run(10)
+      d.ours.clear()
+
+      def off(d=d):
+        d.available = False
+        d.driver_main_off = True
+      d.driver_press(hs.MAIN, off)  # the real press turns the camera MAIN off
+      d.run(10)
+      self.assertTrue(d.sync.keep_camera)
+      self.assertEqual(d.ours, [], lat_active)
+      self.assertFalse(d.camera.state[hs.MAIN])
+      self.assertTrue(d.camera.state[hs.LFA])
+
+      def on(d=d):
+        d.available = True
+        d.driver_main_off = False
+      d.driver_press(hs.MAIN, on)
+      d.run(10)
+      self.assertEqual(d.ours, [], lat_active)
+      self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+
+  def test_camera_main_dropped_without_driver_is_pressed_back(self):
+    # the camera MAIN went off without a driver MAIN off (openpilot MAIN still on): pressed back on as before
     d = Drive(always_on_lateral=True)
     d.run(10)
     d.ours.clear()
-
-    def off():
-      d.available = False
-    d.driver_press(hs.MAIN, off)  # the real press turns the camera MAIN off
+    d.driver_press(hs.MAIN, lambda: None)
     d.run(10)
-    self.assertTrue(d.sync.keep_camera)
-    self.assertEqual(d.names(), [hs.MAIN])  # pressed back on
-    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
-
-  def test_driver_main_off_while_steering_keeps_camera_on(self):
-    d = Drive(always_on_lateral=True)
-    d.lat_active = True
-    d.run(10)
-    d.ours.clear()
-
-    def off():
-      d.available = False
-    d.driver_press(hs.MAIN, off)
-    d.run(10)
-    self.assertTrue(d.sync.keep_camera)
     self.assertEqual(d.names(), [hs.MAIN])
-    self.assertTrue(d.camera.state[hs.MAIN] and d.camera.state[hs.LFA])
+    self.assertTrue(d.camera.state[hs.MAIN])
 
   def test_no_main_on_press_at_low_speed(self):
     d = Drive(always_on_lateral=True)
