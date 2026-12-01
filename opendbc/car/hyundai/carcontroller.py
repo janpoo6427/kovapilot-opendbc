@@ -148,6 +148,50 @@ class HyundaiAngleRelease:
     self.release = self.driver_turn or bool(mdps_fault & MDPS_LV2_EXTERNAL_FAULT_BIT) or mdps_dropped
     return self.release
 
+  def next_hide_fault(self, mdps_fault, steering, fault_frames, fault_hideable):
+    """hide_fault that update() gives for the next MDPS frame, without changing this state (camera MDPS mirror sent
+    as soon as the frame arrives, CameraMdpsMirror). Returns (hide_fault, fault_frames, fault_hideable) after it."""
+    if mdps_fault == hyundaicanfd.MDPS_LV2_EXTERNAL_FAULT:
+      if fault_frames == 0:
+        fault_hideable = steering
+      fault_frames += 1
+    else:
+      fault_frames = 0
+      fault_hideable = False
+    return fault_hideable and fault_frames <= CAMERA_MDPS_FAULT_HIDE_FRAMES, fault_frames, fault_hideable
+
+
+# KOVA kova_clusflash_1201 (janpoo 12/01 18:35 "the cluster warning flashes while driving"): the camera MDPS mirror (0xEA to the
+# camera, create_angle_camera_mdps) goes out as soon as card receives the stock MDPS frame, before the rest of the step.
+# panda passes a mirror only while it matches the newest or the one before stock MDPS frame (safety hyundai_canfd.h,
+# unchanged). Built at the end of the step it was often two stock frames late: IONIQ 9 drive 000007c4 18:18-18:35 (segments
+# 0-16) rejected 14 % of all mirrors, up to 47 of 50 in 0.5 s. In segments 7, 8 and 11-16 none of 1,469 mirrors was rejected
+# when card took less than 4 ms from the CAN packet with the stock frame to sendcan, 80 % of 4,486 at 15 ms or more. The
+# camera then showed its 'check driver assistance / forward-side safety / lane change assist' faults (CCNC_0x162 FAULT_DAS,
+# FCA, LCA) 14 times, 0.05 to 0.1 s each (never with fewer than 20 of 50 rejected in 0.5 s). One mirror per stock MDPS
+# frame, oldest first, with the camera LFA request of the same CAN packet (or the last one) and the short external fault
+# hidden like update() does (HyundaiAngleRelease). Contents, counter and checksum are made exactly as before.
+# KOVA kova_clusflash_1201: 카메라 쪽 MDPS 사본(0xEA)을 card가 차 MDPS 프레임을 받은 바로 뒤, 한 걸음의 나머지 일 전에 보낸다.
+# 판다는 차 MDPS 최신·바로 앞 프레임과 같은 사본만 내보낸다(안전 코드 그대로). 걸음 끝에 만들면 자주 두 프레임 늦어 거절되고,
+# 0.5초에 절반 넘게 빠지면 카메라가 '운전자 보조 시스템 점검' 등을 계기판에 짧게 띄웠다(7c4 14번).
+class CameraMdpsMirror:
+  def __init__(self, dbc_name, CAN):
+    from opendbc.can import CANParser
+    self.mdps_parser = CANParser(dbc_name, [("MDPS", 100)], CAN.ECAN)
+    self.lfa_parser = CANParser(dbc_name, [("LFA_ALT", 100)], CAN.CAM)
+    self.lfa_alt = {}
+
+  def stock_frames(self, can_packets):
+    """Stock MDPS frames (signal dicts, oldest first) in these CAN packets, and the newest camera LFA request."""
+    self.mdps_parser.update(can_packets)
+    self.lfa_parser.update(can_packets)
+    lfa_all = self.lfa_parser.vl_all["LFA_ALT"]
+    if lfa_all and len(next(iter(lfa_all.values()), [])):
+      self.lfa_alt = {name: vals[-1] for name, vals in lfa_all.items()}
+    mdps_all = self.mdps_parser.vl_all["MDPS"]
+    count = min((len(vals) for vals in mdps_all.values()), default=0)
+    return [{name: vals[i] for name, vals in mdps_all.items()} for i in range(count)], self.lfa_alt
+
 
 # The driver's torque alone never releases angle control (a fast low speed turn does, HyundaiAngleRelease). It lowers the MDPS torque ceiling
 # (ADAS_ACIAnglTqRedcGainVal) so the driver can overpower the MDPS, and the ceiling comes back after.
@@ -344,6 +388,10 @@ class CarController(CarControllerBase):
     self.angle_active = False
     self.angle_engage_frames = 0
     self.angle_release = HyundaiAngleRelease()
+    # KOVA kova_clusflash_1201: camera MDPS mirror sent as soon as card has the stock frame (CameraMdpsMirror, fast_sends)
+    self.camera_mdps_dbc = dbc_names[Bus.pt]
+    self.camera_mdps_mirror = None
+    self.camera_mdps_fast_frame = -1
     self.ccnc_161_nanos_last = 0
     self.lfa_stock_nanos_last = 0
     self.nav_road_nanos_last = 0
@@ -368,6 +416,27 @@ class CarController(CarControllerBase):
     # CarParams after the controller exists
     self.spas_blinker = None
     self.turn_signal = 0
+
+  def fast_sends(self, can_packets, CS):
+    """KOVA kova_clusflash_1201: frames that go out as soon as card receives these CAN packets, before the rest of the
+    step: the camera MDPS mirror of each stock MDPS frame in them, oldest first, at most the last two (panda passes only
+    a mirror of the newest stock frame or the one before). update() of the same step then sends no mirror."""
+    if not self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      return []
+    if self.camera_mdps_mirror is None:
+      self.camera_mdps_mirror = CameraMdpsMirror(self.camera_mdps_dbc, self.CAN)
+    frames, lfa_alt = self.camera_mdps_mirror.stock_frames(can_packets)
+    self.camera_mdps_fast_frame = self.frame
+    if not lfa_alt:
+      lfa_alt = CS.lfa_alt
+    release = self.angle_release
+    fault_frames, fault_hideable = release.fault_frames, release.fault_hideable
+    can_sends = []
+    for mdps in frames:
+      hide, fault_frames, fault_hideable = release.next_hide_fault(int(mdps.get("MDPS_ADAS_AciFltSig_Lv2", 0)), self.angle_active,
+                                                                   fault_frames, fault_hideable)
+      can_sends.append((mdps, hide))
+    return [hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, mdps, lfa_alt, hide) for mdps, hide in can_sends[-2:]]
 
   def update(self, CC, CS, now_nanos):
     if not self.always_on_lateral_checked:
@@ -541,8 +610,10 @@ class CarController(CarControllerBase):
     if angle_steering:
       can_sends.append(hyundaicanfd.create_angle_steering(self.packer, self.CAN, self.frame, self.angle_active,
                                                           self.apply_angle_last, self.angle_torque_reduction_gain, CS.lfa_alt))
-      can_sends.append(hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt,
-                                                             self.angle_release.hide_fault))
+      # the camera MDPS mirror here only when card did not send it already in this step (fast_sends)
+      if self.camera_mdps_fast_frame != self.frame:
+        can_sends.append(hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt,
+                                                               self.angle_release.hide_fault))
       # While openpilot steers, send one copy of each new stock CCNC_0x161 frame with the camera hands-on warning
       # removed and the cluster LFA icon green (also with always-on lateral, see lateral_hud_enabled).
       # With openpilot longitudinal, the copy shows the openpilot cruise state instead of the stock camera one:

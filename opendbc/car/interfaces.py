@@ -131,6 +131,12 @@ class CarInterfaceBase(ABC):
       now_nanos = int(time.monotonic() * 1e9)
     return self.CC.update(c, self.CS, now_nanos)
 
+  def fast_sends(self, can_packets: list[tuple[int, list[CanData]]]) -> list[CanData]:
+    """KOVA kova_clusflash_1201: frames card sends as soon as it receives these CAN packets, before update() and apply()
+    of the same step. None for most cars; Hyundai CAN-FD angle steering sends its camera MDPS mirror here."""
+    fast = getattr(self.CC, "fast_sends", None)
+    return fast(can_packets, self.CS) if fast is not None else []
+
   @staticmethod
   def get_pid_accel_limits(CP, current_speed, cruise_speed):
     return ACCEL_MIN, ACCEL_MAX
