@@ -35,6 +35,13 @@
 #include "opendbc/safety/modes/byd.h"
 #include "opendbc/safety/modes/hyundai_canfd.h"
 
+// KOVA kept host frames (kovapilot-panda board/drivers/can_common.h and fdcan.h build their side only with this): after the
+// TX hook accepted a host frame the firmware asks safety_tx_kept whether the mode keeps it (then it is neither queued nor
+// rejected), and after every received frame safety_rx_tx_hook gives the kept frame that goes out right behind it on the
+// same bus without the TX hook again (carrot safety.h safety_rx_tx_hook). The mode decides what it keeps, when and what
+// goes out; modes without the hooks keep nothing. Hyundai CAN-FD: the SPAS turn signal frames.
+#define SAFETY_KEEP_TX_HOOKS
+
 static uint32_t GET_BYTES_LE(const CANPacket_t *msg, int start, int len) {
   uint32_t ret = 0U;
   for (int i = 0; i < len; i++) {
@@ -281,6 +288,14 @@ static int fwd_hook_copy(int bus_num, int addr) {
   return blocked ? -1 : destination_bus;
 }
 
+static bool tx_kept_copy(const CANPacket_t *msg) {
+  return (safety_setup.current_hooks->tx_kept != NULL) && safety_setup.current_hooks->tx_kept(msg);
+}
+
+static bool rx_tx_copy(const CANPacket_t *msg, CANPacket_t *to_send) {
+  return !safety.relay_malfunction && (safety_setup.current_hooks->rx_tx != NULL) && safety_setup.current_hooks->rx_tx(msg, to_send);
+}
+
 static void tick_copy(void) {
   safety.safety_mode_cnt += 1U;
 
@@ -438,6 +453,34 @@ int safety_fwd_hook(int bus_num, int addr) {
   int destination_bus = fwd_hook_copy(bus_num, addr);
   (void)safety_redundancy_check(destination_bus == destination_bus_b);
   return destination_bus;
+}
+
+// KOVA kept host frames (SAFETY_KEEP_TX_HOOKS above), called right after safety_tx_hook accepted msg
+bool safety_tx_kept(const CANPacket_t *msg) {
+  safety_ts = microsecond_timer_get();
+  current_copy = &safety_b;
+  bool kept_b = tx_kept_copy(msg);
+  current_copy = &safety_a;
+  bool kept = tx_kept_copy(msg);
+  (void)safety_redundancy_check(kept == kept_b);
+  return kept;
+}
+
+// KOVA kept host frames, called for every received msg right after safety_rx_hook: true sends to_send now on msg's bus.
+// Both copies give the frame, a different decision or different bytes are a mismatch.
+bool safety_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
+  safety_ts = microsecond_timer_get();
+  CANPacket_t to_send_b = *to_send;
+  current_copy = &safety_b;
+  bool send_b = rx_tx_copy(msg, &to_send_b);
+  current_copy = &safety_a;
+  bool send = rx_tx_copy(msg, to_send);
+  uint8_t diff = 0U;
+  for (uint32_t i = 0U; i < CANPACKET_DATA_SIZE_MAX; i++) {
+    diff |= (uint8_t)(to_send->data[i] ^ to_send_b.data[i]);
+  }
+  (void)safety_redundancy_check((send == send_b) && (diff == 0U));
+  return send;
 }
 
 // 1Hz safety function called by main

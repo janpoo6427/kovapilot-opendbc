@@ -83,15 +83,15 @@ def test_request_only_in_drive_with_the_stalk_at_rest():
   assert turn_signal_request(_cc(left=True), _cs(fresh=False)) == BLINKER_OFF
 
 
-def _stock(counter=7, new=(True, True), blinker=0):
+def _stock(counter=7, fresh=(True, True), blinker=0):
   stock = SpasStock()
   stock.counter = {SPAS1_ADDR: counter, SPAS2_ADDR: counter + 20}
-  stock.new = {SPAS1_ADDR: new[0], SPAS2_ADDR: new[1]}
+  stock.fresh = {SPAS1_ADDR: fresh[0], SPAS2_ADDR: fresh[1]}
   stock.blinker = blinker
   return stock
 
 
-def test_messages_follow_each_new_stock_frame():
+def test_messages_while_stock_frames_fresh():
   packer, CAN = CANPacker(DBC), CanBus(car_params())
   msgs = create_spas_blinker_messages(packer, CAN, _stock(), BLINKER_LEFT)
   assert [(m[0], len(m[1]), m[2]) for m in msgs] == [(SPAS1_ADDR, 24, CAN.ECAN), (SPAS2_ADDR, 32, CAN.ECAN)]
@@ -100,9 +100,11 @@ def test_messages_follow_each_new_stock_frame():
   assert spas2[2] == 28 and spas2[16] == 0x60 and not any(spas2[3:16]) and not any(spas2[17:])
   assert create_spas_blinker_messages(packer, CAN, _stock(), BLINKER_RIGHT)[1][1][16] == 0x80
   assert create_spas_blinker_messages(packer, CAN, _stock(counter=255), BLINKER_LEFT)[0][1][2] == 0
-  # only for the frames that came in this update
-  assert [m[0] for m in create_spas_blinker_messages(packer, CAN, _stock(new=(False, True)), BLINKER_LEFT)] == [SPAS2_ADDR]
-  assert create_spas_blinker_messages(packer, CAN, _stock(new=(False, False)), BLINKER_LEFT) == []
+  # every call (every frame, 100 Hz) while the stock frame is fresh, not only when a new one came
+  stock = _stock()
+  assert all(len(create_spas_blinker_messages(packer, CAN, stock, BLINKER_LEFT)) == 2 for _ in range(5))
+  assert [m[0] for m in create_spas_blinker_messages(packer, CAN, _stock(fresh=(False, True)), BLINKER_LEFT)] == [SPAS2_ADDR]
+  assert create_spas_blinker_messages(packer, CAN, _stock(fresh=(False, False)), BLINKER_LEFT) == []
 
 
 def test_no_messages_without_request_or_with_stock_use():
@@ -127,12 +129,16 @@ def test_car_state_reads_stalk_and_stock_frames():
   car_state = CI.CS
   assert isinstance(car_state, CarState)
   assert CS.leftBlinkerStalk and not CS.rightBlinkerStalk and CS.blinkerStalkFresh
-  assert car_state.spas_stock.new == {SPAS1_ADDR: True, SPAS2_ADDR: True}
+  assert car_state.spas_stock.fresh == {SPAS1_ADDR: True, SPAS2_ADDR: True}
   assert car_state.spas_stock.counter == {SPAS1_ADDR: 7, SPAS2_ADDR: 7}
-  # an update without SPAS frames: nothing new, the stalk stays fresh for 0.5 s
+  # an update without SPAS frames: still fresh for 100 ms (panda keeps our frame that long), the stalk for 0.5 s
   CS = CI.update([(t + 10_000_000, [])])
-  assert car_state.spas_stock.new == {SPAS1_ADDR: False, SPAS2_ADDR: False}
+  assert car_state.spas_stock.fresh == {SPAS1_ADDR: True, SPAS2_ADDR: True}
   assert CS.blinkerStalkFresh
+  CI.update([(t + 99_000_000, [])])
+  assert car_state.spas_stock.fresh == {SPAS1_ADDR: True, SPAS2_ADDR: True}
+  CI.update([(t + 100_000_000, [])])
+  assert car_state.spas_stock.fresh == {SPAS1_ADDR: False, SPAS2_ADDR: False}
   CS = CI.update([(t + 400_000_000, [])])
   assert CS.blinkerStalkFresh
   CS = CI.update([(t + 600_000_000, [])])

@@ -229,6 +229,10 @@ typedef safety_config (*safety_hook_init)(uint16_t param);
 typedef void (*rx_hook)(const CANPacket_t *msg);
 typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message is allowed
 typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
+// KOVA kept host frames (SAFETY_KEEP_TX_HOOKS, safety.h): true if the mode keeps an accepted host frame instead of it going
+// out now; true if a kept frame goes out right behind the received one (written to to_send)
+typedef bool (*tx_kept_hook)(const CANPacket_t *msg);
+typedef bool (*rx_tx_hook)(const CANPacket_t *msg, CANPacket_t *to_send);
 
 typedef struct {
   safety_hook_init init;
@@ -238,6 +242,10 @@ typedef struct {
   rx_hook rx_unchecked;
   tx_hook tx;
   fwd_hook fwd;
+  // KOVA: optional (NULL in most modes), kept host frames: the firmware holds back an accepted host frame tx_kept keeps
+  // and sends what rx_tx returns right behind a received frame, on its bus (safety_tx_kept, safety_rx_tx_hook)
+  tx_kept_hook tx_kept;
+  rx_tx_hook rx_tx;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -246,6 +254,8 @@ typedef struct {
 
 bool safety_rx_hook(const CANPacket_t *msg);
 bool safety_tx_hook(CANPacket_t *msg);
+bool safety_tx_kept(const CANPacket_t *msg);
+bool safety_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send);
 bool get_longitudinal_allowed(void);
 
 // provided by the platform (firmware timer driver, or the test harness)
@@ -416,8 +426,9 @@ typedef struct {
   // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER), [0] SPAS1 0x165, [1] SPAS2 0x16A on the car bus
   bool hyundai_spas_stock_seen[2];     // a valid stock frame arrived since the safety mode was set
   uint32_t hyundai_spas_stock_ts[2];   // last valid stock frame
-  uint8_t hyundai_spas_stock_counter[2];
-  bool hyundai_spas_host_sent[2];      // a host frame was allowed after the last stock frame
+  bool hyundai_spas_kept[2];           // an accepted host frame waits for the next stock frame
+  uint32_t hyundai_spas_kept_ts[2];    // when the kept host frame was accepted
+  uint8_t hyundai_spas_kept_data[2][32];  // the kept host frame (SPAS1 24 bytes, SPAS2 32 bytes)
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

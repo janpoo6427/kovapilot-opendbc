@@ -126,12 +126,18 @@ static bool hyundai_canfd_camera_mdps_fault_ok(uint8_t requested_fault, uint8_t 
 }
 
 // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
-// BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus. The host answers
-// each stock frame with one frame of the same id: it passes only within HYUNDAI_CANFD_SPAS_HOST_WINDOW_US of the stock frame
-// (so it cannot start together with the next stock frame), with the stock counter + 1 and a valid checksum, zero apart
-// from checksum, counter and SPAS2 byte 16 BLINKER_CONTROL (bits 5..7: 0, 3 left, 4 right), one per stock frame. A late
-// frame is dropped. No diagnostic request (0x7B1) passes. Camera SCC harness only (the car bus is bus 0).
-#define HYUNDAI_CANFD_SPAS_HOST_WINDOW_US 10000U
+// BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus, so a second sender
+// with the same id must not start together with it. A host frame therefore never goes out when it arrives: panda keeps it
+// (safety_tx_kept, kovapilot-panda board/drivers/can_common.h) and sends it right behind the next stock frame of the same
+// id (safety_rx_tx_hook, fdcan.h receive; carrot safety_hyundai_canfd.h 422-425, 825-866). The TX hook accepts it only
+// while a stock frame came within HYUNDAI_CANFD_SPAS_STOCK_US, with a valid checksum, zero apart from checksum, counter and
+// SPAS2 byte 16 BLINKER_CONTROL (bits 5..7: 0, 3 left, 4 right); a newer host frame replaces the kept one. A stock frame
+// (bus 0, its length, valid checksum) releases the kept frame if it was kept less than HYUNDAI_CANFD_SPAS_KEEP_US ago,
+// with the stock counter + 1 and the checksum redone (the receiver takes ours as the next frame and the following stock
+// frame as a repeat); an older kept frame is dropped. One host frame per stock frame. No diagnostic request (0x7B1)
+// passes. Camera SCC harness only (the car bus is bus 0).
+#define HYUNDAI_CANFD_SPAS_STOCK_US 100000U
+#define HYUNDAI_CANFD_SPAS_KEEP_US 50000U
 #define HYUNDAI_CANFD_SPAS_NONE 2U
 
 // 0 SPAS1, 1 SPAS2 on the car bus with their lengths, HYUNDAI_CANFD_SPAS_NONE otherwise
@@ -147,25 +153,28 @@ static uint8_t hyundai_canfd_spas_index(const CANPacket_t *msg) {
   return index;
 }
 
+// A stock SPAS frame: the index above with the flag and a valid checksum, HYUNDAI_CANFD_SPAS_NONE otherwise
+static uint8_t hyundai_canfd_spas_stock_index(const CANPacket_t *msg) {
+  uint8_t index = safety_setup.hyundai_canfd_spas_blinker ? hyundai_canfd_spas_index(msg) : HYUNDAI_CANFD_SPAS_NONE;
+  if ((index != HYUNDAI_CANFD_SPAS_NONE) && (hyundai_canfd_get_checksum(msg) != hyundai_common_canfd_compute_checksum(msg))) {
+    index = HYUNDAI_CANFD_SPAS_NONE;
+  }
+  return index;
+}
+
 // The parking ECU's own frames (rx_unchecked hook: not part of RX validity, the parking ECU is not needed to drive)
 static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
-  if (safety_setup.hyundai_canfd_spas_blinker) {
-    const uint8_t index = hyundai_canfd_spas_index(msg);
-    if ((index != HYUNDAI_CANFD_SPAS_NONE) && (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
-      safety.hyundai_spas_stock_seen[index] = true;
-      safety.hyundai_spas_stock_ts[index] = safety_ts;
-      safety.hyundai_spas_stock_counter[index] = msg->data[2];
-      safety.hyundai_spas_host_sent[index] = false;
-    }
+  const uint8_t index = hyundai_canfd_spas_stock_index(msg);
+  if (index != HYUNDAI_CANFD_SPAS_NONE) {
+    safety.hyundai_spas_stock_seen[index] = true;
+    safety.hyundai_spas_stock_ts[index] = safety_ts;
   }
 }
 
 // The host turn signal frame (see above); false also for a SPAS frame without the flag
 static bool hyundai_canfd_spas_host_allowed(const CANPacket_t *msg, uint8_t index) {
   bool allowed = safety_setup.hyundai_canfd_spas_blinker && safety.hyundai_spas_stock_seen[index] &&
-                 !safety.hyundai_spas_host_sent[index] &&
-                 (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_stock_ts[index]) <= HYUNDAI_CANFD_SPAS_HOST_WINDOW_US) &&
-                 (msg->data[2] == ((safety.hyundai_spas_stock_counter[index] + 1U) & 0xFFU)) &&
+                 (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_stock_ts[index]) < HYUNDAI_CANFD_SPAS_STOCK_US) &&
                  (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
   const uint32_t len = GET_LEN(msg);
   for (uint32_t i = 3U; i < len; i++) {
@@ -176,10 +185,53 @@ static bool hyundai_canfd_spas_host_allowed(const CANPacket_t *msg, uint8_t inde
       allowed = false;
     }
   }
-  if (allowed) {
-    safety.hyundai_spas_host_sent[index] = true;
-  }
   return allowed;
+}
+
+// safety_tx_kept: a SPAS frame never goes out when the host sends it. One the TX hook accepts is kept for the next stock
+// frame, the newest replacing an older one; the check runs again here, so only an allowed frame is ever kept.
+static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
+  const uint8_t index = safety_setup.hyundai_canfd_spas_blinker ? hyundai_canfd_spas_index(msg) : HYUNDAI_CANFD_SPAS_NONE;
+  const bool spas = index != HYUNDAI_CANFD_SPAS_NONE;
+  if (spas && hyundai_canfd_spas_host_allowed(msg, index)) {
+    const uint32_t len = GET_LEN(msg);
+    for (uint32_t i = 0U; i < len; i++) {
+      safety.hyundai_spas_kept_data[index][i] = msg->data[i];
+    }
+    safety.hyundai_spas_kept[index] = true;
+    safety.hyundai_spas_kept_ts[index] = safety_ts;
+  }
+  return spas;
+}
+
+// safety_rx_tx_hook: a stock SPAS frame releases the frame kept for it (less than HYUNDAI_CANFD_SPAS_KEEP_US old) with the
+// stock counter + 1 and the checksum redone; an older one is dropped, and each stock frame releases at most one.
+static bool hyundai_canfd_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
+  const uint8_t index = hyundai_canfd_spas_stock_index(msg);
+  bool send = false;
+  if (index != HYUNDAI_CANFD_SPAS_NONE) {
+    send = safety.hyundai_spas_kept[index] &&
+           (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_kept_ts[index]) < HYUNDAI_CANFD_SPAS_KEEP_US);
+    safety.hyundai_spas_kept[index] = false;
+  }
+  if (send) {
+    to_send->fd = msg->fd;
+    to_send->bus = msg->bus;
+    to_send->data_len_code = msg->data_len_code;
+    to_send->rejected = 0U;
+    to_send->returned = 0U;
+    to_send->extended = msg->extended;
+    to_send->addr = msg->addr;
+    const uint32_t len = GET_LEN(msg);
+    for (uint32_t i = 0U; i < len; i++) {
+      to_send->data[i] = safety.hyundai_spas_kept_data[index][i];
+    }
+    to_send->data[2] = (uint8_t)((msg->data[2] + 1U) & 0xFFU);
+    const uint32_t chksum = hyundai_common_canfd_compute_checksum(to_send);
+    to_send->data[0] = (uint8_t)(chksum & 0xFFU);
+    to_send->data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+  }
+  return send;
 }
 
 // ALT_EXP_STOCK_HDA_SYNC: CRUISE_BUTTONS (0x1CF) towards the camera. Only the angle steering TX lists have 0x1CF (bus 2
@@ -1215,6 +1267,8 @@ static const safety_hooks hyundai_canfd_hooks = {
   .rx_unchecked = hyundai_canfd_rx_unchecked_hook,
   .tx = hyundai_canfd_tx_hook,
   .fwd = hyundai_canfd_fwd_hook,
+  .tx_kept = hyundai_canfd_tx_kept_hook,
+  .rx_tx = hyundai_canfd_rx_tx_hook,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

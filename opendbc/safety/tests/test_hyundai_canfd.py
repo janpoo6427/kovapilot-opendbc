@@ -3072,11 +3072,14 @@ class TestHyundaiCanfdLFASteeringStockAutoCruiseFlag(StockAutoCruiseBase, TestHy
       self.assertTrue(self.safety.safety_fwd_hook(0, 0x1CF) == 2)
 
 
-# *** KOVA steering.auto_blinker: SPAS1 / SPAS2 turn signal frames right after the parking ECU's own (CANFD_SPAS_BLINKER) ***
+# *** KOVA steering.auto_blinker: SPAS1 / SPAS2 turn signal frames kept by panda and sent right behind the parking ECU's own
+# (CANFD_SPAS_BLINKER, safety_tx_kept / safety_rx_tx_hook) ***
 SPAS_PERIOD_US = 20000  # the parking ECU sends SPAS1 / SPAS2 every 20 ms on the car bus (IONIQ 9 rlogs)
-SPAS_WINDOW_US = 10000  # panda passes a host frame this long after the stock frame (hyundai_canfd.h)
+SPAS_STOCK_US = 100000  # panda keeps a host frame only while a stock frame came this recently (hyundai_canfd.h)
+SPAS_KEEP_US = 50000  # a kept frame older than this is dropped when the stock frame comes (hyundai_canfd.h)
 SPAS_NAMES = ("SPAS1", "SPAS2")
 SPAS_ADDRS = {"SPAS1": 0x165, "SPAS2": 0x16A}
+SPAS_LENS = {"SPAS1": 24, "SPAS2": 32}
 
 
 def _spas_checksum(addr, dat):
@@ -3086,98 +3089,188 @@ def _spas_checksum(addr, dat):
   return crc ^ {24: 0x819D, 32: 0x9F5B}[len(dat)]
 
 
-class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
-  """Mixin for a camera SCC CAN-FD configuration with HyundaiSafetyFlags.CANFD_SPAS_BLINKER."""
+class SpasKeepHelpersBase(common.SafetyTestBase):
+  """The firmware calls (kovapilot-panda can_common.h, fdcan.h): safety_tx_kept right after an accepted host frame, and
+  safety_rx_tx_hook right after the RX hook of every received frame."""
 
   def _spas(self, name, counter, bus=0, blinker=None, **values):
     if name == "SPAS2" and blinker is not None:
       values["BLINKER_CONTROL"] = blinker
     return self.packer.make_can_msg_safety(name, bus, {"COUNTER": counter, **values})
 
-  def _spas_raw(self, name, counter, patch):
+  def _spas_raw(self, name, counter, patch, bus=0):
     """A frame with bytes changed by patch(data) and a correct checksum."""
     msg = self._spas(name, counter)
-    dat = bytearray(msg.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
+    dat = bytearray(msg.data[0:SPAS_LENS[name]])
     patch(dat)
     dat[:2] = _spas_checksum(SPAS_ADDRS[name], dat).to_bytes(2, "little")
-    return libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat))
+    return libsafety_py.make_CANPacket(SPAS_ADDRS[name], bus, bytes(dat))
 
-  def _stock(self, t_us, name, counter, bus=0):
+  def _rx_tx(self, msg):
+    """RX hook, then the rx_tx hook: the frame panda sends right behind msg, None if nothing."""
+    self._rx(msg)
+    out = libsafety_py.ffi.new("CANPacket_t *")
+    if not self.safety.safety_rx_tx_hook(msg, out):
+      return None
+    return out
+
+  def _stock(self, t_us, name, counter, bus=0, msg=None):
+    """A stock frame at t_us: the released host frame as (addr, bus, bytes), or None."""
     self.safety.set_timer(t_us)
-    self._rx(self._spas(name, counter, bus=bus))
+    out = self._rx_tx(self._spas(name, counter, bus=bus) if msg is None else msg)
+    if out is None:
+      return None
+    return out[0].addr, out[0].bus, bytes(out[0].data[0:SPAS_LENS[name]])
 
-  def _host(self, t_us, name, counter, blinker=3, msg=None):
+  def _host(self, t_us, name, counter=0, blinker=3, msg=None):
+    """A host frame at t_us: accepted by the TX hook (then always kept, never sent now)."""
     self.safety.set_timer(t_us)
-    return self._tx(self._spas(name, counter, blinker=blinker) if msg is None else msg)
+    msg = self._spas(name, counter, blinker=blinker) if msg is None else msg
+    accepted = self._tx(msg)
+    if accepted:
+      self.assertTrue(self.safety.safety_tx_kept(msg))
+    return accepted
 
-  def test_spas_host_right_after_stock(self):
+  def _expected(self, name, counter, blinker=3):
+    """The frame panda sends: the host payload, the counter given, the checksum redone."""
+    dat = bytearray(SPAS_LENS[name])
+    dat[2] = counter
+    if name == "SPAS2":
+      dat[16] = blinker << 5
+    dat[:2] = _spas_checksum(SPAS_ADDRS[name], dat).to_bytes(2, "little")
+    return SPAS_ADDRS[name], 0, bytes(dat)
+
+
+class HyundaiCanfdSpasBlinkerBase(SpasKeepHelpersBase, common.SafetyTest):
+  """Mixin for a camera SCC CAN-FD configuration with HyundaiSafetyFlags.CANFD_SPAS_BLINKER."""
+
+  def test_spas_kept_sent_behind_next_stock(self):
     for name in SPAS_NAMES:
-      for blinker in ((3, 4, 0) if name == "SPAS2" else (None,)):
+      for blinker in ((3, 4, 0) if name == "SPAS2" else (0,)):
         self.setUp()
-        for frame in range(1, 10):
+        self.assertIsNone(self._stock(SPAS_PERIOD_US, name, 1))
+        for frame in range(2, 12):
           t = frame * SPAS_PERIOD_US
-          self._stock(t, name, frame)
-          self.assertTrue(self._host(t + 3000, name, frame + 1, blinker), (name, blinker, frame))
+          # the host counter does not matter: panda writes the stock counter + 1
+          self.assertTrue(self._host(t - SPAS_PERIOD_US + 7000, name, (frame * 37) % 256, blinker), (name, blinker, frame))
+          self.assertEqual(self._stock(t, name, frame), self._expected(name, frame + 1, blinker), (name, blinker, frame))
 
-  def test_spas_host_window_10ms(self):
+  def test_spas_kept_frame_checksum_valid(self):
     for name in SPAS_NAMES:
-      for delay, allowed in ((0, True), (SPAS_WINDOW_US, True), (SPAS_WINDOW_US + 1, False), (15000, False),
-                             (SPAS_PERIOD_US - 1, False)):
+      for stock_counter in (0, 1, 7, 128, 254, 255):
+        self.setUp()
+        self._stock(SPAS_PERIOD_US, name, 3)
+        self.assertTrue(self._host(SPAS_PERIOD_US + 5000, name, 99))
+        addr, bus, dat = self._stock(2 * SPAS_PERIOD_US, name, stock_counter)
+        self.assertEqual((addr, bus, len(dat)), (SPAS_ADDRS[name], 0, SPAS_LENS[name]))
+        self.assertEqual(int.from_bytes(dat[:2], "little"), _spas_checksum(addr, dat), (name, stock_counter))
+        self.assertEqual(dat[2], (stock_counter + 1) % 256)
+
+  def test_spas_counter_wraps(self):
+    for name in SPAS_NAMES:
+      self._stock(SPAS_PERIOD_US, name, 254)
+      self.assertTrue(self._host(SPAS_PERIOD_US + 1000, name))
+      self.assertEqual(self._stock(2 * SPAS_PERIOD_US, name, 255), self._expected(name, 0))
+      self.assertTrue(self._host(2 * SPAS_PERIOD_US + 1000, name))
+      self.assertEqual(self._stock(3 * SPAS_PERIOD_US, name, 0), self._expected(name, 1))
+
+  def test_spas_keep_needs_stock_within_100ms(self):
+    for name in SPAS_NAMES:
+      for delay, allowed in ((0, True), (SPAS_PERIOD_US, True), (SPAS_STOCK_US - 1, True), (SPAS_STOCK_US, False),
+                             (SPAS_STOCK_US + 1, False), (500000, False)):
         self.setUp()
         self._stock(SPAS_PERIOD_US, name, 7)
-        self.assertEqual(self._host(SPAS_PERIOD_US + delay, name, 8), allowed, (name, delay))
+        self.assertEqual(self._host(SPAS_PERIOD_US + delay, name), allowed, (name, delay))
+        # a frame the TX hook rejected is never kept and never sent
+        released = self._stock(SPAS_PERIOD_US + delay + 1000, name, 8)
+        self.assertEqual(released, self._expected(name, 9) if allowed else None, (name, delay))
+
+  def test_spas_kept_dropped_after_50ms(self):
+    for name in SPAS_NAMES:
+      for age, sent in ((1, True), (SPAS_PERIOD_US, True), (SPAS_KEEP_US - 1, True), (SPAS_KEEP_US, False), (SPAS_KEEP_US + 1, False),
+                        (90000, False)):
+        self.setUp()
+        self._stock(SPAS_PERIOD_US, name, 7)
+        self.assertTrue(self._host(SPAS_PERIOD_US + 1000, name))
+        released = self._stock(SPAS_PERIOD_US + 1000 + age, name, 8)
+        self.assertEqual(released, self._expected(name, 9) if sent else None, (name, age))
+        # a dropped frame does not come back with the next stock frame
+        self.assertIsNone(self._stock(SPAS_PERIOD_US + 1000 + age + SPAS_PERIOD_US, name, 9))
 
   def test_spas_one_host_frame_per_stock_frame(self):
     for name in SPAS_NAMES:
       self.setUp()
       self._stock(SPAS_PERIOD_US, name, 7)
-      self.assertTrue(self._host(SPAS_PERIOD_US + 2000, name, 8))
-      self.assertFalse(self._host(SPAS_PERIOD_US + 4000, name, 8))
-      self.assertFalse(self._host(SPAS_PERIOD_US + 5000, name, 9))
-      self._stock(2 * SPAS_PERIOD_US, name, 8)
-      self.assertTrue(self._host(2 * SPAS_PERIOD_US + 2000, name, 9))
+      self.assertTrue(self._host(SPAS_PERIOD_US + 2000, name))
+      self.assertEqual(self._stock(2 * SPAS_PERIOD_US, name, 8), self._expected(name, 9))
+      # nothing left for the next stock frame, nor for a second one right behind
+      self.assertIsNone(self._stock(2 * SPAS_PERIOD_US + 100, name, 8))
+      self.assertIsNone(self._stock(3 * SPAS_PERIOD_US, name, 9))
 
-  def test_spas_counter_stock_plus_one(self):
-    for name in SPAS_NAMES:
-      for stock, host, allowed in ((7, 8, True), (7, 7, False), (7, 9, False), (7, 6, False), (255, 0, True), (255, 255, False)):
-        self.setUp()
-        self._stock(SPAS_PERIOD_US, name, stock)
-        self.assertEqual(self._host(SPAS_PERIOD_US + 2000, name, host), allowed, (name, stock, host))
+  def test_spas_newer_host_frame_replaces_kept(self):
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    for t, blinker in ((2000, 3), (5000, 0), (9000, 4)):
+      self.assertTrue(self._host(SPAS_PERIOD_US + t, "SPAS2", blinker=blinker))
+    self.assertEqual(self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8), self._expected("SPAS2", 9, 4))
+    self.assertIsNone(self._stock(3 * SPAS_PERIOD_US, "SPAS2", 9))
+    # 100 Hz host frames against 50 Hz stock frames: each stock frame releases the newest one, one each
+    t0 = 10 * SPAS_PERIOD_US
+    released = []
+    for tick in range(20):
+      t = t0 + tick * 10000
+      if tick % 2 == 0:
+        released.append(self._stock(t, "SPAS2", tick // 2))
+      self.assertTrue(self._host(t + 3000, "SPAS2", blinker=3 + tick % 2))
+    self.assertEqual(released[1:], [self._expected("SPAS2", i + 1, 4) for i in range(1, 10)])
 
   def test_spas_needs_stock_frame(self):
     for name in SPAS_NAMES:
       self.setUp()
       for counter in range(256):
         self.assertFalse(self._host(SPAS_PERIOD_US + counter * 1000, name, counter))
-      # a stock frame on another bus does not count
+      # a stock frame on another bus neither opens the window nor releases a frame
       self.setUp()
       for bus in (1, 2):
-        self._stock(SPAS_PERIOD_US, name, 7, bus=bus)
-        self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8))
+        self.assertIsNone(self._stock(SPAS_PERIOD_US, name, 7, bus=bus))
+        self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name))
+      self._stock(3 * SPAS_PERIOD_US, name, 7)
+      self.assertTrue(self._host(3 * SPAS_PERIOD_US + 2000, name))
+      for bus in (1, 2):
+        self.assertIsNone(self._stock(4 * SPAS_PERIOD_US, name, 8, bus=bus))
+      self.assertEqual(self._stock(4 * SPAS_PERIOD_US + 100, name, 8), self._expected(name, 9))
 
-  def test_spas_stock_bad_checksum_ignored(self):
+  def test_spas_stock_bad_frame_ignored(self):
     for name in SPAS_NAMES:
       self.setUp()
       self._stock(SPAS_PERIOD_US, name, 7)
-      bad = self._spas(name, 8)
-      dat = bytearray(bad.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
-      dat[0] ^= 0xFF
-      self.safety.set_timer(2 * SPAS_PERIOD_US)
-      self._rx(libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat)))
-      # the bad frame is not a stock frame: the 10 ms after the good one have passed, counter 9 is not next either
-      self.assertFalse(self._host(2 * SPAS_PERIOD_US + 2000, name, 9))
-      self.assertFalse(self._host(2 * SPAS_PERIOD_US + 2500, name, 8))
+      self.assertTrue(self._host(SPAS_PERIOD_US + 2000, name))
+      # bad checksum or another length: not a stock frame, the kept frame waits for the real one
+      bad = bytearray(self._spas(name, 8).data[0:SPAS_LENS[name]])
+      bad[0] ^= 0xFF
+      self.assertIsNone(self._stock(2 * SPAS_PERIOD_US, name, 8, msg=libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(bad))))
+      short = bytes(self._spas(name, 8).data[0:16])
+      self.assertIsNone(self._stock(2 * SPAS_PERIOD_US + 100, name, 8, msg=libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, short)))
+      self.assertEqual(self._stock(2 * SPAS_PERIOD_US + 200, name, 8), self._expected(name, 9))
+      # a bad stock frame does not open the window either
+      self.setUp()
+      self._stock(SPAS_PERIOD_US, name, 7)
+      self.safety.set_timer(SPAS_PERIOD_US + SPAS_STOCK_US - 100)
+      self._rx(libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(bad)))
+      self.assertFalse(self._host(SPAS_PERIOD_US + SPAS_STOCK_US + 100, name))
 
   def test_spas_host_bad_checksum(self):
     for name in SPAS_NAMES:
       self.setUp()
       self._stock(SPAS_PERIOD_US, name, 7)
+      self.assertTrue(self._host(SPAS_PERIOD_US + 1000, name, blinker=4))
       msg = self._spas(name, 8, blinker=3)
-      dat = bytearray(msg.data[0:{"SPAS1": 24, "SPAS2": 32}[name]])
+      dat = bytearray(msg.data[0:SPAS_LENS[name]])
       dat[1] ^= 0x01
-      self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8, msg=libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat))))
-      # a rejected frame does not use the slot
-      self.assertTrue(self._host(SPAS_PERIOD_US + 3000, name, 8))
+      bad = libsafety_py.make_CANPacket(SPAS_ADDRS[name], 0, bytes(dat))
+      self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, msg=bad))
+      # even asked directly, a rejected frame does not replace the kept one (a SPAS frame never goes out at once)
+      self.assertTrue(self.safety.safety_tx_kept(bad))
+      self.assertEqual(self._stock(2 * SPAS_PERIOD_US, name, 8), self._expected(name, 9, 4))
 
   def test_spas_payload_only_blinker(self):
     # SPAS2 byte 16 bits 5..7: 0, 3 left, 4 right only, nothing in its low bits
@@ -3185,13 +3278,16 @@ class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
       self.setUp()
       self._stock(SPAS_PERIOD_US, "SPAS2", 7)
       self.assertEqual(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8, blinker), blinker in (0, 3, 4), blinker)
+      released = self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8)
+      self.assertEqual(released, self._expected("SPAS2", 9, blinker) if blinker in (0, 3, 4) else None, blinker)
     for low in (0x01, 0x10, 0x1F):
       self.setUp()
       self._stock(SPAS_PERIOD_US, "SPAS2", 7)
       msg = self._spas_raw("SPAS2", 8, lambda dat, low=low: dat.__setitem__(16, 0x60 | low))
       self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8, msg=msg), low)
+      self.assertIsNone(self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8))
     # any other byte must stay 0
-    for name, size in (("SPAS1", 24), ("SPAS2", 32)):
+    for name, size in SPAS_LENS.items():
       for index in range(3, size):
         if name == "SPAS2" and index == 16:
           continue
@@ -3199,6 +3295,8 @@ class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
         self._stock(SPAS_PERIOD_US, name, 7)
         msg = self._spas_raw(name, 8, lambda dat, index=index: dat.__setitem__(index, 0x01))
         self.assertFalse(self._host(SPAS_PERIOD_US + 2000, name, 8, msg=msg), (name, index))
+        self.assertTrue(self.safety.safety_tx_kept(msg))
+        self.assertIsNone(self._stock(2 * SPAS_PERIOD_US, name, 8), (name, index))
     # SPAS1 has no turn signal field: byte 16 is like any other
     self.setUp()
     self._stock(SPAS_PERIOD_US, "SPAS1", 7)
@@ -3207,16 +3305,77 @@ class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
 
   def test_spas_frames_independent(self):
     self._stock(SPAS_PERIOD_US, "SPAS1", 7)
-    self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8))
+    self.assertFalse(self._host(SPAS_PERIOD_US + 2000, "SPAS2"))
     self._stock(SPAS_PERIOD_US + 1000, "SPAS2", 40)
-    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 41))
-    self.assertTrue(self._host(SPAS_PERIOD_US + 2500, "SPAS1", 8))
+    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2"))
+    # a SPAS1 stock frame does not release the kept SPAS2 frame, and the other way round
+    self.assertIsNone(self._stock(2 * SPAS_PERIOD_US, "SPAS1", 8))
+    self.assertTrue(self._host(2 * SPAS_PERIOD_US + 1000, "SPAS1"))
+    self.assertEqual(self._stock(2 * SPAS_PERIOD_US + 2000, "SPAS2", 41), self._expected("SPAS2", 42))
+    self.assertIsNone(self._stock(2 * SPAS_PERIOD_US + 3000, "SPAS2", 41))
+    self.assertEqual(self._stock(2 * SPAS_PERIOD_US + 4000, "SPAS1", 8), self._expected("SPAS1", 9))
 
   def test_spas_only_car_bus(self):
     self._stock(SPAS_PERIOD_US, "SPAS2", 7)
     for bus in (1, 2):
-      self.assertFalse(self._tx(self._spas("SPAS2", 8, bus=bus, blinker=3)))
-    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2", 8))
+      msg = self._spas("SPAS2", 8, bus=bus, blinker=3)
+      self.assertFalse(self._tx(msg))
+      self.assertFalse(self.safety.safety_tx_kept(msg))
+    self.assertTrue(self._host(SPAS_PERIOD_US + 2000, "SPAS2"))
+
+  def test_spas_other_frames_not_kept(self):
+    # every other frame goes out at once as before, and a received non-SPAS frame releases nothing
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    self.assertTrue(self._host(SPAS_PERIOD_US + 1000, "SPAS2"))
+    for addr, bus, size in ((0x12A, 0, 16), (0x12A, 2, 16), (0x1CF, 2, 8), (0x50, 0, 16), (0x2A4, 0, 24), (0x165, 0, 32), (0x16A, 0, 24)):
+      msg = libsafety_py.make_CANPacket(addr, bus, b"\x00" * size)
+      self.assertFalse(self.safety.safety_tx_kept(msg), (hex(addr), bus))
+      # the rx_tx hook only (the RX hook would see a relay malfunction for frames panda sends on bus 0)
+      self.safety.set_timer(SPAS_PERIOD_US + 2000)
+      self.assertFalse(self.safety.safety_rx_tx_hook(msg, libsafety_py.ffi.new("CANPacket_t *")), (hex(addr), bus))
+    self.assertEqual(self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8), self._expected("SPAS2", 9))
+
+  def test_spas_not_sent_with_relay_malfunction(self):
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    self.assertTrue(self._host(SPAS_PERIOD_US + 1000, "SPAS2"))
+    self.safety.set_relay_malfunction(True)
+    self.assertIsNone(self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8))
+
+  def _flip_b(self, field, byte=0, bit=0):
+    state = common.state_buffer("safety_b")
+    offset = libsafety_py.ffi.offsetof("SafetyCopy", "state") + libsafety_py.ffi.offsetof("SafetyState", field) + byte
+    state[offset] = bytes([state[offset][0] ^ (1 << bit)])
+
+  def _assert_fault(self):
+    self.assertTrue(self.safety.safety_redundancy_fault)
+    self.assertEqual(common.state_buffer("safety_a")[:], common.state_buffer("safety_b")[:])
+    self.safety.safety_redundancy_fault = False
+
+  def test_spas_rx_tx_copies_compared(self):
+    # B without the kept frame: a different decision
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    self.assertTrue(self._host(SPAS_PERIOD_US + 1000, "SPAS2"))
+    self._flip_b("hyundai_spas_kept", byte=1)
+    self.assertEqual(self._stock(2 * SPAS_PERIOD_US, "SPAS2", 8), self._expected("SPAS2", 9))
+    self._assert_fault()
+    # B kept other bytes: the same decision, different frames
+    self.assertTrue(self._host(2 * SPAS_PERIOD_US + 1000, "SPAS2"))
+    self._flip_b("hyundai_spas_kept_data", byte=32 + 20)
+    self.assertEqual(self._stock(3 * SPAS_PERIOD_US, "SPAS2", 9), self._expected("SPAS2", 10))
+    self._assert_fault()
+    # only B kept a frame
+    self._flip_b("hyundai_spas_kept", byte=1)
+    self.assertIsNone(self._stock(4 * SPAS_PERIOD_US, "SPAS2", 10))
+    self._assert_fault()
+
+  def test_spas_tx_kept_copies_compared(self):
+    self._stock(SPAS_PERIOD_US, "SPAS2", 7)
+    flag = libsafety_py.ffi.offsetof("SafetyCopy", "setup") + libsafety_py.ffi.offsetof("SafetySetup", "hyundai_canfd_spas_blinker")
+    state = common.state_buffer("safety_b")
+    state[flag] = b"\x00"
+    msg = self._spas("SPAS2", 8, blinker=3)
+    self.assertTrue(self.safety.safety_tx_kept(msg))
+    self._assert_fault()
 
   def test_spas_no_diagnostic_request(self):
     # the parking ECU is never asked to go quiet (carrot sends 0x7B1 UDS)
@@ -3229,22 +3388,32 @@ class HyundaiCanfdSpasBlinkerBase(common.SafetyTest):
     for addr in SPAS_ADDRS.values():
       self.assertEqual(self.safety.safety_fwd_hook(0, addr), 2)
 
-  def test_spas_carcontroller_frames_allowed(self):
-    # the frames opendbc builds (spas_blinker.create_spas_blinker_messages) pass, the counter following the stock one
+  def test_spas_carcontroller_frames_kept(self):
+    # the frames opendbc builds every frame (spas_blinker.create_spas_blinker_messages, 100 Hz) are accepted and kept,
+    # and each stock frame (50 Hz) releases the newest one with its counter + 1
     CP = CarInterface.get_non_essential_params("HYUNDAI_IONIQ_9")
     CAN = CanBus(CP)
     stock = SpasStock()
-    for frame, counter in enumerate((5, 6, 255, 0)):
-      t = (frame + 1) * SPAS_PERIOD_US
-      for name in SPAS_NAMES:
-        self._stock(t, name, counter)
-      stock.counter = {addr: counter for addr in stock.counter}
-      stock.new = {addr: True for addr in stock.new}
-      msgs = create_spas_blinker_messages(self.packer_cc, CAN, stock, BLINKER_LEFT if frame % 2 else BLINKER_RIGHT)
-      self.assertEqual(len(msgs), 2)
+    released = []
+    for frame in range(12):
+      t = (frame + 1) * 10000
+      if frame % 2 == 0:
+        counter = (254 + frame // 2) % 256
+        released.append([self._stock(t, name, counter) for name in SPAS_NAMES])
+        stock.counter = {addr: counter for addr in stock.counter}
+      stock.fresh = {addr: frame > 0 for addr in stock.fresh}
+      msgs = create_spas_blinker_messages(self.packer_cc, CAN, stock, BLINKER_LEFT if frame < 6 else BLINKER_RIGHT)
+      self.assertEqual(len(msgs), 2 if frame > 0 else 0)
       self.safety.set_timer(t + 4000)
       for addr, dat, bus in msgs:
-        self.assertTrue(self._tx(libsafety_py.make_CANPacket(addr, bus, dat)), (frame, hex(addr)))
+        msg = libsafety_py.make_CANPacket(addr, bus, dat)
+        self.assertTrue(self._tx(msg), (frame, hex(addr)))
+        self.assertTrue(self.safety.safety_tx_kept(msg))
+    self.assertEqual(released[0], [None, None])
+    for i, frames in enumerate(released[1:], start=1):
+      counter = (254 + i + 1) % 256
+      blinker = 3 if i <= 3 else 4
+      self.assertEqual(frames, [self._expected("SPAS1", counter), self._expected("SPAS2", counter, blinker)], i)
 
   @property
   def packer_cc(self):
@@ -3262,8 +3431,33 @@ class TestHyundaiCanfdLFASteeringCameraSccSpasBlinker(HyundaiCanfdSpasBlinkerBas
   EXTRA_SAFETY_PARAM = HyundaiSafetyFlags.EV_GAS | HyundaiSafetyFlags.CAMERA_SCC | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
 
 
+class TestHyundaiCanfdAngleSteeringStockHandsOffSpasBlinker(SpasKeepHelpersBase, StockHandsOffClearBase, TestHyundaiCanfdAngleSteering):
+  """The LFA 0x12A copy (ALT_EXP_STOCK_HANDS_OFF_CLEAR, every StockHandsOffClearBase test) with the SPAS turn signal on."""
+  SAFETY_PARAM = TestHyundaiCanfdAngleSteering.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
+
+  def test_lfa_copy_and_spas_kept_together(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    for frame in range(1, 41):
+      t = frame * self.LFA_PERIOD_US
+      if frame % 2 == 0:
+        released = self._stock(t + 500, "SPAS2", frame // 2)
+        self.assertEqual(released, self._expected("SPAS2", frame // 2 + 1) if frame > 2 else None, frame)
+      self.safety.set_timer(t)
+      stock_lfa = self.packer.make_can_msg_safety("LFA", 2, self._lfa_values(frame, sound=1, warning=4))
+      forwarded = self.safety.safety_fwd_hook(2, 0x12A) == 0
+      self.assertIsNone(self._rx_tx(stock_lfa), frame)
+      self.assertEqual(forwarded, frame == 1, frame)
+      self.safety.set_timer(t + self.LFA_HOST_DELAY_US)
+      copy = self.packer.make_can_msg_safety("LFA", 0, self._lfa_values(frame))
+      self.assertEqual(self._tx(copy), frame > 1, frame)
+      self.assertFalse(self.safety.safety_tx_kept(copy), frame)
+      self.assertEqual(self._host(t + self.LFA_HOST_DELAY_US + 100, "SPAS2"), frame >= 2, frame)
+
+
 class SpasBlinkerBlockedBase(common.SafetyTest):
-  """Without the flag, or where the car bus is not bus 0, panda passes no SPAS frame even right after a stock one."""
+  """Without the flag, or where the car bus is not bus 0, panda passes no SPAS frame even right after a stock one, keeps
+  nothing and sends nothing behind a stock frame."""
 
   def test_spas_blocked(self):
     for name in SPAS_NAMES:
@@ -3274,7 +3468,13 @@ class SpasBlinkerBlockedBase(common.SafetyTest):
         self.safety.set_timer(SPAS_PERIOD_US + 2000)
         for tx_bus in (0, 1, 2):
           values = {"COUNTER": 8, **({"BLINKER_CONTROL": 3} if name == "SPAS2" else {})}
-          self.assertFalse(self._tx(self.packer.make_can_msg_safety(name, tx_bus, values)), (name, bus, tx_bus))
+          msg = self.packer.make_can_msg_safety(name, tx_bus, values)
+          self.assertFalse(self._tx(msg), (name, bus, tx_bus))
+          self.assertFalse(self.safety.safety_tx_kept(msg), (name, bus, tx_bus))
+        stock = self.packer.make_can_msg_safety(name, bus, {"COUNTER": 8})
+        self.safety.set_timer(2 * SPAS_PERIOD_US)
+        self._rx(stock)
+        self.assertFalse(self.safety.safety_rx_tx_hook(stock, libsafety_py.ffi.new("CANPacket_t *")), (name, bus))
 
 
 class TestHyundaiCanfdAngleSteeringSpasBlinkerOff(SpasBlinkerBlockedBase, TestHyundaiCanfdAngleSteering):
@@ -3283,6 +3483,21 @@ class TestHyundaiCanfdAngleSteeringSpasBlinkerOff(SpasBlinkerBlockedBase, TestHy
 
 class TestHyundaiCanfdLKASteeringSpasBlinkerIgnored(SpasBlinkerBlockedBase, TestHyundaiCanfdLKASteeringEV):
   SAFETY_PARAM = TestHyundaiCanfdLKASteeringEV.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_SPAS_BLINKER
+
+
+class TestKeptHooksOtherModes(common.SafetyTestBase):
+  """Modes without the kept host frame hooks keep nothing and send nothing behind a received frame."""
+  SAFETY_MODEL = CarParams.SafetyModel.allOutput
+
+  def test_nothing_kept(self):
+    for mode, param in ((CarParams.SafetyModel.allOutput, 0), (CarParams.SafetyModel.hyundai, 0), (CarParams.SafetyModel.toyota, 0),
+                        (CarParams.SafetyModel.noOutput, 0)):
+      self.safety.set_safety_hooks(mode, param)
+      for addr, size in ((0x165, 24), (0x16A, 32), (0x123, 8)):
+        msg = libsafety_py.make_CANPacket(addr, 0, b"\x00" * size)
+        self.assertFalse(self.safety.safety_tx_kept(msg), (mode, hex(addr)))
+        self._rx(msg)
+        self.assertFalse(self.safety.safety_rx_tx_hook(msg, libsafety_py.ffi.new("CANPacket_t *")), (mode, hex(addr)))
 
 
 if __name__ == "__main__":

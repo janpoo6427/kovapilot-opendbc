@@ -431,8 +431,8 @@ class CarController(CarControllerBase):
 
     can_sends = []
 
-    # KOVA steering.auto_blinker: the turn signal answers each new stock SPAS frame at once, first in this batch so it
-    # reaches the bus as soon as possible after the stock frame (spas_blinker.py; panda passes it within 10 ms only)
+    # KOVA steering.auto_blinker: SPAS1 / SPAS2 every frame (100 Hz) while openpilot asks for a side; panda keeps the newest
+    # and sends it right behind the next stock frame (spas_blinker.py, safety hyundai_canfd.h rx_tx hook)
     if self.spas_blinker is None:
       self.spas_blinker = spas_blinker_enabled(self.CP)
     if self.spas_blinker:
