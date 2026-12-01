@@ -296,7 +296,7 @@ def create_lfahda_cluster(packer, CAN, enabled):
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
-def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control):
+def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control, hold=None):
   jerk = 5
   jn = jerk / 50
   if not enabled or gas_override:
@@ -323,12 +323,27 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
     "SET_ME_TMP_64": 0x64,
     "DISTANCE_SETTING": hud_control.leadDistanceBars,
   }
+  values.update(hold_frame_values(hold, jerk))
 
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 
 
+def hold_frame_values(hold, jerk):
+  """KOVA kova_hillhold_fix_1201: the standstill hold (standstill_hold.HoldFrame) replaces the actuation fields, also with
+  openpilot cruise off or in standby (ACCMode 1 while held). None: no change."""
+  if hold is None:
+    return {}
+  return {
+    "ACCMode": 1,
+    "StopReq": 1 if hold.stop_req else 0,
+    "aReqValue": hold.accel,
+    "aReqRaw": hold.accel_raw,
+    "JerkLowerLimit": jerk,
+  }
+
+
 def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
-                                  stock_scc_control, counter=None):
+                                  stock_scc_control, counter=None, hold=None):
   """Replace only longitudinal actuation fields in a stock camera SCC frame.
 
   Reconstructing the complete decoded template preserves every DBC-defined
@@ -368,6 +383,7 @@ def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopp
     "NEW_SIGNAL_2": 0,
     "NEW_SIGNAL_8": 0,
   })
+  values.update(hold_frame_values(hold, jerk))
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 
 

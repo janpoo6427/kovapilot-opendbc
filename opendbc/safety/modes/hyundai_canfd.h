@@ -614,6 +614,20 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   }
 }
 
+// KOVA kova_hillhold_fix_1201: the standstill hold frame (opendbc/car/hyundai/standstill_hold.py, janpoo 12/01 08:26: no
+// rolling back on a slope whatever the cruise state) also without controls: SCC_CONTROL with StopReq and an acceleration
+// from the normal minimum up to 0, never above 0, while the car stands or rolls slower than HYUNDAI_CANFD_HOLD_MAX_SPEED
+// (forwards or backwards: the wheel speeds have no sign). Angle steering only (the vehicle speed is measured there).
+#define HYUNDAI_CANFD_HOLD_MAX_SPEED 1.0f  // m/s
+static bool hyundai_canfd_hold_frame_allowed(const CANPacket_t *msg, int desired_accel_raw, int desired_accel_val,
+                                             const LongitudinalLimits limits) {
+  const bool stop_req = GET_BIT(msg, 184U);
+  const bool slow = safety.vehicle_speed.max <= ROUND(HYUNDAI_CANFD_HOLD_MAX_SPEED * VEHICLE_SPEED_FACTOR);
+  const bool decel_raw = (desired_accel_raw <= limits.inactive_accel) && (desired_accel_raw >= limits.min_accel);
+  const bool decel_val = (desired_accel_val <= limits.inactive_accel) && (desired_accel_val >= limits.min_accel);
+  return safety_setup.hyundai_canfd_angle_steering && stop_req && slow && decel_raw && decel_val;
+}
+
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits HYUNDAI_CANFD_STEERING_LIMITS = {
     .max_torque = 270,
@@ -862,7 +876,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     if (safety_setup.hyundai_longitudinal) {
       const bool raw_violation = longitudinal_accel_checks(desired_accel_raw, HYUNDAI_LONG_LIMITS);
       const bool val_violation = longitudinal_accel_checks(desired_accel_val, HYUNDAI_LONG_LIMITS);
-      violation = raw_violation || val_violation;
+      violation = (raw_violation || val_violation) &&
+                  !hyundai_canfd_hold_frame_allowed(msg, desired_accel_raw, desired_accel_val, HYUNDAI_LONG_LIMITS);
     } else {
       // only used to cancel on here
       const uint8_t acc_mode = (msg->data[8] >> 4) & 0x7U;

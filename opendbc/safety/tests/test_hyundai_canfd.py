@@ -1329,6 +1329,46 @@ class TestHyundaiCanfdAngleSteeringLong(HyundaiLongitudinalBase, TestHyundaiCanf
     # diagnostic keepalive or disable traffic.
     super().test_tester_present_allowed(ecu_disable=False)
 
+  def _hold_msg(self, accel, stop_req=True, accel_value=None):
+    values = {
+      "aReqRaw": accel,
+      "aReqValue": accel if accel_value is None else accel_value,
+      "ACCMode": 1,
+      "MainMode_ACC": 1,
+      "StopReq": 1 if stop_req else 0,
+    }
+    return self.packer.make_can_msg_safety("SCC_CONTROL", 0, values)
+
+  def _set_hold_speed(self, speed):
+    for _ in range(8):
+      self._rx(self._speed_msg(speed))
+
+  def test_standstill_hold_without_controls(self):
+    # KOVA kova_hillhold_fix_1201: the standstill hold frame (StopReq with a deceleration, never an acceleration) is
+    # allowed without controls only while the car stands or rolls slower than 1.0 m/s
+    for gas in (False, True):
+      self._rx(self._user_gas_msg(gas))
+      self.safety.set_controls_allowed(False)
+      for speed, slow in ((0.0, True), (0.9, True), (1.2, False), (5.0, False)):
+        self._set_hold_speed(speed)
+        for accel in (-3.5, -2.0, -0.5, -0.01):
+          self.assertEqual(slow, self._tx(self._hold_msg(accel)), (gas, speed, accel))
+          self.assertEqual(slow, self._tx(self._hold_msg(-2.0, accel_value=accel)), (gas, speed, accel))
+        self.assertTrue(self._tx(self._hold_msg(0.0)))
+        # never an acceleration, never below the minimum, never without StopReq
+        for raw, value, stop_req in ((0.5, 0.5, True), (0.01, -2.0, True), (-2.0, 0.01, True), (-3.6, -2.0, True),
+                                     (-2.0, -3.6, True), (-2.0, -2.0, False), (-0.5, -0.5, False)):
+          self.assertFalse(self._tx(self._hold_msg(raw, stop_req=stop_req, accel_value=value)), (gas, speed, raw, value))
+    self._rx(self._user_gas_msg(0))
+
+  def test_standstill_hold_acceleration_needs_controls(self):
+    self._set_hold_speed(0.0)
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._hold_msg(1.5)))
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._hold_msg(1.5)))
+    self.assertFalse(self._tx(self._hold_msg(1.5, stop_req=False)))
+
 
 class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, TestHyundaiCanfdAngleSteeringLong):
   """
@@ -1660,6 +1700,14 @@ class TestHyundaiCanfdLFASteeringLongBase(HyundaiLongitudinalBase, TestHyundaiCa
 
   def test_tester_present_allowed(self, ecu_disable: bool = True):
     super().test_tester_present_allowed(ecu_disable=not self.EXTRA_SAFETY_PARAM & HyundaiSafetyFlags.CAMERA_SCC)
+
+  def test_standstill_hold_angle_steering_only(self):
+    # KOVA kova_hillhold_fix_1201: without angle steering the standstill hold frame still needs controls
+    values = {"aReqRaw": -2.0, "aReqValue": -2.0, "StopReq": 1}
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("SCC_CONTROL", 0, values)))
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("SCC_CONTROL", 0, values)))
 
 
 @parameterized_class(ALL_GAS_EV_HYBRID_COMBOS)

@@ -18,6 +18,7 @@ PREV_BUTTON_SAMPLES = 8
 # Blind-spot frames older than this are stale (carState.blindspotFresh false): LCA11 comes every 20 ms; 0x1BA every
 # 50 ms on the IONIQ 9 camera bus (largest gap 62 ms in two 60 s drive segments, 2026-11-27).
 BLINDSPOT_FRESH_NS = 500_000_000
+AVH_LAMP_ACTIVE = 2  # ESP_STATUS AVH_LAMP: the stock AUTO HOLD holds (carrot CANFD_AVH_LAMP_ACTIVE)
 CLUSTER_SAMPLE_RATE = 20  # frames
 # KOVA: the stock camera's surrounding-vehicle cells (CCNC_0x162, camera bus, 20 Hz; flag CANFD_SIDE_CELLS) with the
 # stock HDA state they depend on (CCNC_0x161 HDA_ICON). Read only. carState.sideCells.fresh: both frames arrived
@@ -117,6 +118,27 @@ class CarState(CarStateBase):
   def blindspot_fresh(cp, msg: str, sig: str) -> bool:
     seen = cp.ts_nanos[msg][sig]
     return seen > 0 and 0 <= cp._last_update_nanos - seen <= BLINDSPOT_FRESH_NS
+
+  @staticmethod
+  def update_canfd_hold_state(cp, ret) -> None:
+    """KOVA kova_hillhold_fix_1201 (angle steering cars): the car's own AUTO HOLD, its electric parking brake and rolling
+    backward, for the standstill hold (kovapilot/longitudinal/standstill_hold.py) and the existing hold checks.
+
+    Ioniq 9 rlogs 2026-11-30 (000007b5 segments 19/47/50~53/68, 000007ba segments 0~2):
+    - ESP_STATUS AVH_LAMP is 2 only while the stock AUTO HOLD holds after a brake stop with openpilot not engaged (AVH_Sta 1);
+      the hydraulic hold openpilot's StopReq makes while engaged also sets AVH_Sta 1/2, with AVH_LAMP 3 all along
+      (carrot carstate.py update_canfd_auto_hold_interlock_state: only the active lamp is the stock AUTO HOLD),
+    - TCS ESC_PrkBrkActvSta is 1 in P after ignition and turns 0 when the parking brake lets go in Drive
+      (000007b5 segment 0 22.66 s, 000007ba segment 0 11.34 s), carrot uses the same signal,
+    - WHEEL_SPEEDS MOVING_BACKWARD / MOVING_BACKWARD2 set while the car rolled back in Drive (000007ba segment 2).
+    ESP_STATUS is not part of CAN validity; a frame older than BLINDSPOT_FRESH_NS reads as no AUTO HOLD."""
+    esp = cp.vl["ESP_STATUS"]
+    esp_fresh = CarState.blindspot_fresh(cp, "ESP_STATUS", "AVH_LAMP")
+    ret.brakeHoldActive = bool(esp_fresh and esp["AVH_LAMP"] == AVH_LAMP_ACTIVE)
+    ret.parkingBrake = cp.vl["TCS"]["ESC_PrkBrkActvSta"] == 1
+    wheels = cp.vl["WHEEL_SPEEDS"]
+    forward = wheels["MOVING_FORWARD"] or wheels["MOVING_FORWARD2"]
+    ret.kovaRollingBackward = bool((wheels["MOVING_BACKWARD"] or wheels["MOVING_BACKWARD2"]) and not forward)
 
   @staticmethod
   def update_side_cells(cp_cam, ret, cp=None) -> None:
@@ -340,6 +362,8 @@ class CarState(CarStateBase):
     ret.steeringTorqueEps = cp.vl["MDPS"]["MDPS_OutTqVal"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
     ret.steerFaultTemporary = cp.vl["MDPS"]["MDPS_LkaFailSta"] != 0
+    if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      self.update_canfd_hold_state(cp, ret)
 
     # TODO: alt signal usage may be described by cp.vl['BLINKERS']['USE_ALT_LAMP']
     left_blinker_sig, right_blinker_sig = "LEFT_LAMP", "RIGHT_LAMP"
@@ -468,6 +492,8 @@ class CarState(CarStateBase):
     if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
       # KOVA: navigation road info, copied towards the camera (stock_hda_road.py). Never part of CAN validity.
       msgs.append(("NAV_0x4A3", math.nan))
+      # KOVA kova_hillhold_fix_1201: the stock AUTO HOLD state (update_canfd_hold_state). Never part of CAN validity.
+      msgs.append(("ESP_STATUS", math.nan))
     if CP.kovaSpasBlinker:
       # KOVA steering.auto_blinker: the parking ECU's SPAS frames and the driver's stalk, read only. Never part of CAN validity.
       msgs += [("SPAS1", math.nan), ("SPAS2", math.nan), ("BLINKER_STALKS", math.nan)]

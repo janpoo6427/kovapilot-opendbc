@@ -241,6 +241,9 @@ struct CarState {
   leftBlinkerStalk @66 :Bool;
   rightBlinkerStalk @67 :Bool;
   blinkerStalkFresh @68 :Bool;
+  # KOVA kova_hillhold_fix_1201: the car rolls backward (Hyundai CAN-FD WHEEL_SPEEDS 0xA0 MOVING_BACKWARD / MOVING_BACKWARD2
+  # set and neither forward bit; vEgo / vEgoRaw stay unsigned). Read on CAN-FD angle steering cars only, false otherwise.
+  kovaRollingBackward @69 :Bool;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
@@ -399,6 +402,11 @@ struct CarControl {
   # rightBlinker above keep their stock meaning.
   kovaLeftTurnSignal @19: Bool;
   kovaRightTurnSignal @20: Bool;
+  # KOVA kova_hillhold_fix_1201: openpilot holds the standing car (Hyundai CAN-FD angle steering with openpilot
+  # longitudinal: SCC_CONTROL StopReq with a deceleration, opendbc/car/hyundai/standstill_hold.py), also while openpilot
+  # cruise is off or in standby; it does not engage cruise. kovapilot decides when (kovapilot/longitudinal/standstill_hold.py),
+  # panda accepts it only while the car stands or rolls slowly and never with an acceleration above 0.
+  kovaStandstillHold @21: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);

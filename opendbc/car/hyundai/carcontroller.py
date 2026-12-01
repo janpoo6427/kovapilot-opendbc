@@ -10,6 +10,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_blinker_enabled, turn_signal_request
+from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
 from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
@@ -329,6 +330,9 @@ class CarController(CarControllerBase):
 
     self.accel_last = 0
     self.scc_counter = None
+    # KOVA kova_hillhold_fix_1201: the standstill hold frame (standstill_hold.py), only CAN-FD angle steering with
+    # openpilot longitudinal
+    self.standstill_hold = StandstillHold(CP.stopAccel)
     self.apply_torque_last = 0
     self.apply_angle_last = 0.0
     self.angle_filter = FirstOrderFilter(0.0, ANGLE_FILTER_RC_V[1], DT_CTRL)
@@ -670,6 +674,10 @@ class CarController(CarControllerBase):
       elif not angle_steering:
         can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame))
       if self.frame % 2 == 0:
+        hold = None
+        if angle_steering:
+          hold = self.standstill_hold.update(bool(getattr(CC, "kovaStandstillHold", False)), bool(getattr(CC, "longActive", False)),
+                                             accel, self.accel_last, slope_accel(getattr(CC, "orientationNED", [])))
         if self.CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
           if self.scc_counter is None:
             self.scc_counter = (int(CS.cruise_info.get("COUNTER", 0)) + 1) % 0x100
@@ -677,12 +685,14 @@ class CarController(CarControllerBase):
             self.scc_counter = (self.scc_counter + 1) % 0x100
           can_sends.append(hyundaicanfd.create_acc_control_from_stock(
             self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping, CC.cruiseControl.override,
-            set_speed_in_units, hud_control, CS.cruise_info, self.scc_counter,
+            set_speed_in_units, hud_control, CS.cruise_info, self.scc_counter, hold=hold,
           ))
         else:
           can_sends.append(hyundaicanfd.create_acc_control(self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping,
-                                                           CC.cruiseControl.override, set_speed_in_units, hud_control))
-        self.accel_last = accel
+                                                           CC.cruiseControl.override, set_speed_in_units, hud_control,
+                                                           hold=hold))
+        # with the hold frame the jerk step goes on from the value it sent
+        self.accel_last = accel if hold is None else hold.accel
     else:
       # button presses
       if not angle_steering and (self.frame - self.last_button_frame) * DT_CTRL > 0.25:
