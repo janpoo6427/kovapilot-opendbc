@@ -13,8 +13,8 @@ from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_
 from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
-from opendbc.car.hyundai.stock_hda_road import (create_lfa_hands_off_cleared, create_nav_road_highway, new_frame,
-                                                stock_hands_off_clear_enabled, stock_hda_road_enabled)
+from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, create_lfa_hands_off_cleared, create_nav_road_highway,
+                                                lfa_hands_off, new_frame, stock_hands_off_clear_enabled, stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
@@ -604,6 +604,11 @@ class CarController(CarControllerBase):
           ccnc_set_speed = CCNC_READY_SET_SPEED
         if cruise_icons is hyundaicanfd.CCNC_CRUISE_OFF:  # the openpilot MAIN off (kept camera): no set speed, like the stock MAIN off
           ccnc_set_speed = CCNC_SET_SPEED_UNSET
+        # KOVA kova_handsnd_fix_1201 (janpoo 12/01 08:26): the stock LFA asks for the hands-off warning (stock_hda_road.py)
+        lfa_nanos_now = getattr(CS, "lfa_stock_nanos", 0)
+        stock_hands_off = bool(stock_hands_off_clear_enabled(self.CP) and lfa_nanos_now > 0 and
+                               0 <= now_nanos - lfa_nanos_now <= LFA_HANDS_OFF_MAX_AGE_NS and
+                               lfa_hands_off(getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})]))
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
           self.packer, self.CAN, CS.ccnc_161, CC.latActive and self.lateral_hud_enabled(CC),
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
@@ -614,7 +619,7 @@ class CarController(CarControllerBase):
                  hud_control.leftLaneChangeAvailable, hud_control.rightLaneChangeAvailable),
           lateral_off=bool(getattr(hud_control, "lateralOff", False)),
           hda_icon=hda_icon, lfa_ready=not (keep and long_off) or self.stock_hda_sync.lat_target,
-          hide_lead=bool(self.stock_hda_sync is not None and not long_engaged)))
+          hide_lead=bool(self.stock_hda_sync is not None and not long_engaged), stock_hands_off=stock_hands_off))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera

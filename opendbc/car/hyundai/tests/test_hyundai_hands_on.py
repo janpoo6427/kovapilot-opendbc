@@ -37,11 +37,14 @@ def random_ccnc(packer, rng, bus=2, **fixed):
   return packer.make_can_msg("CCNC_0x161", bus, values)
 
 
-def copy_of(packer, dat, lateral_active=False):
+def copy_of(packer, dat, lateral_active=False, **kwargs):
   parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], 2)
   parser.update([(1, [(0x161, dat, 2)])])
   return hyundaicanfd.create_ccnc_hands_on_cleared(packer, CanBus(None, gen_empty_fingerprint()), parser.vl["CCNC_0x161"],
-                                                   lateral_active)
+                                                   lateral_active, **kwargs)
+
+
+SOUNDS_2_BITS = set(range(164, 168))
 
 
 class TestCcncCopy(unittest.TestCase):
@@ -75,6 +78,32 @@ class TestCcncCopy(unittest.TestCase):
         self.assertTrue(changed <= (EDITED_BITS | CHECKSUM_BITS), changed - EDITED_BITS - CHECKSUM_BITS)
         self.assertEqual(out[2], dat[2])  # stock COUNTER kept
         self.assertEqual([after[i] for i in sorted(EDITED_BITS)], [0] * len(EDITED_BITS))
+
+  def test_chime_without_text_removed_with_stock_hands_off(self):
+    # KOVA kova_handsnd_fix_1201: the stock camera keeps SOUNDS_2 3 after ALERTS_2 went down while its LFA frame asks for
+    # the hands-off sound (rlog 000007c0 segments 4-5): only SOUNDS_2 changes, only without a collision warning
+    for _ in range(300):
+      sounds_2 = self.rng.choice([2, 3, 6])
+      _, dat, _ = random_ccnc(self.packer, self.rng, ALERTS_1=0, ALERTS_2=0, SOUNDS_2=sounds_2)
+      _, out, _ = copy_of(self.packer, dat, stock_hands_off=True)
+      before, after = bits(dat), bits(out)
+      changed = {i for i in range(len(before)) if before[i] != after[i]}
+      self.assertTrue(changed <= (SOUNDS_2_BITS | CHECKSUM_BITS), changed - SOUNDS_2_BITS - CHECKSUM_BITS)
+      self.assertEqual([after[i] for i in sorted(SOUNDS_2_BITS)], [0] * 4)
+      self.assertEqual(out[2], dat[2])  # stock COUNTER kept
+
+  def test_chime_kept_otherwise(self):
+    cases = [(dict(ALERTS_1=11, ALERTS_2=0), dict(stock_hands_off=True)),  # collision warning
+             (dict(ALERTS_1=1, ALERTS_2=0), dict(stock_hands_off=True)),
+             (dict(ALERTS_1=0, ALERTS_2=3), dict(stock_hands_off=True)),  # another text (steering off, take control)
+             (dict(ALERTS_1=0, ALERTS_2=21), dict(stock_hands_off=True)),
+             (dict(ALERTS_1=0, ALERTS_2=0), dict(stock_hands_off=False)),  # the stock LFA asks for no hands-off warning
+             (dict(ALERTS_1=0, ALERTS_2=0), dict(stock_hands_off=True, clear_hands_on=False))]  # openpilot not steering
+    for fixed, kwargs in cases:
+      for _ in range(50):
+        _, dat, _ = random_ccnc(self.packer, self.rng, SOUNDS_2=3, **fixed)
+        _, out, _ = copy_of(self.packer, dat, **kwargs)
+        self.assertEqual(out, dat, (fixed, kwargs))
 
   def test_lfa_icon_signal(self):
     values = CANDefine(DBC_NAME).dv["CCNC_0x161"]["LFA_ICON"]
@@ -150,6 +179,47 @@ class TestCcncController(unittest.TestCase):
       parser.update([(1, [copies[0]])])
       self.assertEqual((parser.vl["CCNC_0x161"]["LFA_ICON"], parser.vl["CCNC_0x161"]["LKA_ICON"]),
                        (hyundaicanfd.CCNC_LFA_ICON_ACTIVE if shown else 1, 4), (always_on, enabled))
+
+  def _hands_off_ci(self):
+    from opendbc.safety import ALTERNATIVE_EXPERIENCE
+    CP, _, packer = ioniq9()
+    CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR
+    return CP, CarInterface(CP), packer
+
+  def _chime_copies(self, CP, CI, packer, lfa_values, lfa_frames, frames=30):
+    parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], CanBus(CP).ECAN)
+    out = []
+    for frame in range(frames):
+      msgs = []
+      if frame in lfa_frames:
+        msgs.append(CanData(*packer.make_can_msg("LFA", CanBus(CP).CAM, {"COUNTER": frame % 256, **lfa_values})))
+      if frame % 5 == 4:
+        msgs.append(CanData(*packer.make_can_msg("CCNC_0x161", CanBus(CP).CAM,
+                                                 {"COUNTER": frame // 5, "ALERTS_1": 0, "ALERTS_2": 0, "SOUNDS_2": 3, "LKA_ICON": 4})))
+      t = (frame + 1) * STEP_NS
+      CI.update([(t, msgs)])
+      _, sends = CI.apply(car_control(True), t)
+      for s in sends:
+        if s[0] == 0x161:
+          parser.update([(t, [s])])
+          out.append(parser.vl["CCNC_0x161"]["SOUNDS_2"])
+    return out
+
+  def test_ioniq9_chime_removed_while_stock_lfa_hands_off(self):
+    CP, CI, packer = self._hands_off_ci()
+    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(30)), [0] * 6)
+    CP, CI, packer = self._hands_off_ci()
+    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_SysWrn": 5}, range(30)), [0] * 6)
+
+  def test_ioniq9_chime_kept_without_stock_lfa_hands_off(self):
+    CP, CI, packer = self._hands_off_ci()
+    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_HndsoffSnd": 0, "LKA_SysWrn": 0}, range(30)), [3] * 6)
+    # the setting off (no ALT_EXP_STOCK_HANDS_OFF_CLEAR): the stock hands-off warning is kept, so is its chime
+    _, CI, packer = ioniq9()
+    self.assertEqual(self._chime_copies(CI.CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(30)), [3] * 6)
+    # the last stock LFA frame (frame 0) is older than 100 ms from frame 14 on: it no longer tells the warning
+    CP, CI, packer = self._hands_off_ci()
+    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(1)), [0, 0] + [3] * 4)
 
   def test_ioniq9_no_copy_when_not_steering(self):
     _, CI, packer = ioniq9()

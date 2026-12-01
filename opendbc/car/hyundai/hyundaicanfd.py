@@ -103,6 +103,8 @@ def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=Fal
 # 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
 # hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).
 CCNC_HANDS_ON_ALERTS = (1, 2)
+# CCNC_0x161 ALERTS_1 0 HIDDEN: no forward collision or emergency steering warning (DBC VAL_ 353 ALERTS_1)
+CCNC_NO_COLLISION_ALERT = 0
 
 # CCNC_0x161 LFA_ICON (DBC VAL_ 353 LFA_ICON): 1 GRAY, 2 GREEN. The stock camera keeps the cluster LFA icon gray
 # while openpilot steers (IONIQ 9 rlog 0000079c, 2026-11-27: LFA_ICON 1 in 4604 of 4611 frames with latActive, never 2).
@@ -183,7 +185,8 @@ def ccnc_lca_icon(seen, change_available):
 
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
-                                 lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False):
+                                 lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
+                                 stock_hands_off=False):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -199,6 +202,11 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   values = dict(ccnc)
   if clear_hands_on and values.get("ALERTS_2") in CCNC_HANDS_ON_ALERTS:
     values["ALERTS_2"] = 0
+    values["SOUNDS_2"] = 0
+  # KOVA kova_handsnd_fix_1201: stock_hands_off (the stock LFA frame asks for the hands-off warning, stock_hda_road.lfa_hands_off)
+  # also clears the chime the stock camera keeps after its text went down (ALERTS_2 0), unless a collision warning is shown
+  if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
+      values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
     values["SOUNDS_2"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)

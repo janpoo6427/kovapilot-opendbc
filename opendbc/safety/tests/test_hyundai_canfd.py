@@ -2541,10 +2541,10 @@ class StockHandsOffClearBase(HyundaiAlwaysOnLateralBase):
     self._hands_off_on()
     self.safety.set_controls_allowed(True)
     self._lfa_cycles(1, 5)
-    # two stock frames wait for their copies, the third goes out stock and so does every next one
-    self.assertEqual(self._lfa_cycles(6, 4, send=False), [(False, None)] * 2 + [(True, None)] * 2)
-    self.assertFalse(self._lfa_copy(9 * self.LFA_PERIOD_US + 1000, self._lfa_values(6)))
-    self.assertFalse(self._lfa_copy(9 * self.LFA_PERIOD_US + 2000, self._lfa_values(7)))
+    # four stock frames wait for their copies, the fifth goes out stock and so does every next one
+    self.assertEqual(self._lfa_cycles(6, 6, send=False), [(False, None)] * 4 + [(True, None)] * 2)
+    self.assertFalse(self._lfa_copy(11 * self.LFA_PERIOD_US + 1000, self._lfa_values(6)))
+    self.assertFalse(self._lfa_copy(11 * self.LFA_PERIOD_US + 2000, self._lfa_values(7)))
 
   def _lfa_burst(self, start, n, gap_us=1000, **stock):
     # n stock frames before the host copy of the first one (several frames in one pandad read)
@@ -2601,12 +2601,78 @@ class StockHandsOffClearBase(HyundaiAlwaysOnLateralBase):
     self._hands_off_on()
     self.safety.set_controls_allowed(True)
     t, forwarded = self._lfa_burst(5, 3)
-    # only two frames wait: the third goes out stock, the held two are dropped and their copies blocked
-    self.assertEqual(forwarded, [False, False, True])
-    for counter in (5, 6, 7):
+    self.assertEqual(forwarded, [False, False, False])
+    for i, counter in enumerate((5, 6, 7)):
+      self.assertTrue(self._lfa_copy(t + i * 100, self._lfa_values(counter)))
+    self.assertFalse(self._lfa_copy(t + 300, self._lfa_values(7)))
+    self.assertEqual(self._lfa_cycles(9, 3), [(False, True)] * 3)
+
+  def test_lfa_four_stock_frames_together(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    t, forwarded = self._lfa_burst(5, 4)
+    self.assertEqual(forwarded, [False] * 4)
+    for i, counter in enumerate((5, 6, 7, 8)):
+      self.assertTrue(self._lfa_copy(t + i * 100, self._lfa_values(counter)))
+    self.assertFalse(self._lfa_copy(t + 400, self._lfa_values(8)))
+    self.assertEqual(self._lfa_cycles(10, 3), [(False, True)] * 3)
+
+  def test_lfa_five_stock_frames_together(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    t, forwarded = self._lfa_burst(5, 5)
+    # only four frames wait: the fifth goes out stock, the held four are dropped and their copies blocked
+    self.assertEqual(forwarded, [False, False, False, False, True])
+    for counter in (5, 6, 7, 8, 9):
       self.assertFalse(self._lfa_copy(t + counter, self._lfa_values(counter)))
-    # the valid copy of the newest frame (7) marks the host as back: the next frame waits for its copy again
-    self.assertEqual(self._lfa_cycles(8, 3), [(False, True)] * 3)
+    # the valid copy of one of the newest frames marks the host as back: the next frame waits for its copy again
+    self.assertEqual(self._lfa_cycles(10, 3), [(False, True)] * 3)
+
+  # KOVA kova_handsnd_fix_1201: copies that reach panda after the next stock frames, in the time order of panda
+  def _lfa_timeline(self, start, frames, delay_us, missing=()):
+    events = []
+    for frame in range(start, start + frames):
+      t = frame * self.LFA_PERIOD_US
+      events.append((t, 0, frame))
+      if frame not in missing:
+        events.append((t + delay_us, 1, frame))
+    forwarded, sent = {}, {}
+    for t, kind, frame in sorted(events):
+      if kind == 0:
+        forwarded[frame] = self._lfa_stock(t, self._lfa_values(frame, sound=1, warning=5))
+      else:
+        sent[frame] = self._lfa_copy(t, self._lfa_values(frame))
+    return [forwarded[f] for f in sorted(forwarded)], [sent[f] for f in sorted(sent)]
+
+  def test_lfa_late_copies_found_again(self):
+    # the host copy always comes after the next stock frame (15 ms), the next two (25 ms) or the next three (35 ms): before
+    # only a copy that came before the next stock frame found the host again, and every stock frame went to the car
+    # (rlog 000007c0 segment 4)
+    for delay_us, lost in ((15000, 2), (25000, 3), (35000, 4)):
+      self._hands_off_on()
+      self.safety.set_controls_allowed(True)
+      forwarded, sent = self._lfa_timeline(1, 40, delay_us)
+      self.assertEqual(forwarded, [True] * lost + [False] * (40 - lost), delay_us)
+      # a copy of a stock frame that went to the car only marks the host alive, it is never sent
+      self.assertEqual(sent, [False] * lost + [True] * (40 - lost), delay_us)
+
+  def test_lfa_found_again_after_host_gap(self):
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    forwarded, sent = self._lfa_timeline(1, 60, 15000, missing=range(20, 25))
+    # four frames without copies wait, then the stock goes to the car until a copy of one of the newest frames comes
+    self.assertEqual(forwarded[:19], [True] * 2 + [False] * 17)
+    self.assertEqual(forwarded[19:23], [False] * 4)
+    self.assertEqual(forwarded[23:], [True] * 3 + [False] * 34)
+    self.assertEqual(sent[:19], [False] * 2 + [True] * 17)
+    self.assertEqual(sent[19:], [False] * 2 + [True] * 34)
+
+  def test_lfa_too_late_copies_never_hold(self):
+    # a copy more than four stock frames late can never replace its frame: every stock frame goes to the car, none is lost
+    self._hands_off_on()
+    self.safety.set_controls_allowed(True)
+    forwarded, sent = self._lfa_timeline(1, 40, 45000)
+    self.assertEqual((forwarded, sent), ([True] * 40, [False] * 40))
 
   def test_lfa_two_stock_frames_control_lost_between(self):
     self._hands_off_on()
