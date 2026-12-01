@@ -41,6 +41,21 @@ ANGLE_MAX_MEASURED_ERROR = 8.0
 # closely instead, about the tracking error without the driver (79f-54, 57, 58, 85, 86, 87 rlog, active frames without
 # steeringPressed: 99th percentile 0.9 to 2.6 degrees). Angle control also starts again from this close to the wheel.
 ANGLE_DRIVER_MEASURED_ERROR = 2.0
+# KOVA kova_sharpturn_1202 (janpoo 12/02 07:04 "진짜 급한 굽은길도 콤마가 돌 수 있었으면해"): the MDPS turns the wheel about
+# 10 deg/s per degree the command leads it, at any gain (000007ca, 000007c8, 000007c4 and 000007c2, 000007c3 rlog, steering
+# without driver torque: 2 to 3 degrees 19 to 24 deg/s, 5 to 6 degrees 45 to 55, 7 to 8 degrees 71 to 73), so this lead caps
+# how fast openpilot can turn the wheel. Up to 30 km/h the command may lead by 9 degrees, back to 8 from 50 km/h. Panda
+# allows 10 (hyundai_canfd.h, the measured error check against its last 6 MDPS angle samples), 1 degree is left over.
+ANGLE_LOW_SPEED_MEASURED_ERROR = 9.0
+ANGLE_MEASURED_ERROR_BP = (30.0 * CV.KPH_TO_MS, 50.0 * CV.KPH_TO_MS)
+ANGLE_MEASURED_ERROR_EPS = 1e-6  # deg, see apply_hyundai_angle_limits
+# KOVA kova_sharpturn_1202: the driver torque signal jumps by 100 to 300 from one frame to the next while openpilot turns the
+# wheel, without the driver holding it (000007ca 05:49:31 to 05:49:33.8, 27 km/h, no steeringPressed: 38 sign changes in
+# 2.9 s, 90th percentile 219). Each jump narrowed the measured error at once to 2 to 4 degrees and lowered the gain, so the
+# wheel turned at 18 deg/s, the command 28 degrees ahead and 'turn exceeds limit' showed. The handover (gain and measured
+# error) follows the driver torque through this low pass filter; a real grip lasts longer (0.12 to 0.69 s from 50 torque to
+# steeringPressed in 000007c2/000007c3). HyundaiAngleRelease and steeringPressed still use the raw torque.
+ANGLE_HANDOVER_TORQUE_RC = 0.08  # s
 # Vehicle model values of panda HYUNDAI_CANFD_ANGLE_PARAMS (safety/modes/hyundai_canfd.h), used by panda for every
 # CAN-FD angle steering car, and a margin under its lateral accel limit for a late wheel speed sample.
 # Only frames past these limits change; the controller limits above stay as they are.
@@ -247,20 +262,25 @@ def update_hyundai_angle_torque_reduction_gain(steering_torque, v_ego, authority
   return float(np.clip(gain, 0.0, 1.0))
 
 
+def get_hyundai_angle_max_measured_error(v_ego):
+  """How far the command may lead the measured angle without driver torque: 9 degrees up to 30 km/h, 8 from 50 km/h."""
+  return float(np.interp(v_ego, ANGLE_MEASURED_ERROR_BP, (ANGLE_LOW_SPEED_MEASURED_ERROR, ANGLE_MAX_MEASURED_ERROR)))
+
+
 def update_hyundai_angle_measured_error(steering_torque, v_ego, steering, error_last,
                                         recovery_time=ANGLE_GAIN_RECOVERY_TIME):
-  """How far the command may stay from the measured angle: ANGLE_MAX_MEASURED_ERROR without driver torque, narrowing
+  """How far the command may stay from the measured angle: get_hyundai_angle_max_measured_error() without driver torque, narrowing
   along the same handover curve as the gain to ANGLE_DRIVER_MEASURED_ERROR, so the MDPS does not hold the wheel 8 degrees
   away from where the driver turns it. It narrows at once (toward the wheel; the angle rate limits still move the command)
   and widens back over the gain recovery time, so after the release the command leaves the wheel where the driver let it
   go and returns to the request as smoothly as the gain comes back. steering: angle control may steer (engage grace done,
   no release); without it the error is ANGLE_DRIVER_MEASURED_ERROR, so control also starts again next to the wheel
   (000007c2/000007c3: back 1.2 s after the release, the command moved at 100 deg/s, 90th percentile 424 deg/s)."""
+  max_error = get_hyundai_angle_max_measured_error(v_ego)
   target = ANGLE_DRIVER_MEASURED_ERROR
   if steering:
-    target = ANGLE_MAX_MEASURED_ERROR - (ANGLE_MAX_MEASURED_ERROR - ANGLE_DRIVER_MEASURED_ERROR) * \
-             get_hyundai_angle_handover(steering_torque, v_ego)
-  rate_up = (ANGLE_MAX_MEASURED_ERROR - ANGLE_DRIVER_MEASURED_ERROR) * DT_CTRL / recovery_time
+    target = max_error - (max_error - ANGLE_DRIVER_MEASURED_ERROR) * get_hyundai_angle_handover(steering_torque, v_ego)
+  rate_up = (max_error - ANGLE_DRIVER_MEASURED_ERROR) * DT_CTRL / recovery_time
   return float(np.clip(target, ANGLE_DRIVER_MEASURED_ERROR, error_last + rate_up))
 
 
@@ -353,7 +373,10 @@ def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measure
     lowest = max(apply_angle_last - max_angle_delta, -max_angle)
     highest = min(apply_angle_last + max_angle_delta, max_angle)
     apply_angle = float(np.clip(apply_angle, lowest, highest))
-    if lowest > highest or abs(apply_angle - measured_angle) > ANGLE_MAX_MEASURED_ERROR:
+    # ANGLE_MEASURED_ERROR_EPS: the measured error clip above leaves the command exactly this far, and between 30 and
+    # 50 km/h (8.85 degrees and so on) the float sum can come out a hair past it, which turned steering off for a frame
+    # and moved the command 8 degrees back to the wheel (kova_sharpturn2_1202, 35 km/h with the wheel 9 degrees behind)
+    if lowest > highest or abs(apply_angle - measured_angle) > get_hyundai_angle_max_measured_error(v_ego) + ANGLE_MEASURED_ERROR_EPS:
       angle_active = False
       apply_angle = float(np.clip(measured_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX))
   return apply_angle, angle_active
@@ -403,6 +426,7 @@ class CarController(CarControllerBase):
     self.angle_torque_reduction_gain = 0.0
     self.angle_gain = 0.0
     self.angle_measured_error = ANGLE_MAX_MEASURED_ERROR
+    self.angle_handover_torque = FirstOrderFilter(0.0, ANGLE_HANDOVER_TORQUE_RC, DT_CTRL)
     self.angle_gain_recovery = HyundaiAngleGainRecovery()
     self.angle_active = False
     self.angle_engage_frames = 0
@@ -494,12 +518,14 @@ class CarController(CarControllerBase):
       # driver torque and steeringPressed only hand the wheel over (gain and measured error), they do not release control
       authority_allowed = angle_engage_ready
       recovery_time = self.angle_gain_recovery.update(lateral_authorized, CS.out.steeringPressed, self.angle_gain, CS.out.vEgoRaw)
+      # kova_sharpturn_1202: the handover follows the filtered driver torque (ANGLE_HANDOVER_TORQUE_RC)
+      handover_torque = self.angle_handover_torque.update(CS.out.steeringTorque)
       self.angle_gain = update_hyundai_angle_torque_reduction_gain(
-        CS.out.steeringTorque, CS.out.vEgoRaw, lateral_authorized, self.angle_gain, recovery_time,
+        handover_torque, CS.out.vEgoRaw, lateral_authorized, self.angle_gain, recovery_time,
       )
       self.angle_torque_reduction_gain = quantize_hyundai_angle_gain(self.angle_gain)
       self.angle_measured_error = update_hyundai_angle_measured_error(
-        CS.out.steeringTorque, CS.out.vEgoRaw, authority_allowed, self.angle_measured_error, recovery_time,
+        handover_torque, CS.out.vEgoRaw, authority_allowed, self.angle_measured_error, recovery_time,
       )
       if authority_allowed:
         self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, ANGLE_FILTER_RC_BP, ANGLE_FILTER_RC_V)))

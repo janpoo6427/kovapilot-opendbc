@@ -1,5 +1,6 @@
 import unittest
 import copy
+import numpy as np
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from opendbc.car.fw_versions import build_fw_dict
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.carcontroller import (hyundai_angle_lateral_authorized, ANGLE_ENGAGE_GRACE_FRAMES, CarController,
                                                 ANGLE_DRIVER_MEASURED_ERROR, ANGLE_GAIN_DOWN_RATE, ANGLE_MAX_MEASURED_ERROR,
+                                                ANGLE_LOW_SPEED_MEASURED_ERROR, get_hyundai_angle_max_measured_error,
                                                 HyundaiAngleGainRecovery, apply_hyundai_angle_limits,
                                                 get_hyundai_angle_gain_limits, get_hyundai_angle_safety_limits,
                                                 get_hyundai_steering_output_can,
@@ -317,8 +319,9 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
       self.assertAlmostEqual(actuators.steeringAngleDeg, sign * 38.0, delta=0.01)
 
   def test_angle_light_driver_torque_keeps_measured_error(self):
-    # without driver torque, and with hand rest torque up to 40, the command stays up to 8 degrees from the measured angle
-    # as before; past it the command comes closer to the wheel the harder the driver holds it (kova_handover_1201)
+    # without driver torque, and with hand rest torque up to 40, the command stays up to 9 degrees (30 km/h,
+    # kova_sharpturn_1202; 8 before) from the measured angle; past it the command comes closer to the wheel the harder the
+    # driver holds it (kova_handover_1201)
     last = None
     for torque, pressed in ((0.0, False), (40.0, False), (100.0, False), (200.0, False), (240.0, True), (330.0, True)):
       controller, CS, CC = self._angle_controller(30 / 3.6)
@@ -327,7 +330,7 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
                                                         measured=40.0)
       self.assertTrue(active)
       if torque <= 40.0:
-        self.assertAlmostEqual(actuators.steeringAngleDeg, 32.0, delta=0.01)
+        self.assertAlmostEqual(actuators.steeringAngleDeg, 31.0, delta=0.01)
       else:
         self.assertGreater(actuators.steeringAngleDeg, last)
       last = actuators.steeringAngleDeg
@@ -339,9 +342,10 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
   def test_angle_handover_is_one_smooth_curve(self):
     for speed in (1.0, 2.0, 5.6, 12.0, 25.0, 33.0):
       ceiling, floor = get_hyundai_angle_gain_limits(speed)
+      max_error = get_hyundai_angle_max_measured_error(speed)
       for sign in (1.0, -1.0):
         gains, errors = [], []
-        gain, error = ceiling, ANGLE_MAX_MEASURED_ERROR
+        gain, error = ceiling, max_error
         for torque in range(801):
           gain = update_hyundai_angle_torque_reduction_gain(sign * torque, speed, True, gain)
           error = update_hyundai_angle_measured_error(sign * torque, speed, True, error)
@@ -349,9 +353,9 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
           errors.append(error)
         self.assertAlmostEqual(gains[0], ceiling)
         self.assertAlmostEqual(gains[-1], floor)
-        self.assertAlmostEqual(errors[0], ANGLE_MAX_MEASURED_ERROR)
+        self.assertAlmostEqual(errors[0], max_error)
         self.assertAlmostEqual(errors[-1], ANGLE_DRIVER_MEASURED_ERROR)
-        for values, top, bottom in ((gains, ceiling, floor), (errors, ANGLE_MAX_MEASURED_ERROR, ANGLE_DRIVER_MEASURED_ERROR)):
+        for values, top, bottom in ((gains, ceiling, floor), (errors, max_error, ANGLE_DRIVER_MEASURED_ERROR)):
           span = top - bottom
           steps = [b - a for a, b in zip(values[:-1], values[1:], strict=True)]
           # lighter the harder the driver holds it, never heavier again
@@ -364,12 +368,13 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
 
   def test_angle_handover_follows_a_quick_grip(self):
     # 20 km/h, the driver torque rises from 0 to 300 in 0.3 s (000007c2/000007c3 grips: 0.12 to 0.69 s from 50 to
-    # steeringPressed): steering stays active with gain above 0 throughout, and the gain is at the floor 0.05 s later
+    # steeringPressed): steering stays active with gain above 0 throughout, and the gain is at the floor 0.12 s later
+    # (kova_sharpturn_1202: the handover follows the 0.08 s filtered driver torque, frame 41 instead of 34 before)
     speed = 20 / 3.6
     _, floor = get_hyundai_angle_gain_limits(speed)
     controller, CS, CC = self._angle_controller(speed)
     self._run_angle_controller(controller, CS, CC, 100)
-    for frame in range(36):
+    for frame in range(43):
       torque = min(300.0, frame * 10.0)
       _, active, gain = self._run_angle_controller(controller, CS, CC, 1, torque=torque, pressed=torque > 250.0)
       self.assertTrue(active)
@@ -413,20 +418,92 @@ class TestHyundaiCanFDAngleCommand(unittest.TestCase):
     self.assertAlmostEqual(gain, round(floor / 0.004), delta=1)
 
   def test_angle_measured_error_widens_back_over_gain_recovery(self):
-    # after the driver lets go, the command returns to 8 degrees from the measured angle over the 0.5 s gain recovery, not at once
+    # after the driver lets go, the command returns to 9 degrees (30 km/h) from the measured angle over the 0.5 s gain recovery, not at once
     controller, CS, CC = self._angle_controller(30 / 3.6)
     self._run_angle_controller(controller, CS, CC, 100, request=30.0)
     self._run_angle_controller(controller, CS, CC, 100, request=30.0, torque=900.0, pressed=True, measured=40.0)
     angle_last = controller.apply_angle_last
     self.assertAlmostEqual(angle_last, 38.0, delta=0.01)
-    for frame in range(60):
+    for frame in range(80):
       actuators, active, _ = self._run_angle_controller(controller, CS, CC, 1, request=30.0, measured=40.0)
       self.assertTrue(active)
-      self.assertLessEqual(angle_last - actuators.steeringAngleDeg, 6.0 / 50 + 1e-4)
+      self.assertLessEqual(angle_last - actuators.steeringAngleDeg, 7.0 / 50 + 1e-4)
       angle_last = actuators.steeringAngleDeg
       if frame < 45:
         self.assertGreater(angle_last, 32.5)
-    self.assertAlmostEqual(angle_last, 32.0, delta=0.01)
+    self.assertAlmostEqual(angle_last, 31.0, delta=0.01)
+
+  # KOVA kova_sharpturn_1202 (janpoo 12/02 07:04 "진짜 급한 굽은길도 콤마가 돌 수 있었으면해"): 000007ca 05:49:32, 27 km/h, a 46 m curve.
+  # The driver torque signal jumped between about -300 and +160 from frame to frame with no steeringPressed; each jump
+  # narrowed the measured error to 2 to 4 degrees, the wheel turned at 18 deg/s and 'turn exceeds limit' showed.
+  def test_angle_jittery_driver_torque_keeps_the_lead(self):
+    speed = 27 / 3.6
+    ceiling, _ = get_hyundai_angle_gain_limits(speed)
+    # mean -80 with frame to frame jumps (the 000007ca pattern: -80 +- 200, sign changes every 2 to 3 frames)
+    pattern = [-280.0, -200.0, 120.0, -60.0, -260.0, 40.0, -150.0, -300.0, 160.0, -100.0]
+    controller, CS, CC = self._angle_controller(speed)
+    self._run_angle_controller(controller, CS, CC, 100, measured=0.0)
+    leads, gains = [], []
+    for frame in range(300):
+      actuators, active, gain = self._run_angle_controller(controller, CS, CC, 1, request=60.0, torque=pattern[frame % 10],
+                                                           measured=0.0)
+      self.assertTrue(active)
+      if frame >= 50:
+        leads.append(actuators.steeringAngleDeg)
+        gains.append(gain * 0.004)
+    # before: the lead fell to 2 degrees (mean 2.2), the gain to 0.32 (ceiling 0.85); now 7.0 (mean 7.3) and 0.68
+    self.assertGreater(min(leads), 6.5)
+    self.assertGreater(sum(leads) / len(leads), 7.0)
+    self.assertGreater(min(gains), ceiling - 0.2)
+
+  def test_angle_lead_is_9_degrees_at_low_speed_and_8_from_50_kmh(self):
+    self.assertEqual(ANGLE_LOW_SPEED_MEASURED_ERROR, 9.0)
+    for kph, lead in ((0, 9.0), (10, 9.0), (30, 9.0), (40, 8.5), (50, 8.0), (60, 8.0), (120, 8.0)):
+      self.assertAlmostEqual(get_hyundai_angle_max_measured_error(kph / 3.6), lead, places=6)
+      if kph > 60:
+        continue
+      controller, CS, CC = self._angle_controller(kph / 3.6)
+      self._run_angle_controller(controller, CS, CC, 100, measured=2.0)
+      actuators, active, _ = self._run_angle_controller(controller, CS, CC, 300, request=30.0, measured=2.0)
+      self.assertTrue(active, kph)
+      self.assertAlmostEqual(actuators.steeringAngleDeg, 2.0 + lead, delta=0.01, msg=kph)
+      # panda allows 10 degrees from the measured angle
+      self.assertLessEqual(actuators.steeringAngleDeg - 2.0, 10.0 - 1.0 + 1e-6)
+
+  def test_angle_rate_is_1_degree_per_frame_up_to_30_kmh(self):
+    from opendbc.car.hyundai.values import CarControllerParams
+    up, down = CarControllerParams.ANGLE_LIMITS.ANGLE_RATE_LIMIT_UP, CarControllerParams.ANGLE_LIMITS.ANGLE_RATE_LIMIT_DOWN
+    for v, u, d in ((0.0, 1.2, 1.5), (5.0, 1.0, 1.2), (8.33, 1.0, 1.2)):
+      self.assertAlmostEqual(float(np.interp(v, *up)), u)
+      self.assertAlmostEqual(float(np.interp(v, *down)), d)
+    # from 14 m/s the old line ([0, 5, 25] m/s, up [1.2, 0.8, 0.2], down [1.5, 1.0, 0.3])
+    for v in (14.0, 18.0, 25.0, 30.0):
+      self.assertAlmostEqual(float(np.interp(v, *up)), float(np.interp(v, [0.0, 5.0, 25.0], [1.2, 0.8, 0.2])), places=6)
+      self.assertAlmostEqual(float(np.interp(v, *down)), float(np.interp(v, [0.0, 5.0, 25.0], [1.5, 1.0, 0.3])), places=6)
+    # 27 km/h, the wheel follows the command one frame later: the command turns 1.0 degree per frame (0.73 before)
+    controller, CS, CC = self._angle_controller(27 / 3.6)
+    self._run_angle_controller(controller, CS, CC, 100)
+    last = controller.apply_angle_last
+    steps = []
+    for _ in range(100):
+      actuators, active, _ = self._run_angle_controller(controller, CS, CC, 1, request=120.0)
+      self.assertTrue(active)
+      steps.append(actuators.steeringAngleDeg - last)
+      last = actuators.steeringAngleDeg
+    self.assertAlmostEqual(max(steps), 1.0, delta=1e-6)
+
+  def test_angle_stays_active_with_the_wheel_behind_between_30_and_50_kmh(self):
+    # kova_sharpturn2_1202: the wheel follows the command at about 9.7 deg/s per degree of lead (MDPS in the 7ca/7c8/7c4 rlog),
+    # so the command stays at the measured error from the wheel; steering must stay on at every speed of the 9 to 8 degree line
+    for kph in (25, 31, 33, 35, 37, 40, 45, 49, 55):
+      controller, CS, CC = self._angle_controller(kph / 3.6)
+      self._run_angle_controller(controller, CS, CC, 100)
+      measured = controller.apply_angle_last
+      for request in (175.0, -175.0):
+        for _ in range(300):
+          actuators, active, _ = self._run_angle_controller(controller, CS, CC, 1, request=request, measured=round(measured, 1))
+          self.assertTrue(active, kph)
+          measured += 9.7 * (actuators.steeringAngleDeg - measured) * 0.01
 
   def test_angle_command_stays_inside_panda_limits_with_driver_past_them(self):
     # 79f-85, 55 km/h: the driver turns the wheel to 80 degrees, past the panda lateral accel limit (about 56 degrees)

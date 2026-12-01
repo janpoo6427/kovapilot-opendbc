@@ -15,10 +15,14 @@ Ecu = CarParams.Ecu
 class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
+  # KOVA kova_sharpturn_1202: up to 30 km/h the command may turn 1.0 deg/frame (100 deg/s, 2.4 m/s^3 lateral jerk at 30 km/h on
+  # the IONIQ 9, under the 3.6 panda limit) and unwind 1.2, so the 9 degree lead (carcontroller ANGLE_LOW_SPEED_MEASURED_ERROR,
+  # the wheel at about 90 deg/s) is the limit and not this table; from 50.4 km/h (14 m/s) the old line again.
+  # Before: [0, 5, 25] m/s -> up [1.2, 0.8, 0.2], down [1.5, 1.0, 0.3] (72 deg/s at 27 km/h).
   ANGLE_LIMITS = AngleSteeringLimits(
     175.0,
-    ([0.0, 5.0, 25.0], [1.2, 0.8, 0.2]),
-    ([0.0, 5.0, 25.0], [1.5, 1.0, 0.3]),
+    ([0.0, 5.0, 8.33, 14.0, 25.0], [1.2, 1.0, 1.0, 0.53, 0.2]),
+    ([0.0, 5.0, 8.33, 14.0, 25.0], [1.5, 1.2, 1.2, 0.685, 0.3]),
   )
 
   def __init__(self, CP):
