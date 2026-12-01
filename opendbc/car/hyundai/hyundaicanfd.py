@@ -105,6 +105,14 @@ def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=Fal
 CCNC_HANDS_ON_ALERTS = (1, 2)
 # CCNC_0x161 ALERTS_1 0 HIDDEN: no forward collision or emergency steering warning (DBC VAL_ 353 ALERTS_1)
 CCNC_NO_COLLISION_ALERT = 0
+# KOVA kova_lfapress2_1202 (janpoo 12/02 08:01 "ok를 누르면 차로 변경 기능이 켜진다는 알림은 나오지 않게 제거했으면해"): CCNC_0x161
+# ALERTS_2 6 PRESS_OK_BUTTON_TO_ENABLE_LANE_CHANGE_ASSIST (DBC VAL_ 353 ALERTS_2), a text without a chime (SOUNDS_2 stays 0) the
+# stock camera shows for up to 10 s each time its HDA comes on (rlog 000007cb 2026-12-02: 12 times, 11 of them 0.05 s after the
+# camera LFAHDA_CLUSTER HDA_ICON went on; 000007ca: 2 of 2). Only this text is removed, only while openpilot steers (panda takes
+# the ALERTS_2 bits of the copy only with lateral control, hyundai_canfd_ccnc_host_bits); the lane change assist itself and
+# every other text and sound stay stock. Switch: CLEAR_LANE_CHANGE_OK_PROMPT.
+CCNC_LANE_CHANGE_OK_PROMPT = 6
+CLEAR_LANE_CHANGE_OK_PROMPT = True
 
 # CCNC_0x161 LFA_ICON (DBC VAL_ 353 LFA_ICON): 1 GRAY, 2 GREEN. The stock camera keeps the cluster LFA icon gray
 # while openpilot steers (IONIQ 9 rlog 0000079c, 2026-11-27: LFA_ICON 1 in 4604 of 4611 frames with latActive, never 2).
@@ -190,6 +198,13 @@ def ccnc_lca_icon(seen, change_available):
 LCA_ICON_HOLD_NS = 1_000_000_000
 # no copy for this long (steering off, no stock frame): start again from the live value
 LCA_ICON_RESET_NS = 500_000_000
+# KOVA kova_lfapress2_1202 (janpoo 12/02 07:35 "NAV LCA LFA 아이콘이 자주 깜빡이고 있어 ... 해당 아이콘이 깜빡일 때 차선 표시도 같이
+# 깜빡여"): the cluster lane lines (LANELINE_LEFT/RIGHT) drawn by the copy also change only after LCA_ICON_HOLD_NS (LcaIconHold).
+# rlog 000007cb (2026-12-02, f64af162d, segments 0-15): lane line changes on the cluster that came back within 0.3 s, 261 from
+# stock camera frames let through (fixed by the panda copy insertion of kova_txfix_1202) and 71 from our own copy (live
+# leftLaneLineSeen/leftLaneChangeAvailable toggling); with the kova_txfix_1202 panda (emulated) 71 in segments 0-15 remained,
+# all from our copy. Switch: HOLD_LANE_LINES.
+HOLD_LANE_LINES = True
 
 
 class LcaIconHold:
@@ -223,7 +238,8 @@ class LcaIconHold:
 def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
-                                 stock_hands_off=False, lca_icons=None):
+                                 stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
+                                 lane_lines=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -245,6 +261,10 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
       values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
     values["SOUNDS_2"] = 0
+  # KOVA kova_lfapress2_1202: the 'press OK to enable lane change assist' text only (CCNC_LANE_CHANGE_OK_PROMPT)
+  if (CLEAR_LANE_CHANGE_OK_PROMPT and clear_lane_change_prompt and
+      values.get("ALERTS_2") == CCNC_LANE_CHANGE_OK_PROMPT):
+    values["ALERTS_2"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
     values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY
@@ -274,6 +294,9 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
       # lca_icons: the held icons (LcaIconHold, kova_txfix_1202) instead of the live ones
       if lca_icons is not None:
         values["LCA_LEFT_ICON"], values["LCA_RIGHT_ICON"] = lca_icons
+      # lane_lines: the held lane lines (LcaIconHold, kova_lfapress2_1202) instead of the live ones
+      if lane_lines is not None:
+        values["LANELINE_LEFT"], values["LANELINE_RIGHT"] = lane_lines
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)

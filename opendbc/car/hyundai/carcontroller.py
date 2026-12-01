@@ -437,6 +437,7 @@ class CarController(CarControllerBase):
     self.camera_mdps_fast_frame = -1
     self.ccnc_161_nanos_last = 0
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
+    self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
     self.lfa_stock_nanos_last = 0
     self.nav_road_nanos_last = 0
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
@@ -731,11 +732,16 @@ class CarController(CarControllerBase):
                  hud_control.leftLaneChangeAvailable, hud_control.rightLaneChangeAvailable)
         # KOVA kova_txfix_1202 (janpoo 12/02 05:16, decision 1 = B): the LCA icons change only after 1 s (LcaIconHold)
         lca_icons = None
+        lane_lines = None  # kova_lfapress2_1202: the lane lines too (hyundaicanfd.HOLD_LANE_LINES)
         if lateral_hud:
           lca_icons = self.lca_hold.update(now_nanos, (hyundaicanfd.ccnc_lca_icon(lanes[0], lanes[2]),
                                                       hyundaicanfd.ccnc_lca_icon(lanes[1], lanes[3])))
+          if hyundaicanfd.HOLD_LANE_LINES:
+            lane_lines = self.lane_hold.update(now_nanos, (hyundaicanfd.ccnc_lane_line(lanes[0], lanes[2]),
+                                                           hyundaicanfd.ccnc_lane_line(lanes[1], lanes[3])))
         else:
           self.lca_hold.reset()
+          self.lane_hold.reset()
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
           self.packer, self.CAN, CS.ccnc_161, lateral_hud,
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
@@ -746,7 +752,7 @@ class CarController(CarControllerBase):
           lateral_off=bool(getattr(hud_control, "lateralOff", False)),
           hda_icon=hda_icon, lfa_ready=not (keep and long_off) or self.stock_hda_sync.lat_target,
           hide_lead=bool(self.stock_hda_sync is not None and not long_engaged), stock_hands_off=stock_hands_off,
-          lca_icons=lca_icons))
+          lca_icons=lca_icons, clear_lane_change_prompt=CC.latActive, lane_lines=lane_lines))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera

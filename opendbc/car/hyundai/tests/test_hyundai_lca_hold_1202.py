@@ -79,7 +79,9 @@ class TestLcaIconHoldCluster(unittest.TestCase):
         out.append((car.i * STEP_NS, copy["LCA_LEFT_ICON"], copy["LCA_RIGHT_ICON"], copy["LANELINE_LEFT"]))
     return out
 
-  def test_icon_waits_one_second_lane_line_does_not(self):
+  def test_icon_and_lane_line_wait_one_second(self):
+    # KOVA kova_lfapress2_1202 (janpoo 12/02 07:35): the lane line also waits 1 s now (hyundaicanfd.HOLD_LANE_LINES); before
+    # kova_lfapress2_1202 it showed the lane change at once
     car = Car()
     car.step()
     seen = (True, True, False, False)
@@ -90,11 +92,31 @@ class TestLcaIconHoldCluster(unittest.TestCase):
     out = self._run(car, left_change, 1.5)
     start = out[0][0]
     for t, left, right, line in out:
-      # the lane line shows the lane change at once (green 6); the LCA icon only after it held 1 s
-      self.assertEqual(line, hyundaicanfd.CCNC_LANE_LINE_CHANGE)
+      held = t - start >= LCA_ICON_HOLD_NS
+      self.assertEqual(line, hyundaicanfd.CCNC_LANE_LINE_CHANGE if held else hyundaicanfd.CCNC_LANE_LINE_SEEN, t - start)
       self.assertEqual(right, WHITE)
-      self.assertEqual(left, GREEN if t - start >= LCA_ICON_HOLD_NS else WHITE, t - start)
-    self.assertEqual(out[-1][1], GREEN)
+      self.assertEqual(left, GREEN if held else WHITE, t - start)
+    self.assertEqual((out[-1][1], out[-1][3]), (GREEN, hyundaicanfd.CCNC_LANE_LINE_CHANGE))
+
+  def test_lane_line_at_once_with_switch_off(self):
+    from unittest import mock
+    with mock.patch.object(hyundaicanfd, "HOLD_LANE_LINES", False):
+      car = Car()
+      car.step()
+      self._run(car, (True, True, False, False), 1.0)
+      out = self._run(car, (True, True, True, False), 0.5)
+      self.assertEqual({line for _, _, _, line in out}, {hyundaicanfd.CCNC_LANE_LINE_CHANGE})
+
+  def test_lane_line_short_flicker_never_shown(self):
+    # rlog 000007cb: our lane line went unseen for 0.1 to 0.3 s and came back (71 times in 16 min); now it stays
+    car = Car()
+    car.step()
+    self._run(car, (True, True, False, False), 1.0)
+    lines = set()
+    for _ in range(5):
+      lines |= {line for _, _, _, line in self._run(car, (False, True, False, False), 0.3)}
+      lines |= {line for _, _, _, line in self._run(car, (True, True, False, False), 0.7)}
+    self.assertEqual(lines, {hyundaicanfd.CCNC_LANE_LINE_SEEN})
 
   def test_no_hold_without_steering(self):
     # without steering the copy keeps the camera LCA icons (stock), and the hold starts again from the live value
