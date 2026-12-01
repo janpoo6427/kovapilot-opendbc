@@ -37,9 +37,12 @@
 
 // KOVA kept host frames (kovapilot-panda board/drivers/can_common.h and fdcan.h build their side only with this): after the
 // TX hook accepted a host frame the firmware asks safety_tx_kept whether the mode keeps it (then it is neither queued nor
-// rejected), and after every received frame safety_rx_tx_hook gives the kept frame that goes out right behind it on the
-// same bus without the TX hook again (carrot safety.h safety_rx_tx_hook). The mode decides what it keeps, when and what
-// goes out; modes without the hooks keep nothing. Hyundai CAN-FD: the SPAS turn signal frames.
+// rejected), and after a received frame with the id and bus of a kept frame safety_rx_tx_hook gives the kept frame that
+// goes out right behind it on the same bus without the TX hook again (carrot safety.h safety_rx_tx_hook). The firmware
+// asks only then, once per received frame of that id until the next kept one (kova_drivefix_1201: asking on every received
+// frame slowed the panda CAN interrupts until a TX queue overflowed), so a mode releases a kept frame only behind a
+// received frame of its id on its bus. The mode decides what it keeps, when and what goes out; modes without the hooks
+// keep nothing. Hyundai CAN-FD: the SPAS turn signal frames.
 #define SAFETY_KEEP_TX_HOOKS
 
 static uint32_t GET_BYTES_LE(const CANPacket_t *msg, int start, int len) {
@@ -466,7 +469,8 @@ bool safety_tx_kept(const CANPacket_t *msg) {
   return kept;
 }
 
-// KOVA kept host frames, called for every received msg right after safety_rx_hook: true sends to_send now on msg's bus.
+// KOVA kept host frames, called right after safety_rx_hook for a received msg with the id and bus of a kept frame (see
+// SAFETY_KEEP_TX_HOOKS above): true sends to_send now on msg's bus.
 // Both copies give the frame, a different decision or different bytes are a mismatch.
 bool safety_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
   safety_ts = microsecond_timer_get();
