@@ -125,7 +125,10 @@ class TestKeepCamera(unittest.TestCase):
     self.assertNotIn(hs.MAIN, d.names())
 
   def test_no_set_press(self):
-    d = StandbyDrive(camera=StandbyCamera())
+    # kova_hdasync_1201 (janpoo 12/01 20:53): SET in the camera standby is on again with the STANDBY_SET switch
+    # (test_stock_hda_sync_hdasync_1201.py); with the switch off nothing presses SET, as decided 11/29 22:43
+    with mock.patch.object(hs, "STANDBY_SET", False):
+      d = StandbyDrive(camera=StandbyCamera())
     d.enabled = d.lat_active = True
     d.run(60)
     self.assertNotIn(hs.SET, d.names())
@@ -158,13 +161,14 @@ class TestLfaPressCopies(unittest.TestCase):
 
   def test_lfa_ten_copies_main_three(self):
     sync = hs.StockHdaSync(None, False)
-    self.assertEqual(self._copies(sync.press, hs.LFA), list(range(100, 120, 2)))
-    self.assertEqual(self._copies(sync.press, hs.MAIN), [100, 102, 104])
-    self.assertEqual(self._copies(sync.press, hs.SET), [100, 102, 104])
+    # kova_hdasync_1201: the button every frame for the press time (10 or 3 x 20 ms), panda puts it into the driver frames
+    self.assertEqual(self._copies(sync.press, hs.LFA), list(range(100, 120)))
+    self.assertEqual(self._copies(sync.press, hs.MAIN), list(range(100, 106)))
+    self.assertEqual(self._copies(sync.press, hs.SET), list(range(100, 106)))
 
   def test_driver_cancels_lfa_copies(self):
     sync = hs.StockHdaSync(None, False)
-    self.assertEqual(self._copies(sync.press, hs.LFA, driver_at=107), [100, 102, 104, 106])
+    self.assertEqual(self._copies(sync.press, hs.LFA, driver_at=107), [100, 101, 102, 103, 104, 105, 106])
 
   def test_auto_cruise_keeps_three(self):
     # stock longitudinal (panda allows 3 there)

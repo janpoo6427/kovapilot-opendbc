@@ -162,12 +162,28 @@ static uint8_t hyundai_canfd_spas_stock_index(const CANPacket_t *msg) {
   return index;
 }
 
-// The parking ECU's own frames (rx_unchecked hook: not part of RX validity, the parking ECU is not needed to drive)
+// The parking ECU's own frames (rx_unchecked hook: not part of RX validity, the parking ECU is not needed to drive), and
+// (kova_hdasync_1201) the camera LFAHDA_CLUSTER HDA_CntrlModSta and the car's own 0x4B9 (hyundai_canfd_4b9_allowed)
 static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
   const uint8_t index = hyundai_canfd_spas_stock_index(msg);
   if (index != HYUNDAI_CANFD_SPAS_NONE) {
     safety.hyundai_spas_stock_seen[index] = true;
     safety.hyundai_spas_stock_ts[index] = safety_ts;
+  }
+  if (safety_setup.hyundai_canfd_angle_steering) {
+    // kova_hdasync_1201: one id check for the other frames
+    const uint32_t addr = msg->addr;
+    if ((addr == 0x1E0U) && msg_matches(msg, 0x1E0U, 2U, 16U) &&
+        (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+      safety.hyundai_cam_hda_seen = true;
+      safety.hyundai_cam_hda_ts = safety_ts;
+      safety.hyundai_cam_hda_mode = (uint8_t)((msg->data[3] >> 6U) & 0x3U);
+    } else if ((addr == 0x4B9U) && (msg->bus == 0U)) {
+      safety.hyundai_4b9_car_seen = true;
+      safety.hyundai_4b9_car_ts = safety_ts;
+    } else {
+      // not read here
+    }
   }
 }
 
@@ -188,9 +204,9 @@ static bool hyundai_canfd_spas_host_allowed(const CANPacket_t *msg, uint8_t inde
   return allowed;
 }
 
-// safety_tx_kept: a SPAS frame never goes out when the host sends it. One the TX hook accepts is kept for the next stock
+// safety_tx_kept (SPAS part): a SPAS frame never goes out when the host sends it. One the TX hook accepts is kept for the next stock
 // frame, the newest replacing an older one; the check runs again here, so only an allowed frame is ever kept.
-static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
+static bool hyundai_canfd_spas_tx_kept(const CANPacket_t *msg) {
   const uint8_t index = safety_setup.hyundai_canfd_spas_blinker ? hyundai_canfd_spas_index(msg) : HYUNDAI_CANFD_SPAS_NONE;
   const bool spas = index != HYUNDAI_CANFD_SPAS_NONE;
   if (spas && hyundai_canfd_spas_host_allowed(msg, index)) {
@@ -329,6 +345,152 @@ static bool hyundai_canfd_stock_hda_press_copy(const CANPacket_t *msg) {
     safety.hyundai_hda_press_pending = true;
   }
   return ok;
+}
+
+// KOVA kova_hdasync_1201 (janpoo 12/01 20:53, plan A): with ALT_EXP_STOCK_HDA_SYNC and openpilot longitudinal our MAIN, LFA
+// and SET presses reach the camera inside the driver's own CRUISE_BUTTONS frames. Before, our copies went out between the
+// driver frames: of our 293 LFA presses (rlogs 11/30 to 12/01) 91% had copies closer than 15 ms and 73% a repeated or
+// skipped counter (driver and host 0x1CF mixed towards the camera), and the camera followed none of them while it followed
+// every evenly spaced driver LFA press (kova_camhdakeep_1201). Now a host frame towards the camera never goes out itself:
+// panda keeps its button (safety_tx_kept) and puts it into the next idle driver frames it forwards to the camera
+// (safety_fwd_replace), with the driver's counter and timing and the CRUISE_BUTTONS checksum redone. A driver frame with any
+// button or other bit, or a checksum we do not know, goes out unchanged (the driver first) and ends our press. A host button
+// older than HYUNDAI_CANFD_HDA_HOST_MAX_AGE_US (two driver frames and 5 ms) is not used. The press limits count the frames
+// that reach the camera (at most hyundai_canfd_hda_press_copies_max() of one button per press, a new press
+// hyundai_canfd_hda_press_gap_us() after the start of the last one), and the TX check runs again for each frame (SET and RES
+// only while controls are allowed). The stock longitudinal automatic cruise keeps the copies of
+// hyundai_canfd_stock_hda_press_copy.
+#define HYUNDAI_CANFD_HDA_HOST_MAX_AGE_US 45000U
+
+static bool hyundai_canfd_hda_replace_enabled(void) {
+  return safety_setup.hyundai_canfd_angle_steering && safety_setup.hyundai_longitudinal && hyundai_canfd_stock_hda_sync_enabled();
+}
+
+// CRUISE_BUTTONS byte 0: CRC-8, polynomial 0x1D, over bytes 1 to 7, xor 0x97 (all 12,047 driver frames of the Ioniq 9 rlogs
+// 000007b5 segments 0 and 2 and 00000798 segments 14 and 41, opendbc/car/hyundai/stock_hda_sync.py cruise_buttons_checksum)
+static uint8_t hyundai_canfd_buttons_checksum(const CANPacket_t *msg) {
+  uint32_t crc = 0U;
+  for (int i = 1; i < 8; i++) {
+    crc ^= (uint32_t)msg->data[i];
+    for (int j = 0; j < 8; j++) {
+      crc = ((crc & 0x80U) != 0U) ? (((crc << 1U) ^ 0x1DU) & 0xFFU) : ((crc << 1U) & 0xFFU);
+    }
+  }
+  return (uint8_t)((crc ^ 0x97U) & 0xFFU);
+}
+
+// a host frame for the driver frames towards the camera: the idle driver frame alone, or with one press button the host may
+// press (hyundai_canfd_stock_hda_button_press, hyundai_canfd_stock_hda_set_press)
+static bool hyundai_canfd_hda_host_frame_ok(const CANPacket_t *msg) {
+  const bool idle = hyundai_canfd_buttons_other_bits_idle(msg) && (msg->data[2] == 0U);
+  return idle || hyundai_canfd_stock_hda_button_press(msg) || hyundai_canfd_stock_hda_set_press(msg);
+}
+
+// safety_tx_kept (CRUISE_BUTTONS part): keeps the button of an accepted host frame towards the camera, the newest one
+// replacing an older one; the check runs again here
+static bool hyundai_canfd_hda_tx_kept(const CANPacket_t *msg) {
+  const bool hda = hyundai_canfd_hda_replace_enabled() && msg_matches(msg, 0x1CFU, 2U, 8U);
+  if (hda && hyundai_canfd_hda_host_frame_ok(msg)) {
+    safety.hyundai_hda_host_seen = true;
+    safety.hyundai_hda_host_ts = safety_ts;
+    safety.hyundai_hda_host_button = msg->data[2];
+  }
+  return hda;
+}
+
+static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
+  const bool spas = hyundai_canfd_spas_tx_kept(msg);
+  const bool hda = hyundai_canfd_hda_tx_kept(msg);
+  return spas || hda;
+}
+
+// one forwarded driver frame with our button counts against the press limits (like hyundai_canfd_stock_hda_press_copy, here
+// per frame that reaches the camera)
+static bool hyundai_canfd_hda_press_frame(const CANPacket_t *msg) {
+  const bool new_press = (safety.hyundai_hda_press_copies == 0U) ||
+                         (safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_press_start_ts) >= hyundai_canfd_hda_press_gap_us(msg));
+  if (new_press) {
+    safety.hyundai_hda_press_copies = 0U;
+    safety.hyundai_hda_press_start_ts = safety_ts;
+    safety.hyundai_hda_press_button = msg->data[2];
+  }
+  const bool ok = (safety.hyundai_hda_press_copies < hyundai_canfd_hda_press_copies_max()) &&
+                  (msg->data[2] == safety.hyundai_hda_press_button);
+  if (ok) {
+    safety.hyundai_hda_press_copies++;
+  }
+  return ok;
+}
+
+// safety_fwd_replace: a driver CRUISE_BUTTONS frame on its way to the camera (to_send, the copy of msg) gets the kept host
+// button (see above)
+static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  if (hyundai_canfd_hda_replace_enabled() && msg_matches(msg, 0x1CFU, 0U, 8U)) {
+    const bool driver_idle = hyundai_canfd_buttons_other_bits_idle(msg) && (msg->data[2] == 0U) &&
+                             (msg->data[0] == hyundai_canfd_buttons_checksum(msg));
+    const bool host_fresh = safety.hyundai_hda_host_seen &&
+                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_host_ts) < HYUNDAI_CANFD_HDA_HOST_MAX_AGE_US);
+    if (!driver_idle) {
+      // the driver presses: his frame goes out unchanged and our press ends (a new one only after the press gap)
+      if (safety.hyundai_hda_press_copies > 0U) {
+        safety.hyundai_hda_press_copies = HYUNDAI_CANFD_HDA_LFA_PRESS_COPIES;
+      }
+    } else if (host_fresh && (safety.hyundai_hda_host_button != 0U)) {
+      to_send->data[2] = safety.hyundai_hda_host_button;
+      if (hyundai_canfd_hda_host_frame_ok(to_send) && hyundai_canfd_hda_press_frame(to_send)) {
+        to_send->data[0] = hyundai_canfd_buttons_checksum(to_send);
+        replaced = true;
+      } else {
+        to_send->data[2] = msg->data[2];
+      }
+    } else {
+      // idle driver frame and no fresh host button: unchanged
+    }
+  }
+  return replaced;
+}
+
+// KOVA kova_hdasync_1201 (plan 3, like carrot-wip 2c380c9b hyundaicanfd.py NEW_MSG_4B9): while the camera HDA is off
+// (LFAHDA_CLUSTER 0x1E0 HDA_CntrlModSta 0, rlogs 7c0 and 7c4; 1 in 79c where the camera HDA was on) the host may send the two
+// 0x4B9 frames carrot sends towards the camera, three of each 0.1 s apart every 5 s. Only those bytes, at most
+// HYUNDAI_CANFD_4B9_WINDOW_CNT frames per HYUNDAI_CANFD_4B9_WINDOW_US, at least HYUNDAI_CANFD_4B9_GAP_US apart, with a camera
+// frame newer than HYUNDAI_CANFD_CAM_HDA_MAX_AGE_US (the camera sends it at 20 Hz), and not within
+// HYUNDAI_CANFD_4B9_CAR_QUIET_US of a car 0x4B9 (the car sends its own short bursts of 3 + 3 frames, forwarded unchanged).
+#define HYUNDAI_CANFD_CAM_HDA_MAX_AGE_US 200000U
+#define HYUNDAI_CANFD_4B9_GAP_US 50000U
+#define HYUNDAI_CANFD_4B9_WINDOW_US 4500000U
+#define HYUNDAI_CANFD_4B9_WINDOW_CNT 6U
+#define HYUNDAI_CANFD_4B9_CAR_QUIET_US 1000000U
+
+static bool hyundai_canfd_4b9_allowed(const CANPacket_t *msg) {
+  static const uint8_t wake[8] = {0x00U, 0x00U, 0x80U, 0x8AU, 0x32U, 0x30U, 0x01U, 0x00U};
+  bool is_wake = true;
+  bool is_ff = true;
+  for (int i = 0; i < 8; i++) {
+    is_wake = is_wake && (msg->data[i] == wake[i]);
+    is_ff = is_ff && (msg->data[i] == 0xFFU);
+  }
+  const bool cam_off = safety.hyundai_cam_hda_seen && (safety.hyundai_cam_hda_mode == 0U) &&
+                       (safety_get_ts_elapsed(safety_ts, safety.hyundai_cam_hda_ts) < HYUNDAI_CANFD_CAM_HDA_MAX_AGE_US);
+  const bool car_quiet = !safety.hyundai_4b9_car_seen ||
+                         (safety_get_ts_elapsed(safety_ts, safety.hyundai_4b9_car_ts) >= HYUNDAI_CANFD_4B9_CAR_QUIET_US);
+  const bool gap_ok = !safety.hyundai_4b9_host_seen ||
+                      (safety_get_ts_elapsed(safety_ts, safety.hyundai_4b9_host_ts) >= HYUNDAI_CANFD_4B9_GAP_US);
+  const bool new_window = !safety.hyundai_4b9_host_seen ||
+                          (safety_get_ts_elapsed(safety_ts, safety.hyundai_4b9_window_ts) >= HYUNDAI_CANFD_4B9_WINDOW_US);
+  const uint8_t cnt = new_window ? 0U : safety.hyundai_4b9_window_cnt;
+  const bool allowed = hyundai_canfd_hda_replace_enabled() && (is_wake || is_ff) && cam_off && car_quiet && gap_ok &&
+                       (cnt < HYUNDAI_CANFD_4B9_WINDOW_CNT);
+  if (allowed) {
+    if (new_window) {
+      safety.hyundai_4b9_window_ts = safety_ts;
+    }
+    safety.hyundai_4b9_window_cnt = (uint8_t)(cnt + 1U);
+    safety.hyundai_4b9_host_seen = true;
+    safety.hyundai_4b9_host_ts = safety_ts;
+  }
+  return allowed;
 }
 
 // ALT_EXP_STOCK_HDA_ROAD: 0x4A3 towards the camera. Only the angle steering longitudinal TX list has 0x4A3 (bus 2 only).
@@ -881,6 +1043,14 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // 0x4B9 towards the camera: the carrot wake up frames only while the camera HDA is off (kova_hdasync_1201,
+  // hyundai_canfd_4b9_allowed)
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x4B9U, 2U)) {
+    if (!hyundai_canfd_4b9_allowed(msg)) {
+      tx = false;
+    }
+  }
+
   // LFA 0x12A (stock camera to car): the host copy with only the hands-off sound and warning cleared goes out only in
   // place of the oldest stock frame that the forwarding hook held back for it, once, while lateral control is allowed
   // (ALT_EXP_STOCK_HANDS_OFF_CLEAR). A valid copy of one of the newest stock frames keeps the host alive (see
@@ -920,15 +1090,19 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     // angle steering sends 0x1CF only for stock HDA sync with openpilot longitudinal or stock automatic cruise with stock
     // longitudinal (bus 2 only, see the TX lists), never cancel, resume only as a camera set speed step while moving
     if (safety_setup.hyundai_canfd_angle_steering) {
-      const bool hda_press = safety_setup.hyundai_longitudinal && hyundai_canfd_stock_hda_sync_enabled() &&
-                             (hyundai_canfd_stock_hda_button_press(msg) || hyundai_canfd_stock_hda_set_press(msg));
-      const bool auto_cruise_press = hyundai_canfd_stock_auto_cruise_enabled() && hyundai_canfd_stock_auto_cruise_press(msg);
-      allowed = (hda_press || auto_cruise_press) && hyundai_canfd_stock_hda_press_copy(msg);
-      // an accepted SET or MAIN copy is the recent cruise button for the camera cruise state rising, like the driver SET or
-      // MAIN (hyundai_common_cruise_state_check, hyundai_common_cruise_buttons_check). On the Ioniq 9 the driver MAIN press
-      // turns the camera MAIN on and engages at once (all 5 starts in rlog 7a4, 2026-11-29).
-      if (allowed && auto_cruise_press && (msg->data[2] != 0x80U)) {
-        safety.hyundai_last_button_interaction = 0U;
+      if (hyundai_canfd_hda_replace_enabled()) {
+        // kova_hdasync_1201: kept, never sent itself; its button goes into the driver frames to the camera
+        // (hyundai_canfd_fwd_replace_hook), where the press limits are counted
+        allowed = hyundai_canfd_hda_host_frame_ok(msg);
+      } else {
+        const bool auto_cruise_press = hyundai_canfd_stock_auto_cruise_enabled() && hyundai_canfd_stock_auto_cruise_press(msg);
+        allowed = auto_cruise_press && hyundai_canfd_stock_hda_press_copy(msg);
+        // an accepted SET or MAIN copy is the recent cruise button for the camera cruise state rising, like the driver SET or
+        // MAIN (hyundai_common_cruise_state_check, hyundai_common_cruise_buttons_check). On the Ioniq 9 the driver MAIN press
+        // turns the camera MAIN on and engages at once (all 5 starts in rlog 7a4, 2026-11-29).
+        if (allowed && (msg->data[2] != 0x80U)) {
+          safety.hyundai_last_button_interaction = 0U;
+        }
       }
     }
     if (!allowed) {
@@ -984,15 +1158,17 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
   // CRUISE_BUTTONS (driver to camera) within HYUNDAI_CANFD_HDA_PRESS_HOLD_US after an accepted host press copy
-  // (ALT_EXP_STOCK_HDA_SYNC): held back while the press has fewer than hyundai_canfd_hda_press_copies_max() copies, once after
-  // the last copy, never after a driver frame that was not idle. The camera then sees the press copies in a row instead
-  // of a driver release (same counter, no button) after each.
+  // (ALT_EXP_STOCK_AUTO_CRUISE with stock longitudinal): held back while the press has fewer than
+  // hyundai_canfd_hda_press_copies_max() copies, once after the last copy, never after a driver frame that was not idle. The
+  // camera then sees the press copies in a row instead of a driver release (same counter, no button) after each. With
+  // ALT_EXP_STOCK_HDA_SYNC and openpilot longitudinal every driver frame goes on and carries our button
+  // (hyundai_canfd_fwd_replace_hook, kova_hdasync_1201).
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x1CF)) {
     const bool press_recent = safety_get_ts_elapsed(safety_ts, safety.hyundai_hda_press_ts) < HYUNDAI_CANFD_HDA_PRESS_HOLD_US;
     const bool between_copies = (safety.hyundai_hda_press_copies > 0U) &&
                                 (safety.hyundai_hda_press_copies < hyundai_canfd_hda_press_copies_max());
     block_msg = press_recent && (safety.hyundai_hda_press_pending || between_copies) && !safety.hyundai_hda_driver_pressed &&
-                (hyundai_canfd_stock_hda_sync_enabled() || hyundai_canfd_stock_auto_cruise_enabled());
+                hyundai_canfd_stock_auto_cruise_enabled();
     safety.hyundai_hda_press_pending = false;
   }
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 2) && (addr == 0x161)) {
@@ -1082,9 +1258,11 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0xEA,  2, 24, .check_relay = true},   // camera MDPS mirror
     {0x1A0, 0, 32, .check_relay = true},   // SCC_CONTROL
     {0x161, 0, 32, .check_relay = false},  // CCNC_0x161 copy, see hyundai_canfd_fwd_hook
-    {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS MAIN/LFA press, only with ALT_EXP_STOCK_HDA_SYNC
+    {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS MAIN/LFA/SET press, only with ALT_EXP_STOCK_HDA_SYNC (kept, see
+                                           // hyundai_canfd_fwd_replace_hook)
     {0x12A, 0, 16, .check_relay = false},  // LFA copy without the hands-off warning, only with ALT_EXP_STOCK_HANDS_OFF_CLEAR
     {0x4A3, 2,  8, .check_relay = false},  // navigation road info copy (highway class), only with ALT_EXP_STOCK_HDA_ROAD
+    {0x4B9, 2,  8, .check_relay = false},  // carrot 0x4B9 wake up frames, only with ALT_EXP_STOCK_HDA_SYNC (hyundai_canfd_4b9_allowed)
     {0x165, 0, 24, .check_relay = false},  // SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER (hyundai_canfd_spas_host_allowed)
     {0x16A, 0, 32, .check_relay = false},  // SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER
   };
@@ -1269,6 +1447,10 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd = hyundai_canfd_fwd_hook,
   .tx_kept = hyundai_canfd_tx_kept_hook,
   .rx_tx = hyundai_canfd_rx_tx_hook,
+  .fwd_replace = hyundai_canfd_fwd_replace_hook,
+  .fwd_replace_addr = 0x1CFU,
+  .fwd_replace_rx_bus = 0U,
+  .fwd_replace_host_bus = 2U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

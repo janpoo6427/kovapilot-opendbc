@@ -56,7 +56,9 @@ class TestSpeedPressGap(unittest.TestCase):
 
   def test_copies_stay_three_per_speed_press(self):
     d = SpeedDrive(75, SpeedCamera(70), 70).run(5)
-    self.assertEqual(len(d.copies), hs.PRESS_COPIES * len(d.presses))
+    # kova_hdasync_1201: the button every frame for the press time (copies x 20 ms), panda puts it into the driver frames
+    copies = [c for c in d.copies if c[1] != hs.IDLE]  # the release frames after each press carry no button
+    self.assertEqual(len(copies), hs.PRESS_COPIES * hs.PRESS_INTERVAL_FRAMES * len(d.presses))
 
 
 if __name__ == "__main__":

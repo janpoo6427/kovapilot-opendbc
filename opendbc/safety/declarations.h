@@ -233,6 +233,9 @@ typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the mes
 // out now; true if a kept frame goes out right behind the received one (written to to_send)
 typedef bool (*tx_kept_hook)(const CANPacket_t *msg);
 typedef bool (*rx_tx_hook)(const CANPacket_t *msg, CANPacket_t *to_send);
+// KOVA forwarded copies with other bytes (SAFETY_FWD_REPLACE_HOOKS, safety.h): may change the bytes of to_send, the copy of
+// the received msg that panda forwards now; true if it changed them
+typedef bool (*fwd_replace_hook)(const CANPacket_t *msg, CANPacket_t *to_send);
 
 typedef struct {
   safety_hook_init init;
@@ -246,6 +249,13 @@ typedef struct {
   // and sends what rx_tx returns right behind a received frame, on its bus (safety_tx_kept, safety_rx_tx_hook)
   tx_kept_hook tx_kept;
   rx_tx_hook rx_tx;
+  // KOVA: optional (NULL in most modes), forwarded copies with other bytes: fwd_replace sees only the received frames with
+  // id fwd_replace_addr on bus fwd_replace_rx_bus; a kept host frame with that id on bus fwd_replace_host_bus only gives
+  // the bytes and waits for no received frame (safety_fwd_replace, safety_fwd_replace_source)
+  fwd_replace_hook fwd_replace;
+  uint32_t fwd_replace_addr;
+  uint8_t fwd_replace_rx_bus;
+  uint8_t fwd_replace_host_bus;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -256,6 +266,9 @@ bool safety_rx_hook(const CANPacket_t *msg);
 bool safety_tx_hook(CANPacket_t *msg);
 bool safety_tx_kept(const CANPacket_t *msg);
 bool safety_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send);
+bool safety_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send);
+bool safety_fwd_replace_wanted(const CANPacket_t *msg);
+bool safety_fwd_replace_source(const CANPacket_t *msg);
 bool get_longitudinal_allowed(void);
 
 // provided by the platform (firmware timer driver, or the test harness)
@@ -429,6 +442,21 @@ typedef struct {
   bool hyundai_spas_kept[2];           // an accepted host frame waits for the next stock frame
   uint32_t hyundai_spas_kept_ts[2];    // when the kept host frame was accepted
   uint8_t hyundai_spas_kept_data[2][32];  // the kept host frame (SPAS1 24 bytes, SPAS2 32 bytes)
+  // KOVA kova_hdasync_1201 (ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal): the button of the newest kept host
+  // CRUISE_BUTTONS frame goes into the driver frames forwarded to the camera (hyundai_canfd_fwd_replace_hook)
+  bool hyundai_hda_host_seen;          // a host CRUISE_BUTTONS frame towards the camera was kept
+  uint32_t hyundai_hda_host_ts;        // when the newest one was kept
+  uint8_t hyundai_hda_host_button;     // its button byte (0 idle, 0x08 MAIN, 0x80 LFA, 1 RES, 2 SET)
+  // KOVA kova_hdasync_1201: camera LFAHDA_CLUSTER (0x1E0, bus 2) HDA_CntrlModSta and the 0x4B9 wake up frames
+  bool hyundai_cam_hda_seen;           // a valid camera LFAHDA_CLUSTER frame arrived since the safety mode was set
+  uint32_t hyundai_cam_hda_ts;         // the last one
+  uint8_t hyundai_cam_hda_mode;        // its HDA_CntrlModSta (0 off, 1 ready, 2 active)
+  bool hyundai_4b9_car_seen;           // a 0x4B9 frame arrived on the car bus since the safety mode was set
+  uint32_t hyundai_4b9_car_ts;         // the last one
+  bool hyundai_4b9_host_seen;          // a host 0x4B9 frame towards the camera was accepted
+  uint32_t hyundai_4b9_host_ts;        // the last accepted one
+  uint32_t hyundai_4b9_window_ts;      // start of the current host 0x4B9 window
+  uint8_t hyundai_4b9_window_cnt;      // host 0x4B9 frames accepted in it
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

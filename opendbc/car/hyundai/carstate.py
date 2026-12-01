@@ -101,6 +101,9 @@ class CarState(CarStateBase):
     self.mdps_lv2_fault = 0
     self.mdps_lv2_state = 0
     self.ccnc_161 = {}
+    self.lfahda_cam_mode = 0
+    self.lfahda_cam_nanos = 0
+    self.car_4b9_nanos = 0
     self.ccnc_161_nanos = 0
     self.lfa_stock = {}
     self.lfa_stock_nanos = 0
@@ -446,6 +449,12 @@ class CarState(CarStateBase):
       self.lfa_stock_nanos = cp_cam.ts_nanos["LFA"]["COUNTER"]
       self.nav_road = copy.copy(cp.vl["NAV_0x4A3"])
       self.nav_road_nanos = cp.ts_nanos["NAV_0x4A3"]["LINK_CLASS"]
+      # KOVA kova_hdasync_1201: the camera HDA_CntrlModSta (LFAHDA_CLUSTER bits 30-31, NEW_SIGNAL_2 + 2 * HDA_ICON here) and
+      # the car's own 0x4B9, for the 0x4B9 wake up frames (stock_hda_sync.py camera_4b9)
+      lfahda = cp_cam.vl["LFAHDA_CLUSTER"]
+      self.lfahda_cam_mode = int(lfahda["NEW_SIGNAL_2"]) + 2 * int(lfahda["HDA_ICON"])
+      self.lfahda_cam_nanos = cp_cam.ts_nanos["LFAHDA_CLUSTER"]["COUNTER"]
+      self.car_4b9_nanos = cp.ts_nanos["NEW_MSG_4B9"]["BYTE_1"]
 
     if self.CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       self.update_side_cells(cp_cam, ret, cp)
@@ -494,6 +503,8 @@ class CarState(CarStateBase):
       msgs.append(("NAV_0x4A3", math.nan))
       # KOVA kova_hillhold_fix_1201: the stock AUTO HOLD state (update_canfd_hold_state). Never part of CAN validity.
       msgs.append(("ESP_STATUS", math.nan))
+      # KOVA kova_hdasync_1201: the car's own 0x4B9 bursts (stock_hda_sync.py camera_4b9). Never part of CAN validity.
+      msgs.append(("NEW_MSG_4B9", math.nan))
     if CP.kovaSpasBlinker:
       # KOVA steering.auto_blinker: the parking ECU's SPAS frames and the driver's stalk, read only. Never part of CAN validity.
       msgs += [("SPAS1", math.nan), ("SPAS2", math.nan), ("BLINKER_STALKS", math.nan)]
@@ -506,6 +517,8 @@ class CarState(CarStateBase):
       cam_msgs.append(("CCNC_0x161", math.nan))
       # KOVA: stock LFA frame, copied without the hands-off warning while openpilot steers. Never part of CAN validity.
       cam_msgs.append(("LFA", math.nan))
+      # KOVA kova_hdasync_1201: the camera HDA state (HDA_CntrlModSta), read only. Never part of CAN validity.
+      cam_msgs.append(("LFAHDA_CLUSTER", math.nan))
     if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       # Stock surrounding-vehicle cells and the HDA state, read only. Never part of CAN validity.
       if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
@@ -525,6 +538,7 @@ class CarState(CarStateBase):
       # keep a corrupt frame from being copied.
       parsers[Bus.cam].message_states[0x161].ignore_counter = True
       parsers[Bus.cam].message_states[0x12A].ignore_counter = True
+      parsers[Bus.cam].message_states[0x1E0].ignore_counter = True
     if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):

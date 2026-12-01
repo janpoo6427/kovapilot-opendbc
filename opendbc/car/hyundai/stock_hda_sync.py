@@ -100,6 +100,24 @@ target. MAIN, LFA and SET presses wait OTHER_AFTER_SPEED_S after a +/- press (pa
 Our SCC_CONTROL VSetDis to the car and the cluster set speed (CCNC_0x161 SETSPEED_SPEED) are ours
 already (hyundaicanfd.py), so the camera speed is not shown to the driver. panda allows RES only while controls are
 allowed and the car moves (hyundai_canfd_stock_hda_set_press).
+
+Presses inside the driver frames (kova_hdasync_1201, janpoo 12/01 20:53 "너의 추천대로 해줘"): the camera followed none of our
+293 LFA presses of 11/30 to 12/01 (rlogs 7b5 to 7c4) and every evenly spaced driver LFA press. Our copies went out between the
+driver frames (91% of the presses had copies closer than 15 ms, 73% a repeated or skipped counter: driver and host frames mixed
+towards the camera). Now panda never sends our frame itself: it keeps our button and puts it into the next idle driver frames
+it forwards to the camera, with the driver counter and timing (hyundai_canfd.h hyundai_canfd_fwd_replace_hook), a driver
+frame with a button goes out unchanged, and panda counts the press limits on those frames. So a press here is the idle driver
+frame with the button, sent every control frame (10 ms) for the press time (copies x 20 ms), then RELEASE_FRAMES idle frames
+(panda uses a host button at most 45 ms old). With KEEP_CAMERA_HDA a press that reached its target re-arms its press budget
+(a camera that drops MAIN or LFA later in the drive is pressed again), presses wait KEEP_PRESS_GAP_S (carrot: every 2 s,
+hyundaicanfd.py frame % 200), and SET goes before LFA while the camera cruise is in standby (STANDBY_SET).
+
+SET in standby (STANDBY_SET, kova_hdasync_1201 plan 2, on; one switch here to turn it off again if the presses inside the
+driver frames alone keep the camera in HDA): while openpilot cruise is engaged without override, the brake released, in D
+above TURN_ON_MIN_SPEED and the camera MAIN on with its cruise in standby (SCC_CONTROL ACCMode 4; carrot also presses at 0,
+`elif CS.ACCMode in [0, 4]`, but rlogs 79c, 7c0 and 7c4 show the camera MAIN on only with ACCMode 1, 2 or 4), press SET every
+KEEP_PRESS_GAP_S. Of our 293 LFA presses 233 came while the camera was in standby (kova_camhdakeep_1201); a driver SET brought
+the camera out of standby 0.2 s later (000007ab). Our SCC_CONTROL still replaces the camera's towards the car.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -141,6 +159,16 @@ LFA_OFF_WITH_LONG = False
 KEEP_CAMERA_HDA = True
 # KOVA 11/29 22:43: no SET press towards the camera (it started the camera's own cruise with its own set speed)
 PRESS_SET = False
+# KOVA kova_hdasync_1201: presses wait this long with the kept camera (carrot presses MAIN, SET and LFA every 2 s)
+KEEP_PRESS_GAP_S = 2.0
+# idle frames after a press (panda keeps a host button at most 45 ms, HYUNDAI_CANFD_HDA_HOST_MAX_AGE_US)
+RELEASE_FRAMES = 3
+# camera SCC_CONTROL ACCMode with the camera MAIN on: not engaged. carrot also presses at ACCMode 0 (hyundaicanfd.py ACCMode in
+# [0, 4]), but the camera MAIN on came only with ACCMode 1, 2 or 4 in rlogs 79c, 7c0 and 7c4 (kova_hdasync_1201)
+CAMERA_STANDBY_MODES = (4,)
+IDLE = "idle"  # press_copy(): the idle driver frame after a press
+# KOVA kova_hdasync_1201 (janpoo 12/01 20:53, plan 2 A): SET towards the camera while its cruise is in standby (module doc)
+STANDBY_SET = True
 
 MAIN = "main"
 LFA = "lfa"
@@ -219,12 +247,14 @@ def create_stock_hda_button(packer, CAN, counter, button):
 
 class ButtonPress:
   """Copies of one button press like a driver press: PRESS_COPIES frames PRESS_INTERVAL_FRAMES apart from start(),
-  lfa_copies for LFA. A driver button cancels the remaining copies of the press."""
-  def __init__(self, lfa_copies=PRESS_COPIES):
+  lfa_copies for LFA. A driver button cancels the remaining copies of the press. every_frame (the stock HDA sync, panda puts
+  the button into the driver frames): the button in every frame for the press time, then RELEASE_FRAMES IDLE frames."""
+  def __init__(self, lfa_copies=PRESS_COPIES, every_frame=False):
     self.frame = None
     self.button = None
     self.canceled = False
     self.lfa_copies = lfa_copies
+    self.every_frame = every_frame
 
   def copies(self, button):
     return self.lfa_copies if button == LFA else PRESS_COPIES
@@ -235,14 +265,21 @@ class ButtonPress:
     self.canceled = False
 
   def copy(self, frame, driver_pressed):
-    """Returns the button of the copy to send in this frame, or None."""
+    """Returns the button of the copy to send in this frame, IDLE, or None."""
     if self.frame is None or self.canceled:
       return None
     if driver_pressed:
       self.canceled = True
       return None
     since = frame - self.frame
-    if 0 <= since < self.copies(self.button) * PRESS_INTERVAL_FRAMES and since % PRESS_INTERVAL_FRAMES == 0:
+    press_frames = self.copies(self.button) * PRESS_INTERVAL_FRAMES
+    if self.every_frame:
+      if 0 <= since < press_frames:
+        return self.button
+      if press_frames <= since < press_frames + RELEASE_FRAMES:
+        return IDLE
+      return None
+    if 0 <= since < press_frames and since % PRESS_INTERVAL_FRAMES == 0:
       return self.button
     return None
 
@@ -331,7 +368,8 @@ class StockHdaSync:
     self.driver_start = 0
     self.press_frame = None
     self.last_button = None
-    self.press = ButtonPress(lfa_copies=LFA_PRESS_COPIES)
+    self.press = ButtonPress(lfa_copies=LFA_PRESS_COPIES, every_frame=True)
+    self.standby_set = STANDBY_SET
     self.enabled_prev = False
     self.speed = CameraSetSpeedSync()
     self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
@@ -352,7 +390,7 @@ class StockHdaSync:
     main = int(CS.cruise_info["MainMode_ACC"]) == 1
     # SET: the camera cruise is not in standby (MAIN off, engaged or overridden); only standby is pressed (see targets)
     return {MAIN: main, LFA: int(CS.ccnc_161["LFA_ICON"]) != 0,
-            SET: not (main and int(CS.cruise_info.get("ACCMode", 0)) == CAMERA_STANDBY)}
+            SET: not (main and int(CS.cruise_info.get("ACCMode", 0)) in CAMERA_STANDBY_MODES)}
 
   def targets(self, frame, CC, CS, driver_recent=False):
     # MAIN (KOVA 11/29 drive 000007b0, carrot): on while openpilot cruise is engaged, off only when the openpilot cruise MAIN is
@@ -390,7 +428,9 @@ class StockHdaSync:
     # off; the cluster draws the openpilot state and hides the camera HDA icon and lead without control authority
     self.keep_camera = KEEP_CAMERA_HDA
     if self.keep_camera:
-      return {MAIN: True, LFA: True, SET: False}
+      # STANDBY_SET (kova_hdasync_1201): SET while openpilot cruise is engaged without override
+      override = bool(getattr(getattr(CC, "cruiseControl", None), "override", False))
+      return {MAIN: True, LFA: True, SET: self.standby_set and bool(CC.enabled) and not override}
     return {MAIN: main_target, LFA: lat_on, SET: bool(CC.enabled) and PRESS_SET}
 
   def update(self, frame, CC, CS, now_nanos):
@@ -445,10 +485,12 @@ class StockHdaSync:
     for b_name, b in self.buttons.items():
       if b.target is None or camera[b_name] == b.target:
         b.mismatch_frame = None
+        if self.keep_camera and b.target:
+          b.reset()  # kova_hdasync_1201: reached, a later drop gets a new press budget
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
 
-    gap = SPEED_PRESS_GAP_S if self.last_button in SPEED_BUTTONS else VERIFY_S
+    gap = SPEED_PRESS_GAP_S if self.last_button in SPEED_BUTTONS else (KEEP_PRESS_GAP_S if self.keep_camera else VERIFY_S)
     if self.press_frame is not None and frame - self.press_frame < self._frames(gap):
       return None
 
@@ -457,8 +499,9 @@ class StockHdaSync:
     # MAIN, LFA and SET wait OTHER_AFTER_SPEED_S after a +/- press (panda allows only +/- 0.3 s after +/-)
     others_wait = self.last_button in SPEED_BUTTONS and self.press_frame is not None and \
                   frame - self.press_frame < self._frames(OTHER_AFTER_SPEED_S)
-    # the other button first after a press, so a camera that ignores one button does not starve the other
-    for name in ((LFA, MAIN, SET) if self.last_button == MAIN else (MAIN, LFA, SET)):
+    # the other button first after a press, so a camera that ignores one button does not starve the other; SET before LFA
+    # (kova_hdasync_1201: the camera in standby followed none of our LFA presses)
+    for name in ((SET, LFA, MAIN) if self.last_button == MAIN else (MAIN, SET, LFA)):
       b = self.buttons[name]
       if others_wait:
         continue
@@ -472,7 +515,11 @@ class StockHdaSync:
       if b.target and name in (MAIN, SET) and getattr(CS.out, "vEgo", TURN_ON_MIN_SPEED + 1.) <= TURN_ON_MIN_SPEED:
         continue
       # SET only brings the camera cruise out of standby while openpilot cruise is engaged, never turns anything off
-      if name == SET and (not b.target or not camera[MAIN]):
+      if name == SET and (not b.target or not camera[MAIN] or getattr(CS.out, "brakePressed", False) or
+                          CS.out.gearShifter != GearShifter.drive):
+        continue
+      # kova_hdasync_1201: LFA waits while a SET press for the camera standby is due
+      if name == LFA and self._set_due(frame, camera, CS, stable):
         continue
       if frame < b.next_frame or b.rounds >= MAX_ROUNDS or b.driver_owned:
         continue
@@ -487,6 +534,14 @@ class StockHdaSync:
       self.presses.append((frame, name, b.target))
       return name
     return self._speed_press(frame, CC, CS, turn_on_blocked)
+
+  def _set_due(self, frame, camera, CS, stable):
+    """A SET press for the camera standby would be pressed now or soon (its budget not used up)."""
+    b = self.buttons[SET]
+    return bool(b.target and camera[MAIN] and not camera[SET] and b.mismatch_frame is not None and
+                frame >= b.next_frame and b.rounds < MAX_ROUNDS and not b.driver_owned and
+                getattr(CS.out, "vEgo", TURN_ON_MIN_SPEED + 1.) > TURN_ON_MIN_SPEED and
+                not getattr(CS.out, "brakePressed", False) and CS.out.gearShifter == GearShifter.drive)
 
   def _speed_press(self, frame, CC, CS, turn_on_blocked):
     """The camera set speed press (CameraSetSpeedSync) when no MAIN, LFA or SET press is due."""
@@ -511,5 +566,39 @@ class StockHdaSync:
     return button
 
   def press_copy(self, frame, CS):
-    """Returns MAIN, LFA or None: the button of the press copy to send in this frame (after update() in the same frame)."""
+    """Returns MAIN, LFA, SET, SPEED_UP, SPEED_DOWN, IDLE or None: the frame to send towards the camera in this frame (after
+    update() in the same frame)."""
     return self.press.copy(frame, self._driver_pressed(CS))
+
+
+# KOVA kova_hdasync_1201 (plan 3, janpoo 12/01 20:53): carrot-wip 2c380c9b hyundaicanfd.py NEW_MSG_4B9 sends these two 0x4B9
+# frames towards the camera while the camera HDA is off (LFAHDA_CLUSTER HDA_CntrlModSta 0), three of each 0.1 s apart every
+# 5 s (frame % 500 in 10, 20, 30 and 40, 50, 60), with its corner radar setting on ("may be corner radar enabler"). Here with
+# the stock HDA sync. In rlogs 7c0 and 7c4 (12/01, camera HDA off) HDA_CntrlModSta was 0, in 79c (11/27, camera HDA on) 1.
+# The car sends its own short 0x4B9 bursts (3 frames of a varying value, then 3 of 0xFF; rlogs 79c, 7c0, 7c4), which panda
+# forwards unchanged: no frame within CAR_4B9_QUIET_NS of one (panda refuses ours within 1 s, hyundai_canfd_4b9_allowed).
+WAKE_4B9 = bytes([0x00, 0x00, 0x80, 0x8A, 0x32, 0x30, 0x01, 0x00])
+FF_4B9 = bytes([0xFF] * 8)
+WAKE_4B9_FRAMES = (10, 20, 30)
+FF_4B9_FRAMES = (40, 50, 60)
+PERIOD_4B9_FRAMES = 500
+CAMERA_HDA_MAX_AGE_NS = 200_000_000  # the camera sends LFAHDA_CLUSTER at 20 Hz (panda: 0.2 s)
+CAR_4B9_QUIET_NS = 1_200_000_000
+
+
+def camera_4b9(frame, CS, now_nanos, CAN):
+  """(0x4B9, data, camera bus) to send in this frame, or None."""
+  mode_nanos = getattr(CS, "lfahda_cam_nanos", 0)
+  if now_nanos is None or not mode_nanos or not 0 <= now_nanos - mode_nanos <= CAMERA_HDA_MAX_AGE_NS:
+    return None
+  if getattr(CS, "lfahda_cam_mode", None) != 0:
+    return None
+  car_nanos = getattr(CS, "car_4b9_nanos", 0)
+  if car_nanos and 0 <= now_nanos - car_nanos < CAR_4B9_QUIET_NS:
+    return None
+  k = frame % PERIOD_4B9_FRAMES
+  if k in WAKE_4B9_FRAMES:
+    return 0x4B9, WAKE_4B9, CAN.CAM
+  if k in FF_4B9_FRAMES:
+    return 0x4B9, FF_4B9, CAN.CAM
+  return None

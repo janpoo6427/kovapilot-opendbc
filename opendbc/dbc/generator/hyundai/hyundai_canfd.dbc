@@ -773,6 +773,16 @@ BO_ 1187 NAV_0x4A3: 8 XXX
  SG_ BYTE6 : 48|8@1+ (1,0) [0|255] "" XXX
  SG_ BYTE7 : 56|8@1+ (1,0) [0|255] "" XXX
 
+BO_ 1209 NEW_MSG_4B9: 8 XXX
+ SG_ BYTE_1 : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_2 : 8|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_3 : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_4 : 24|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_5 : 32|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_6 : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_7 : 48|8@1+ (1,0) [0|255] "" XXX
+ SG_ BYTE_8 : 56|8@1+ (1,0) [0|255] "" XXX
+
 BO_ 1240 CLUSTER_INFO: 8 XXX
  SG_ DISTANCE_UNIT : 0|1@1+ (1,0) [0|1] "" XXX
 

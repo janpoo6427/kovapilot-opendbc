@@ -12,7 +12,8 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_blinker_enabled, turn_signal_request
 from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
-from opendbc.car.hyundai.stock_hda_sync import StockHdaSync, create_stock_hda_button, next_button_counter, stock_hda_sync_enabled
+from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, create_button_copy, create_stock_hda_button,
+                                                next_button_counter, stock_hda_sync_enabled)
 from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, create_lfa_hands_off_cleared, create_nav_road_highway,
                                                 lfa_hands_off, new_frame, stock_hands_off_clear_enabled, stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
@@ -728,8 +729,14 @@ class CarController(CarControllerBase):
       if self.stock_hda_sync is not None:
         self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
         hda_button = self.stock_hda_sync.press_copy(self.frame, CS)
-        if hda_button is not None:
+        if hda_button == IDLE:
+          can_sends.append(create_button_copy(self.packer, self.CAN, next_button_counter(CS.buttons_counter), "CRUISE_BUTTONS", 0))
+        elif hda_button is not None:
           can_sends.append(create_stock_hda_button(self.packer, self.CAN, next_button_counter(CS.buttons_counter), hda_button))
+        # kova_hdasync_1201: the carrot 0x4B9 wake up frames while the camera HDA is off (stock_hda_sync.py camera_4b9)
+        frame_4b9 = camera_4b9(self.frame, CS, now_nanos, self.CAN)
+        if frame_4b9 is not None:
+          can_sends.append(frame_4b9)
 
       if not self.stock_auto_cruise_checked:
         self.stock_auto_cruise_checked = True

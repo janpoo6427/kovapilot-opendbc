@@ -45,6 +45,15 @@
 // keep nothing. Hyundai CAN-FD: the SPAS turn signal frames.
 #define SAFETY_KEEP_TX_HOOKS
 
+// KOVA forwarded copies with other bytes (kovapilot-panda board/drivers/can_common.h can_fwd_replace and fdcan.h build their
+// side only with this): for every forwarded frame, after the RX hook, the firmware asks safety_fwd_replace whether the mode
+// changes the bytes of the copy it forwards now (same id, bus, length and moment, so the receiver keeps the sender's timing
+// and counter). Only frames with the id and bus the mode names (safety_hooks fwd_replace_addr, fwd_replace_rx_bus) reach the
+// mode, every other forwarded frame costs one id check. A kept host frame with that id on fwd_replace_host_bus
+// (safety_fwd_replace_source) only gives bytes and waits for no received frame. Hyundai CAN-FD: the driver CRUISE_BUTTONS
+// towards the camera with our press bit (ALT_EXP_STOCK_HDA_SYNC with openpilot longitudinal, kova_hdasync_1201).
+#define SAFETY_FWD_REPLACE_HOOKS
+
 static uint32_t GET_BYTES_LE(const CANPacket_t *msg, int start, int len) {
   uint32_t ret = 0U;
   for (int i = 0; i < len; i++) {
@@ -299,6 +308,21 @@ static bool rx_tx_copy(const CANPacket_t *msg, CANPacket_t *to_send) {
   return !safety.relay_malfunction && (safety_setup.current_hooks->rx_tx != NULL) && safety_setup.current_hooks->rx_tx(msg, to_send);
 }
 
+// the received msg is one the mode may change on its way out (both copies have the same hooks, see safety_fwd_replace)
+static bool fwd_replace_wanted(const CANPacket_t *msg) {
+  const safety_hooks *hooks = safety_setup.current_hooks;
+  return (hooks->fwd_replace != NULL) && (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_rx_bus);
+}
+
+// KOVA (SAFETY_FWD_REPLACE_HOOKS): the firmware asks safety_fwd_replace only when this is true; it only reads the setup
+bool safety_fwd_replace_wanted(const CANPacket_t *msg) {
+  return fwd_replace_wanted(msg);
+}
+
+static bool fwd_replace_copy(const CANPacket_t *msg, CANPacket_t *to_send) {
+  return !safety.relay_malfunction && fwd_replace_wanted(msg) && safety_setup.current_hooks->fwd_replace(msg, to_send);
+}
+
 static void tick_copy(void) {
   safety.safety_mode_cnt += 1U;
 
@@ -485,6 +509,35 @@ bool safety_rx_tx_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
   }
   (void)safety_redundancy_check((send == send_b) && (diff == 0U));
   return send;
+}
+
+// KOVA forwarded copies with other bytes (SAFETY_FWD_REPLACE_HOOKS above), called for every forwarded msg after
+// safety_rx_hook with to_send the copy panda forwards now; the mode may change its bytes. Frames the mode does not name
+// return at once (one id check on safety_a). Both copies give the bytes, a different decision or different bytes are a
+// mismatch.
+bool safety_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  if (fwd_replace_wanted(msg)) {
+    safety_ts = microsecond_timer_get();
+    CANPacket_t to_send_b = *to_send;
+    current_copy = &safety_b;
+    bool replaced_b = fwd_replace_copy(msg, &to_send_b);
+    current_copy = &safety_a;
+    replaced = fwd_replace_copy(msg, to_send);
+    uint8_t diff = 0U;
+    for (uint32_t i = 0U; i < CANPACKET_DATA_SIZE_MAX; i++) {
+      diff |= (uint8_t)(to_send->data[i] ^ to_send_b.data[i]);
+    }
+    (void)safety_redundancy_check((replaced == replaced_b) && (diff == 0U));
+  }
+  return replaced;
+}
+
+// KOVA: true if the host frame msg (accepted and kept) only gives bytes for forwarded copies (SAFETY_FWD_REPLACE_HOOKS),
+// so the firmware does not wait for a received frame for it
+bool safety_fwd_replace_source(const CANPacket_t *msg) {
+  const safety_hooks *hooks = safety_setup.current_hooks;
+  return (hooks->fwd_replace != NULL) && (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_host_bus);
 }
 
 // 1Hz safety function called by main

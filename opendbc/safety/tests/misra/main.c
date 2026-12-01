@@ -17,6 +17,9 @@ int main(void) {
   SAFETY_UNUSED(safety_fwd_hook);
   SAFETY_UNUSED(safety_tx_kept);
   SAFETY_UNUSED(safety_rx_tx_hook);
+  SAFETY_UNUSED(safety_fwd_replace);
+  SAFETY_UNUSED(safety_fwd_replace_wanted);
+  SAFETY_UNUSED(safety_fwd_replace_source);
   SAFETY_UNUSED(safety_tick);
   SAFETY_UNUSED(safety_heartbeat);
   SAFETY_UNUSED(safety_heartbeat_check);
