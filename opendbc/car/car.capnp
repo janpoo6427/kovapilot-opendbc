@@ -244,6 +244,10 @@ struct CarState {
   # KOVA kova_hillhold_fix_1201: the car rolls backward (Hyundai CAN-FD WHEEL_SPEEDS 0xA0 MOVING_BACKWARD / MOVING_BACKWARD2
   # set and neither forward bit; vEgo / vEgoRaw stay unsigned). Read on CAN-FD angle steering cars only, false otherwise.
   kovaRollingBackward @69 :Bool;
+  # KOVA kova_holdrel_1202: the accelerator pedal depth [0.0, 1.0] for the standstill hold release (kovapilot
+  # standstill_hold.py, janpoo 12/02 14:40 decision 1 B): Hyundai CAN-FD EV ACCELERATOR_PEDAL / 255, 0 where it is not read
+  # (the old gas field is deprecated upstream and stays unused).
+  kovaGasDepth @70 :Float32;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;

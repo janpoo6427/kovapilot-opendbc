@@ -213,6 +213,14 @@ class TestHoldState(unittest.TestCase):
                                                              "MOVING_FORWARD2": fwd2, "MOVING_BACKWARD2": back2})])
       self.assertEqual(CS.kovaRollingBackward, expected, (fwd, back, fwd2, back2))
 
+  def test_pedal_depth(self):
+    # kova_holdrel_1202: carState.kovaGasDepth = ACCELERATOR_PEDAL / 255 on CAN-FD EVs (7cb 72: 202 = 79 %)
+    for raw, gas in ((0, 0.0), (1, 1 / 255), (13, 13 / 255), (51, 0.2), (202, 202 / 255), (255, 1.0)):
+      _, CI, packer = ioniq9()
+      CS, _ = self.run_frames(CI, packer, [("ACCELERATOR", {"ACCELERATOR_PEDAL": raw})])
+      self.assertAlmostEqual(CS.kovaGasDepth, gas, places=6, msg=raw)
+      self.assertEqual(CS.gasPressed, raw > 0, raw)
+
 
 if __name__ == "__main__":
   unittest.main()

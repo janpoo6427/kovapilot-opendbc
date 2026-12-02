@@ -331,7 +331,13 @@ class CarState(CarStateBase):
     speed_factor = CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS
 
     if self.CP.flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID):
-      ret.gasPressed = cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL"] > 1e-5
+      pedal = cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL"]
+      ret.gasPressed = pedal > 1e-5
+      # KOVA kova_holdrel_1202: the pedal depth for the standstill hold release (kovapilot standstill_hold.py, janpoo 12/02
+      # 14:40 decision 1 B). EV only: ACCELERATOR (0x35) ACCELERATOR_PEDAL byte 5, 0..255 = 0..100 % (Ioniq 9 rlogs 12/02).
+      # Hybrid ACCELERATOR_ALT is not measured: kovaGasDepth stays 0 there (the hold then waits its full time).
+      if self.CP.flags & HyundaiFlags.EV:
+        ret.kovaGasDepth = float(pedal) / 255.0
     else:
       ret.gasPressed = bool(cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL_PRESSED"])
 
