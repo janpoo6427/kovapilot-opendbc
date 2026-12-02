@@ -125,6 +125,14 @@ steering on (targets: the driver MAIN off, CarState.driver_main_off, and the ste
 hudControl.lateralOff, are the openpilot state of that choice); a driver press that leaves openpilot on is still pressed back.
 STANDBY_SET is off again and panda accepts SET and RES towards the camera only while its own cruise is engaged.
 
+Camera cruise kept engaged behind openpilot (kova_hdaset_1202, janpoo 12/02 10:16, 10:21, 10:27 "B로 가자", plan 1A, CAMERA_SET_KEEP):
+while openpilot cruise is engaged (panda allows controls), the camera MAIN on with its own cruise off or in standby (ACCMode 0
+or 4), above TURN_ON_MIN_SPEED, the brake released, in D and no driver cruise button within DRIVER_HOLDOFF_S, SET is pressed
+towards the camera every CAMERA_SET_GAP_S (carrot: every 2 s), and the first SET of each openpilot engagement (after a brake,
+a pedal resume) at once, without that wait. panda accepts SET towards the camera with controls allowed in every camera cruise
+state again (hyundai_canfd_stock_hda_set_press); its SCC_CONTROL still never reaches the car. The camera MAIN is pressed on
+only while openpilot cruise is engaged (MAIN_ONLY_ENGAGED); a camera MAIN or LFA the driver turned off stays off (1B).
+
 LFA presses only with openpilot cruise engaged (kova_lfapress_1202, janpoo 12/02 07:04, LFA_ONLY_ENGAGED): the camera LFA target is
 on only while openpilot cruise is engaged and the driver did not turn the steering off with the LFA button, one round of MAX_TRIES
 presses per engagement and a new round at most every LFA_ROUND_GAP_S; a driver LFA press gives no new budget. In the rlogs the
@@ -181,9 +189,22 @@ CAMERA_STANDBY_MODES = (4,)
 IDLE = "idle"  # press_copy(): the idle driver frame after a press
 # KOVA kova_hdasync_1201 (janpoo 12/01 20:53, plan 2 A): SET towards the camera while its cruise is in standby (module doc).
 # Off since kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): a SET there started the camera's own cruise (rlog 000007c8: 12 SETs,
-# each camera standby to engaged, often back to standby 0.14 to 10 s later), and panda now refuses SET and RES towards the camera
-# unless its own cruise is engaged (hyundai_canfd.h hyundai_canfd_stock_hda_set_press), so turning this on again does nothing.
+# each camera standby to engaged, often back to standby 0.14 to 10 s later). Replaced by CAMERA_SET_KEEP (kova_hdaset_1202).
 STANDBY_SET = False
+# KOVA kova_hdaset_1202 (janpoo 12/02 10:16 to 10:27, plan B = 1A + the cluster curvature): keep the camera's own cruise engaged
+# while openpilot cruise is engaged, so the camera keeps its HDA and with it the lane curvature, the side and the rear cells
+# (kova_hdakeep_1202: camera HDA 0 = curvature in 0 to 5% and rear cells in 0% of the curved road frames; HDA 1 standby on the
+# highway 82% and 97%; rlog 000007cb after 07:26, f64af162d with the standby SET: all 15 camera HDA 1 -> 2 came 0.15 to 0.24 s
+# after our SET). SET towards the camera every CAMERA_SET_GAP_S while openpilot cruise is engaged and the camera MAIN is on with
+# its cruise off or in standby (CAMERA_SET_MODES), above TURN_ON_MIN_SPEED, the brake released, in D and no driver cruise
+# button within DRIVER_HOLDOFF_S; the first SET of each openpilot engagement at once (CAMERA_SET_FIRST_GAP_S: only the panda
+# press gap). With openpilot longitudinal panda sends our SCC_CONTROL to the car (relay checked), the camera cruise only draws.
+CAMERA_SET_KEEP = True
+CAMERA_SET_GAP_S = 2.0
+CAMERA_SET_FIRST_GAP_S = 1.05  # panda starts a new press 1 s after the start of the last one (HYUNDAI_CANFD_HDA_PRESS_GAP_US)
+CAMERA_SET_MODES = (0, 4)      # camera SCC_CONTROL ACCMode with the camera MAIN on: 0 cruise off, 4 standby (1 engaged, 2 override)
+# kova_hdaset_1202: the camera MAIN is pressed on only while openpilot cruise is engaged (before: whenever the sync ran)
+MAIN_ONLY_ENGAGED = True
 # KOVA kova_lfapress_1202 (janpoo 12/02 07:04 "시동 후 콤마가 LFA버튼을 먹힐 수 있게 ... 정차 상태에서 눌러 안되는거라면 크루즈가
 # enabled될때 켜지게 해줘"): with the kept camera the LFA is pressed only while openpilot cruise is engaged (CC.enabled), one round
 # of MAX_TRIES presses KEEP_PRESS_GAP_S apart per engagement, a new round at most every LFA_ROUND_GAP_S, and a driver LFA press
@@ -402,6 +423,7 @@ class StockHdaSync:
     self.speed = CameraSetSpeedSync()
     self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
     self.lfa_round_frame = None  # LFA_ONLY_ENGAGED: the first press of the last LFA round
+    self.camera_set_first = False  # CAMERA_SET_KEEP: no SET yet in this openpilot engagement
 
   @staticmethod
   def _frames(seconds):
@@ -464,6 +486,9 @@ class StockHdaSync:
       # None (the camera stays as the driver left it); afterwards it is on again. Before, every driver MAIN or LFA off was pressed
       # back on DRIVER_HOLDOFF_S later (rlog 000007c8: the 4 driver MAIN offs at 23:11:33 to 23:11:48 each 1.5 to 1.6 s later).
       main_keep = None if bool(getattr(CS, "driver_main_off", False)) else True
+      # kova_hdaset_1202: the camera MAIN only while openpilot cruise is engaged (MAIN_ONLY_ENGAGED)
+      if MAIN_ONLY_ENGAGED and not CC.enabled:
+        main_keep = None
       lfa_keep = None if lateral_off else True
       # kova_lfapress_1202: the LFA only while openpilot cruise is engaged (LFA_ONLY_ENGAGED, see there)
       if LFA_ONLY_ENGAGED and not CC.enabled:
@@ -491,6 +516,9 @@ class StockHdaSync:
     if self.keep_camera and enabled and not self.enabled_prev:
       for b in self.buttons.values():
         b.reset()
+      self.camera_set_first = True  # kova_hdaset_1202: the first camera SET of this engagement at once
+    if not enabled:
+      self.camera_set_first = False
     self.enabled_prev = enabled
 
     if driver_pressed:
@@ -531,6 +559,11 @@ class StockHdaSync:
             self.lfa_round_frame = None  # kova_lfapress_1202: the camera follows, no LFA_ROUND_GAP_S wait
       elif b.mismatch_frame is None:
         b.mismatch_frame = frame
+
+    # kova_hdaset_1202: SET towards a camera cruise off or in standby (CAMERA_SET_KEEP), before LFA and the speed sync
+    camera_set = self._camera_set_press(frame, CC, CS)
+    if camera_set is not None:
+      return camera_set
 
     gap = SPEED_PRESS_GAP_S if self.last_button in SPEED_BUTTONS else (KEEP_PRESS_GAP_S if self.keep_camera else VERIFY_S)
     if self.press_frame is not None and frame - self.press_frame < self._frames(gap):
@@ -584,6 +617,35 @@ class StockHdaSync:
       self.presses.append((frame, name, b.target))
       return name
     return self._speed_press(frame, CC, CS, turn_on_blocked)
+
+  def camera_set_due(self, CC, CS):
+    """CAMERA_SET_KEEP: openpilot cruise engaged, the camera MAIN on with its cruise off or in standby, moving in D without the
+    brake (the driver button wait and the press gaps are in _camera_set_press)."""
+    info = CS.cruise_info
+    out = CS.out
+    if not (CAMERA_SET_KEEP and self.keep_camera and CC.enabled) or "MainMode_ACC" not in info or "ACCMode" not in info:
+      return False
+    return bool(int(info["MainMode_ACC"]) == 1 and int(info["ACCMode"]) in CAMERA_SET_MODES and
+                getattr(out, "vEgo", 0.) > TURN_ON_MIN_SPEED and not getattr(out, "brakePressed", False) and
+                out.gearShifter == GearShifter.drive)
+
+  def _camera_set_press(self, frame, CC, CS):
+    """The CAMERA_SET_KEEP SET press in this frame (SET or None): every CAMERA_SET_GAP_S after the last press, the first one of
+    an engagement CAMERA_SET_FIRST_GAP_S after the last press (panda press gap), OTHER_AFTER_SPEED_S after a +/- press."""
+    if not self.camera_set_due(CC, CS):
+      return None
+    if self.press_frame is not None:
+      gap = CAMERA_SET_FIRST_GAP_S if self.camera_set_first else CAMERA_SET_GAP_S
+      if self.last_button in SPEED_BUTTONS:
+        gap = max(gap, OTHER_AFTER_SPEED_S)
+      if frame - self.press_frame < self._frames(gap):
+        return None
+    self.camera_set_first = False
+    self.press_frame = frame
+    self.last_button = SET
+    self.press.start(frame, SET)
+    self.presses.append((frame, SET, True))
+    return SET
 
   def _set_due(self, frame, camera, CS, stable):
     """A SET press for the camera standby would be pressed now or soon (its budget not used up)."""

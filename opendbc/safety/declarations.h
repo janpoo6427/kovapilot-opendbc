@@ -260,6 +260,9 @@ typedef struct {
   uint32_t fwd_replace_addr2;
   uint8_t fwd_replace_rx_bus2;
   uint8_t fwd_replace_host_bus2;
+  // KOVA kova_hdaset_1202: a third received id (0 none), without a host frame (the mode takes the bytes from another kept frame)
+  uint32_t fwd_replace_addr3;
+  uint8_t fwd_replace_rx_bus3;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;

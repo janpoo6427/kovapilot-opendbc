@@ -279,15 +279,17 @@ static bool hyundai_canfd_stock_hda_button_press(const CANPacket_t *msg) {
 // hyundaicanfd.py CameraSetSpeedSync). The camera cruise started by our or the driver MAIN press keeps the speed it started
 // with while openpilot raises its own (rlog 000007b1 2026-11-29: camera 30 and 53 km/h, openpilot 78 to 80 km/h). Same
 // copy rules as every press here (hyundai_canfd_stock_hda_press_copy); never at standstill, where a stock + is a resume.
-// KOVA kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): no SET towards a camera cruise in standby any more (a SET there started
-// the camera's own cruise: rlog 000007c8 12 SETs, each camera standby to engaged, often back to standby 0.14 to 10 s later), so
-// SET and RES only while the camera's own cruise is engaged (camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, read with
-// openpilot longitudinal: hyundai_cam_cruise_engaged), where they only step its set speed.
+// KOVA kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): no SET towards a camera cruise in standby (a SET there started
+// the camera's own cruise: rlog 000007c8 12 SETs, each camera standby to engaged, often back to standby 0.14 to 10 s later).
+// KOVA kova_hdaset_1202 (janpoo 12/02 10:16 to 10:27, plan 1A): SET again in every camera cruise state (off, standby, engaged)
+// while controls are allowed, so the host keeps the camera's own cruise engaged behind openpilot and the camera keeps its HDA
+// (stock_hda_sync.py CAMERA_SET_KEEP); with openpilot longitudinal its SCC_CONTROL never reaches the car (ours is sent, relay
+// checked) and our SCC_CONTROL without controls only has accel 0. RES only while the camera's own cruise is engaged (camera
+// SCC_CONTROL MainMode_ACC 1 and ACCMode 1, hyundai_cam_cruise_engaged) and the car moves, where it only steps its set speed.
 static bool hyundai_canfd_stock_hda_set_press(const CANPacket_t *msg) {
   const bool set_press = msg->data[2] == HYUNDAI_BTN_SET;
-  const bool resume_press = (msg->data[2] == HYUNDAI_BTN_RESUME) && safety.vehicle_moving;
-  return hyundai_canfd_buttons_other_bits_idle(msg) && (set_press || resume_press) && safety.controls_allowed &&
-         safety.hyundai_cam_cruise_engaged;
+  const bool resume_press = (msg->data[2] == HYUNDAI_BTN_RESUME) && safety.vehicle_moving && safety.hyundai_cam_cruise_engaged;
+  return hyundai_canfd_buttons_other_bits_idle(msg) && (set_press || resume_press) && safety.controls_allowed;
 }
 
 // ALT_EXP_STOCK_AUTO_CRUISE: only with stock longitudinal (angle steering, see hyundai_canfd_tx_hook)
@@ -693,12 +695,13 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
 // (other warnings and sounds, the camera's lane and lead drawing) from the stock frame forwarded now, and without control
 // authority only the display bits, rechecked against this stock frame (hyundai_canfd_ccnc_display_only); otherwise stock.
 // CCNC_0x161 cluster fields the host draws, per byte: LANELINE_LEFT (byte 10 bits 0-3), LANELINE_RIGHT (byte 11 bits 2-5),
+// LANELINE_CURVATURE (byte 12 bits 4-7 size and byte 13 bit 0 direction, kova_hdaset_1202),
 // ALERTS_2 (byte 16 bits 6-7, byte 17 bits 0-2), SOUNDS_2 (byte 20 bits 4-7), SETSPEED_HUD (byte 22 bits 5-7), DISTANCE_LEAD and
 // DISTANCE_CAR (byte 23), DISTANCE_SPACING and DISTANCE (byte 24), SETSPEED_SPEED (byte 25), SETSPEED and HDA_ICON (byte 26),
 // NAV_ICON (byte 27 bits 4-7), LFA_ICON and LCA_LEFT_ICON (byte 28), LCA_RIGHT_ICON (byte 29 bits 0-3)
 static uint8_t hyundai_canfd_ccnc_host_bits(uint8_t i) {
   static const uint8_t HYUNDAI_CANFD_CCNC_HOST_BITS[32] = {
-    0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU, 0x3CU, 0x00U, 0x00U, 0x00U, 0x00U,
+    0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU, 0x3CU, 0xF0U, 0x01U, 0x00U, 0x00U,
     0xC0U, 0x07U, 0x00U, 0x00U, 0xF0U, 0x00U, 0xE0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xF0U, 0xFFU, 0x0FU, 0x00U, 0x00U,
   };
   return HYUNDAI_CANFD_CCNC_HOST_BITS[i];
@@ -754,11 +757,40 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
   return kept || ccnc;
 }
 
-// safety_fwd_replace: the two named frames (hyundai_canfd_hooks fwd_replace_addr and fwd_replace_addr2)
+// KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): the stock camera ADRV_0x1ea on its way to the cluster carries the same
+// lane curvature bits as CCNC_0x161 (byte 26 bits 0-4 equal CCNC_0x161 bits 100-104 in 59,169 of 59,582 frame pairs, rlogs
+// 00000798 and 0000079c of 2026-11-27). With lateral control and a kept host CCNC_0x161 copy less than
+// HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US old (the copy whose curvature panda puts into CCNC_0x161, HYUNDAI_CANFD_CCNC_HOST_BITS),
+// those 5 bits come from that copy, with the stock counter and the checksum redone; every other bit stays stock. There is no
+// host ADRV_0x1ea frame, and without lateral control the stock frame goes out unchanged.
+static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  const bool host_fresh = safety.hyundai_ccnc_host_seen &&
+                          (safety_get_ts_elapsed(safety_ts, safety.hyundai_ccnc_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1EAU, 2U, 32U) && host_fresh &&
+      lateral_controls_allowed()) {
+    const uint8_t curvature = (uint8_t)(((safety.hyundai_ccnc_host[12] >> 4U) & 0x0FU) |
+                                        ((uint8_t)(safety.hyundai_ccnc_host[13] & 0x01U) << 4U));
+    CANPacket_t out = *to_send;
+    out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
+    const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+    out.data[0] = (uint8_t)(chksum & 0xFFU);
+    out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+    for (uint8_t i = 0U; i < 32U; i++) {
+      to_send->data[i] = out.data[i];
+    }
+    replaced = true;
+  }
+  return replaced;
+}
+
+// safety_fwd_replace: the three named frames (hyundai_canfd_hooks fwd_replace_addr, fwd_replace_addr2 and fwd_replace_addr3)
 static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced;
   if (msg->addr == 0x161U) {
     replaced = hyundai_canfd_ccnc_fwd_replace(msg, to_send);
+  } else if (msg->addr == 0x1EAU) {
+    replaced = hyundai_canfd_adrv_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
   }
@@ -1536,6 +1568,8 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_addr2 = 0x161U,  // kova_txfix_1202: the camera cluster frame towards the cluster (hyundai_canfd_ccnc_fwd_replace)
   .fwd_replace_rx_bus2 = 2U,
   .fwd_replace_host_bus2 = 0U,
+  .fwd_replace_addr3 = 0x1EAU,  // kova_hdaset_1202: the camera ADRV_0x1ea towards the cluster (hyundai_canfd_adrv_fwd_replace)
+  .fwd_replace_rx_bus3 = 2U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

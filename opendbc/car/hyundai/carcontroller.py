@@ -742,6 +742,11 @@ class CarController(CarControllerBase):
         else:
           self.lca_hold.reset()
           self.lane_hold.reset()
+        # kova_hdaset_1202 (plan B): the cluster lane curvature from the openpilot curvature while openpilot steers, with the
+        # stock HDA sync (hyundaicanfd.ccnc_curvature); otherwise the camera's (panda puts it into ADRV_0x1ea too)
+        lane_curvature = None
+        if CC.latActive and self.stock_hda_sync is not None and hyundaicanfd.DRAW_LANE_CURVATURE:
+          lane_curvature = hyundaicanfd.ccnc_curvature(CC.actuators.curvature, CS.out.vEgo)
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
           self.packer, self.CAN, CS.ccnc_161, lateral_hud,
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
@@ -752,7 +757,8 @@ class CarController(CarControllerBase):
           lateral_off=bool(getattr(hud_control, "lateralOff", False)),
           hda_icon=hda_icon, lfa_ready=not (keep and long_off) or self.stock_hda_sync.lat_target,
           hide_lead=bool(self.stock_hda_sync is not None and not long_engaged), stock_hands_off=stock_hands_off,
-          lca_icons=lca_icons, clear_lane_change_prompt=CC.latActive, lane_lines=lane_lines))
+          lca_icons=lca_icons, clear_lane_change_prompt=CC.latActive, lane_lines=lane_lines,
+          lane_curvature=lane_curvature))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera

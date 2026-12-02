@@ -16,8 +16,11 @@ GearShifter = structs.CarState.GearShifter
 
 
 class KeepBase(unittest.TestCase):
+  # kova_hdaset_1202: these pin the STANDBY_SET branch and the MAIN kept without engagement with CAMERA_SET_KEEP and
+  # MAIN_ONLY_ENGAGED off; the default (SET every 2 s with openpilot cruise engaged, MAIN only then) is pinned in
+  # test_stock_hda_sync_hdaset_1202.py
   def setUp(self):
-    for name, value in (("KEEP_CAMERA_HDA", True), ("PRESS_SET", False)):
+    for name, value in (("KEEP_CAMERA_HDA", True), ("PRESS_SET", False), ("CAMERA_SET_KEEP", False), ("MAIN_ONLY_ENGAGED", False)):
       p = mock.patch.object(hs, name, value)
       p.start()
       self.addCleanup(p.stop)

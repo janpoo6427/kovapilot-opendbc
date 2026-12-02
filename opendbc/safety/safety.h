@@ -310,13 +310,15 @@ static bool rx_tx_copy(const CANPacket_t *msg, CANPacket_t *to_send) {
 }
 
 // the received msg is one the mode may change on its way out (both copies have the same hooks, see safety_fwd_replace)
-// KOVA kova_txfix_1202: one of two ids (fwd_replace_addr2 0 = none)
+// KOVA kova_txfix_1202: one of two ids (fwd_replace_addr2 0 = none); kova_hdaset_1202: or a third (fwd_replace_addr3 0 = none)
 static bool fwd_replace_wanted(const CANPacket_t *msg) {
   const safety_hooks *hooks = safety_setup.current_hooks;
   const bool first = (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_rx_bus);
   const bool second = (hooks->fwd_replace_addr2 != 0U) && (msg->addr == hooks->fwd_replace_addr2) &&
                       (msg->bus == hooks->fwd_replace_rx_bus2);
-  return (hooks->fwd_replace != NULL) && (first || second);
+  const bool third = (hooks->fwd_replace_addr3 != 0U) && (msg->addr == hooks->fwd_replace_addr3) &&
+                     (msg->bus == hooks->fwd_replace_rx_bus3);
+  return (hooks->fwd_replace != NULL) && (first || second || third);
 }
 
 // KOVA (SAFETY_FWD_REPLACE_HOOKS): the firmware asks safety_fwd_replace only when this is true; it only reads the setup

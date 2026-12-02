@@ -206,6 +206,48 @@ LCA_ICON_RESET_NS = 500_000_000
 # all from our copy. Switch: HOLD_LANE_LINES.
 HOLD_LANE_LINES = True
 
+# KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): while openpilot steers, the cluster lane curvature (CCNC_0x161
+# LANELINE_CURVATURE bits 100-104, panda puts the same 5 bits into ADRV_0x1ea byte 26 bits 0-4) is drawn from the openpilot
+# curvature instead of the camera, so the cluster lanes bend also while the camera HDA is off (kova_hdakeep_1202: camera HDA 0
+# = curvature in 0 to 5% of the curved road frames). The field is 4 bits size and 1 bit direction (bit 104: 0 left, 1 right).
+# Scale measured on the camera (rlogs 00000798 50-81 and 0000079c 1-5, 28-38, 54-60 of 2026-11-27, 59,631 camera frames,
+# hdaset_1202 lanean.py): with k = -carControl.actuators.curvature (1/m, left positive) the left
+# size n had a median |k| of 0.00039 (1), 0.00068 (2), 0.0011 (3), 0.00153 (6), 0.00202 (7), 0.00232 (10), 0.00337 (13),
+# 0.00407 (14), about n = |k| / CCNC_CURVATURE_STEP; the right side one less for the same |k| (0.00076 for 1, 0.00101 for 2,
+# 0.00121 for 3) and the camera sends size 0 with the right bit (1,208 frames), like carrot (hyundaicanfd.py
+# _apply_cluster_lane_lines: size - 1 to the right, at most 15). Direction: the camera bit matched the sign of k in 9,109 of
+# 9,375 nonzero frames (camera HDA 2, openpilot steering, above 3 m/s). Both frames carry the same bits (the ADRV_0x1ea bits
+# 208-212 equal the CCNC_0x161 bits 100-104 in 59,169 of 59,582 frame pairs).
+# The camera draws no curvature slower than about 6.5 m/s (frames with |k| > 0.0006: camera size 0 in 2,553 of 2,586 below
+# 6.25 m/s, 123 of 570 at 6.75 to 7.25 m/s), so neither do we (CCNC_CURVATURE_MIN_SPEED). Agreement with the camera on the same
+# rlogs (hdaset_1202 stepscan.py, camera HDA 2, openpilot steering, above 3 m/s, 26,197 frames; the scale is fitted on these
+# frames): within one size step 88.6% (step 0.00031, best 88.8% at 0.00033; the smaller step so the lanes do not bend less than
+# the camera), without the speed gate 80.6%; carrot's steering angle / 3 74.1%.
+CCNC_CURVATURE_STEP = 0.00031  # 1/m per size step
+CCNC_CURVATURE_MAX = 15
+CCNC_CURVATURE_MIN_SPEED = 6.5  # m/s
+DRAW_LANE_CURVATURE = True  # switch (carcontroller.py)
+
+
+def ccnc_curvature(curvature, v_ego):
+  """(size, direction) of the cluster lane curvature for the openpilot curvature (1/m, carControl.actuators.curvature: the
+  kovapilot sign, negative to the left) at v_ego (m/s)."""
+  if v_ego < CCNC_CURVATURE_MIN_SPEED:
+    return 0, 0
+  k = -float(curvature)
+  size = min(int(round(abs(k) / CCNC_CURVATURE_STEP)), CCNC_CURVATURE_MAX)
+  if size == 0:
+    return 0, 0
+  if k > 0:
+    return size, 0
+  return size - 1, 1
+
+
+def ccnc_curvature_value(size, direction):
+  """The DBC value of CCNC_0x161 LANELINE_CURVATURE (100|5@1- (1,15)) whose raw 5 bits are size + 16 * direction."""
+  raw = (int(size) & 0xF) | ((int(direction) & 1) << 4)
+  return (raw - 32 if raw >= 16 else raw) + 15
+
 
 class LcaIconHold:
   """The (left, right) LCA icons shown: a side takes a new value once it has been the live value for LCA_ICON_HOLD_NS."""
@@ -239,7 +281,7 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
                                  stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
-                                 lane_lines=None):
+                                 lane_lines=None, lane_curvature=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -297,6 +339,9 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
       # lane_lines: the held lane lines (LcaIconHold, kova_lfapress2_1202) instead of the live ones
       if lane_lines is not None:
         values["LANELINE_LEFT"], values["LANELINE_RIGHT"] = lane_lines
+  # lane_curvature: (size, direction) from ccnc_curvature (kova_hdaset_1202), only while openpilot steers; else the camera's
+  if lane_curvature is not None:
+    values["LANELINE_CURVATURE"] = ccnc_curvature_value(*lane_curvature)
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)

@@ -14,10 +14,13 @@ from opendbc.car.hyundai.tests.test_stock_hda_sync import Drive
 
 
 class Base(unittest.TestCase):
+  # kova_hdaset_1202: the camera MAIN here as before (kept without engagement, MAIN_ONLY_ENGAGED off); these pin the LFA. The
+  # default MAIN only with openpilot cruise engaged is pinned in test_stock_hda_sync_hdaset_1202.py
   def setUp(self):
-    p = mock.patch.object(hs, "KEEP_CAMERA_HDA", True)
-    p.start()
-    self.addCleanup(p.stop)
+    for name, value in (("KEEP_CAMERA_HDA", True), ("MAIN_ONLY_ENGAGED", False)):
+      p = mock.patch.object(hs, name, value)
+      p.start()
+      self.addCleanup(p.stop)
 
   def drive(self, reacts=True):
     d = Drive(always_on_lateral=True)

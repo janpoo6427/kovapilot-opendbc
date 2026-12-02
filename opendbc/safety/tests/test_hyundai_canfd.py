@@ -11,7 +11,7 @@ from opendbc.car.hyundai.values import CAR, DBC
 from opendbc.car.structs import CarControl, CarState
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.crc import CRC16_XMODEM
-from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.hyundaicanfd import CanBus, hkg_can_fd_checksum
 from opendbc.car.hyundai.spas_blinker import BLINKER_LEFT, BLINKER_RIGHT, SpasStock, create_spas_blinker_messages
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
@@ -1052,9 +1052,9 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   CCNC_HOST_DELAY_US = 20000
   CCNC_HOST_MAX_AGE_US = 150000
   # the cluster fields the host draws (hyundaicanfd.py create_ccnc_hands_on_cleared, hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_BITS)
-  CCNC_HOST_SIGNALS = ("LANELINE_LEFT", "LANELINE_RIGHT", "ALERTS_2", "SOUNDS_2", "SETSPEED_HUD", "DISTANCE_LEAD", "DISTANCE_CAR",
-                       "DISTANCE_SPACING", "DISTANCE", "SETSPEED_SPEED", "SETSPEED", "HDA_ICON", "NAV_ICON", "LFA_ICON",
-                       "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
+  CCNC_HOST_SIGNALS = ("LANELINE_LEFT", "LANELINE_RIGHT", "LANELINE_CURVATURE", "ALERTS_2", "SOUNDS_2", "SETSPEED_HUD",
+                       "DISTANCE_LEAD", "DISTANCE_CAR", "DISTANCE_SPACING", "DISTANCE", "SETSPEED_SPEED", "SETSPEED", "HDA_ICON",
+                       "NAV_ICON", "LFA_ICON", "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
   CCNC_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "LFA_ICON": 2, "ALERTS_2": 0, "SOUNDS_2": 0,
                   "SETSPEED_SPEED": 80}
 
@@ -1239,6 +1239,110 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self.assertEqual(dat, expected, name)
       checked += 1
     self.assertGreater(checked, 50)
+
+  # *** kova_hdaset_1202: the lane curvature while steering, CCNC_0x161 bits 100-104 and the same bits in ADRV_0x1ea ***
+
+  @staticmethod
+  def _ccnc_curvature_value(raw):
+    """The DBC value (100|5@1- (1,15)) of CCNC_0x161 LANELINE_CURVATURE with these raw 5 bits."""
+    return (raw - 32 if raw >= 16 else raw) + 15
+
+  @staticmethod
+  def _adrv_stock(counter, byte26):
+    dat = bytearray((i * 37 + 11) & 0xFF for i in range(32))
+    dat[2] = counter & 0xFF
+    dat[26] = byte26
+    crc = hkg_can_fd_checksum(0x1EA, None, dat)
+    dat[0], dat[1] = crc & 0xFF, (crc >> 8) & 0xFF
+    return bytes(dat)
+
+  def _adrv_frame(self, t_us, counter, byte26, bus=2):
+    """A stock camera ADRV_0x1ea like panda: the forwarding decision, then the forwarded copy (safety_fwd_replace). Returns
+    (bytes the cluster gets, stock bytes, replaced)."""
+    self.safety.set_timer(t_us)
+    if bus == 2:
+      self.assertEqual(self.safety.safety_fwd_hook(2, 0x1EA), 0)
+    stock = self._adrv_stock(counter, byte26)
+    msg = libsafety_py.make_CANPacket(0x1EA, bus, stock)
+    out = libsafety_py.make_CANPacket(0x1EA, bus, stock)
+    replaced = self.safety.safety_fwd_replace(msg, out)
+    dat = bytes(out[0].data[0:32])
+    if not replaced:
+      self.assertEqual(dat, stock)
+    return dat, stock, replaced
+
+  def test_adrv_curvature_from_copy_while_steering(self):
+    # with control the camera ADRV_0x1ea gets the 5 curvature bits of the kept host copy in byte 26 bits 0-4; every other bit
+    # and the counter stay stock, the checksum is redone
+    self.safety.set_controls_allowed(True)
+    t = 0
+    for raw in range(32):
+      t += self.CCNC_PERIOD_US
+      self._ccnc_frame(t, raw & 0xFF)
+      copy = self._ccnc_stock_msg(raw & 0xFF, 0, **self.CCNC_ENGAGED, LANELINE_CURVATURE=self._ccnc_curvature_value(raw))
+      self.assertEqual((bytes(copy[0].data[0:32])[12] >> 4) | ((bytes(copy[0].data[0:32])[13] & 1) << 4), raw)
+      self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
+      for stock26 in (0x00, 0xFF, 0xA0 | (~raw & 0x1F), 0x5F):
+        dat, stock, replaced = self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 5000, raw + 3, stock26)
+        self.assertTrue(replaced, (raw, stock26))
+        self.assertEqual(dat[26], (stock26 & 0xE0) | raw, (raw, stock26))
+        self.assertEqual(dat[2:26] + dat[27:], stock[2:26] + stock[27:])
+        crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
+        self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF))
+        # the cluster CCNC_0x161 carries the same bits
+      ccnc, _, ccnc_replaced = self._ccnc_frame(t + self.CCNC_HOST_DELAY_US + 10000, (raw + 1) & 0xFF)
+      self.assertTrue(ccnc_replaced)
+      self.assertEqual((ccnc[12] >> 4) | ((ccnc[13] & 1) << 4), raw)
+
+  def test_adrv_stock_without_control_or_copy(self):
+    t = self.CCNC_PERIOD_US
+    # no copy yet
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._adrv_frame(t, 1, 0x13)[2])
+    self._ccnc_frame(t, 1)
+    copy = self._ccnc_stock_msg(1, 0, **self.CCNC_ENGAGED, LANELINE_CURVATURE=self._ccnc_curvature_value(9))
+    self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
+    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 5000, 2, 0x13)[2])
+    # without control the stock frame goes out unchanged, also with a fresh copy
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 10000, 3, 0x13)[2])
+    # a stale copy (150 ms or older): stock
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US - 1000, 4, 0x13)[2])
+    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US, 5, 0x13)[2])
+
+  def test_adrv_other_buses_and_lengths_unchanged(self):
+    self.safety.set_controls_allowed(True)
+    t = self.CCNC_PERIOD_US
+    self._ccnc_frame(t, 1)
+    copy = self._ccnc_stock_msg(1, 0, **self.CCNC_ENGAGED, LANELINE_CURVATURE=self._ccnc_curvature_value(9))
+    self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
+    t += self.CCNC_HOST_DELAY_US + 5000
+    for bus in (0, 1):
+      self.assertFalse(self._adrv_frame(t, 2, 0x13, bus=bus)[2], bus)
+    self.safety.set_timer(t)
+    for size in (8, 24):
+      msg = libsafety_py.make_CANPacket(0x1EA, 2, bytes(size))
+      out = libsafety_py.make_CANPacket(0x1EA, 2, bytes(size))
+      self.assertFalse(self.safety.safety_fwd_replace(msg, out), size)
+      self.assertEqual(bytes(out[0].data[0:size]), bytes(size))
+    # a host ADRV_0x1ea frame never gives bytes (there is no host source for it)
+    for bus in (0, 1, 2):
+      self.assertFalse(self.safety.safety_fwd_replace_source(libsafety_py.make_CANPacket(0x1EA, bus, bytes(32))), bus)
+
+  def test_ccnc_curvature_copy_needs_control(self):
+    # without control a copy may not change the lane curvature (not a display bit): refused; with control it is taken
+    self._ccnc_display_mode()
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(self._ccnc_display_cycles(1, 3, **self.CCNC_GRAY)[1:], [(True, True)] * 2)
+    frame = 4
+    for raw in (1, 7, 16, 27):
+      bent = {**self.CCNC_GRAY, "LANELINE_CURVATURE": self._ccnc_curvature_value(raw)}
+      self.assertEqual(self._ccnc_display_cycles(frame, 1, **bent), [(True, False)], raw)
+      dat, _, _ = self._ccnc_frame((frame + 1) * self.CCNC_PERIOD_US, (frame + 1) & 0xFF)
+      self.assertNotEqual((dat[12] >> 4) | ((dat[13] & 1) << 4), raw)
+      self.assertEqual(self._ccnc_display_cycles(frame + 2, 2, **self.CCNC_GRAY)[1:], [(True, True)], raw)
+      frame += 4
 
   # *** CCNC_0x161 without control authority: the cluster may show a ready (gray) openpilot cruise only ***
 
@@ -2379,29 +2483,59 @@ class TestHyundaiCanfdAngleSteeringLongStockHdaSync(TestHyundaiCanfdAngleSteerin
       self.assertEqual(self.safety.get_controls_allowed(), controls_allowed)
 
   def test_stock_hda_set_resume_need_camera_engaged(self):
-    # kova_txfix_1202 (janpoo 12/02 05:16, plan 2B): no SET towards a camera cruise in standby any more (it started the camera's
-    # own cruise, rlog 000007c8); SET and RES only while the camera cruise is engaged (MAIN on, ACCMode 1), to step its set speed
+    # kova_txfix_1202 (plan 2B) had SET and RES only while the camera cruise was engaged. kova_hdaset_1202 (janpoo 12/02 10:27,
+    # plan 1A): SET in every camera cruise state again (off, standby, engaged, MAIN off) while controls are allowed, so the host
+    # keeps the camera cruise engaged behind openpilot; RES still only while the camera cruise is engaged (MAIN on, ACCMode 1)
     self._rx(self._moving_msg(True))
     self.safety.set_controls_allowed(True)
     t = 0
     self._driver(t)
-    for acc_mode, main_on, allowed in ((1, True, True), (4, True, False), (2, True, False), (0, True, False), (0, False, False),
-                                       (1, False, False), (1, True, True)):
+    for acc_mode, main_on, resume_allowed in ((1, True, True), (4, True, False), (2, True, False), (0, True, False),
+                                              (0, False, False), (1, False, False), (1, True, True)):
       self._cam_scc(acc_mode, main_on)
-      for btn in (Buttons.SET, Buttons.RESUME):
+      for btn, allowed in ((Buttons.SET, True), (Buttons.RESUME, resume_allowed)):
         t += HYUNDAI_HDA_PRESS_GAP_US
         self.assertEqual(self._speed_press(t, 1, btn), allowed, (acc_mode, main_on, btn))
-    # checked again when the button goes into the driver frame: the camera went to standby in between
+    # checked again when the button goes into the driver frame: SET still goes in with the camera in standby, RES does not
     t += HYUNDAI_HDA_PRESS_GAP_US
-    self.assertTrue(self._speed_press(t, 2, Buttons.SET))
+    self.assertTrue(self._speed_press(t, 2, Buttons.RESUME))
     self._cam_scc(4)
     self._driver(t + 5000, counter=3)
     self.assertEqual(self.out[-1][2], 0)
+    t += HYUNDAI_HDA_PRESS_GAP_US
+    self.assertTrue(self._speed_press(t, 4, Buttons.SET))
+    self._driver(t + 5000, counter=5)
+    self.assertEqual(self.out[-1][2], Buttons.SET)
     # MAIN and LFA presses do not depend on it
     t += HYUNDAI_HDA_PRESS_GAP_US
-    self.assertTrue(self._press(t, 4, "LDA_BTN"))
-    self._driver(t + 5000, counter=5)
+    self.assertTrue(self._press(t, 6, "LDA_BTN"))
+    self._driver(t + 5000, counter=7)
     self.assertEqual(self.out[-1][2], 0x80)
+
+  def test_stock_hda_set_any_camera_state_needs_controls(self):
+    # kova_hdaset_1202: the SET accepted in every camera cruise state is still refused without controls, also into the driver
+    # frame (checked again there), and a controls loss between keeping and forwarding ends it
+    self._rx(self._moving_msg(True))
+    t = 0
+    self._driver(t)
+    counter = 0  # the driver counter goes up by one per driver frame (RX checked)
+    for acc_mode, main_on in ((1, True), (4, True), (2, True), (0, True), (0, False)):
+      self._cam_scc(acc_mode, main_on)
+      for controls_allowed in (False, True):
+        self.safety.set_controls_allowed(controls_allowed)
+        t += HYUNDAI_HDA_PRESS_GAP_US
+        self.assertEqual(self._speed_press(t, counter + 1, Buttons.SET), controls_allowed, (acc_mode, main_on))
+        counter += 1
+        self._driver(t + 5000, counter=counter)
+        self.assertEqual(self.out[-1][2], Buttons.SET if controls_allowed else 0, (acc_mode, main_on, controls_allowed))
+    self.safety.set_controls_allowed(True)
+    self._cam_scc(4)
+    t += HYUNDAI_HDA_PRESS_GAP_US
+    self.assertTrue(self._speed_press(t, counter + 1, Buttons.SET))
+    self.safety.set_controls_allowed(False)
+    self._driver(t + 5000, counter=counter + 1)
+    self.assertEqual(self.out[-1][2], 0)
+    self.assertFalse(self.safety.get_controls_allowed())
 
   def test_stock_hda_cancel_resume_still_blocked(self):
     self.safety.set_controls_allowed(True)
@@ -3851,6 +3985,11 @@ class TestKeptHooksOtherModes(common.SafetyTestBase):
       self.assertFalse(self.safety.safety_tx_kept(libsafety_py.make_CANPacket(0x161, 0, dat)), param)
       msg = libsafety_py.make_CANPacket(0x161, 2, dat)
       out = libsafety_py.make_CANPacket(0x161, 2, dat)
+      self.assertFalse(self.safety.safety_fwd_replace(msg, out), param)
+      self.assertEqual(bytes(out[0].data[0:32]), dat, param)
+      # kova_hdaset_1202: nor the curvature in the camera ADRV_0x1ea
+      msg = libsafety_py.make_CANPacket(0x1EA, 2, dat)
+      out = libsafety_py.make_CANPacket(0x1EA, 2, dat)
       self.assertFalse(self.safety.safety_fwd_replace(msg, out), param)
       self.assertEqual(bytes(out[0].data[0:32]), dat, param)
 

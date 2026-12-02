@@ -29,8 +29,11 @@ class TestKeepCamera(unittest.TestCase):
   """KEEP_CAMERA_HDA on (the default since kova_camhda_1129). kova_lfapress_1202: these pin the LFA target with
   LFA_ONLY_ENGAGED off (kept whenever the sync runs, a new budget per driver press); the default (LFA only with openpilot cruise
   engaged) is pinned in test_stock_hda_sync_lfapress_1202.py."""
+  # kova_hdaset_1202: also with CAMERA_SET_KEEP and MAIN_ONLY_ENGAGED off (the MAIN kept without engagement, no SET); the
+  # default is pinned in test_stock_hda_sync_hdaset_1202.py
   def setUp(self):
-    for name, value in (("KEEP_CAMERA_HDA", True), ("LFA_ONLY_ENGAGED", False)):
+    for name, value in (("KEEP_CAMERA_HDA", True), ("LFA_ONLY_ENGAGED", False), ("CAMERA_SET_KEEP", False),
+                        ("MAIN_ONLY_ENGAGED", False)):
       patcher = mock.patch.object(hs, name, value)
       patcher.start()
       self.addCleanup(patcher.stop)
@@ -197,9 +200,10 @@ class TestDefaults(unittest.TestCase):
 
   def test_default_keeps_the_camera(self):
     d = Drive(always_on_lateral=True)
-    d.run(10)  # openpilot MAIN on, not engaged, no steering: the camera MAIN is turned on and kept
-    # kova_lfapress_1202 (janpoo 12/02 07:04): the camera LFA only once openpilot cruise is engaged
-    self.assertEqual(d.names(), [hs.MAIN])
+    d.run(10)  # openpilot MAIN on, not engaged, no steering
+    # kova_lfapress_1202 (janpoo 12/02 07:04): the camera LFA only once openpilot cruise is engaged; kova_hdaset_1202 (janpoo
+    # 12/02 10:27): the camera MAIN too (MAIN_ONLY_ENGAGED)
+    self.assertEqual(d.names(), [])
     self.assertTrue(d.sync.keep_camera)
     d.enabled = d.lat_active = True
     d.run(10)
