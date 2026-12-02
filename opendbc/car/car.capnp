@@ -473,6 +473,9 @@ struct CarControl {
     # KOVA: the driver turned the steering off with the LFA button (kovapilot always-on lateral, also with cruise engaged):
     # the cluster LFA icon is hidden and the camera LFA follows, until the driver presses LFA again
     lateralOff @16: Bool;
+    # KOVA kova_lanemode2_1202: the lane centering acts (kovapilot/lateral/lane_centering.py CenteringIcon: more than 1 s on,
+    # more than 1 s off): the cluster LKA icon green instead of gray while openpilot steers (Hyundai CAN-FD CCNC_0x161)
+    laneCentering @17: Bool;
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

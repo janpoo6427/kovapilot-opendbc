@@ -1054,7 +1054,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   # the cluster fields the host draws (hyundaicanfd.py create_ccnc_hands_on_cleared, hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_BITS)
   CCNC_HOST_SIGNALS = ("LANELINE_LEFT", "LANELINE_RIGHT", "LANELINE_CURVATURE", "ALERTS_2", "SOUNDS_2", "SETSPEED_HUD",
                        "DISTANCE_LEAD", "DISTANCE_CAR", "DISTANCE_SPACING", "DISTANCE", "SETSPEED_SPEED", "SETSPEED", "HDA_ICON",
-                       "NAV_ICON", "LFA_ICON", "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
+                       "NAV_ICON", "LFA_ICON", "LCA_LEFT_ICON", "LCA_RIGHT_ICON", "LKA_ICON")
   CCNC_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "LFA_ICON": 2, "ALERTS_2": 0, "SOUNDS_2": 0,
                   "SETSPEED_SPEED": 80}
 
@@ -1342,6 +1342,51 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       dat, _, _ = self._ccnc_frame((frame + 1) * self.CCNC_PERIOD_US, (frame + 1) & 0xFF)
       self.assertNotEqual((dat[12] >> 4) | ((dat[13] & 1) << 4), raw)
       self.assertEqual(self._ccnc_display_cycles(frame + 2, 2, **self.CCNC_GRAY)[1:], [(True, True)], raw)
+      frame += 4
+
+  # *** kova_lanemode2_1202: the LKA icon (CCNC_0x161 LKA_ICON bits 30-32) from the copy only with control ***
+
+  @staticmethod
+  def _lka_icon(dat):
+    return (dat[3] >> 6) | ((dat[4] & 1) << 2)
+
+  def test_ccnc_lka_icon_from_copy_while_steering(self):
+    # with control the stock frame forwarded now gets the LKA icon of the kept copy (green 4 or gray 3), every other bit of
+    # bytes 3 and 4 stays stock
+    self.safety.set_controls_allowed(True)
+    t = 0
+    for frame, (copy_icon, stock_icon) in enumerate(((4, 3), (3, 4), (4, 4), (3, 3), (4, 0), (3, 1)), start=1):
+      t += self.CCNC_PERIOD_US
+      self._ccnc_frame(t, frame & 0xFF, LKA_ICON=stock_icon)
+      copy = self._ccnc_stock_msg(frame & 0xFF, 0, **self.CCNC_ENGAGED, LKA_ICON=copy_icon)
+      self.assertEqual(self._lka_icon(bytes(copy[0].data[0:32])), copy_icon)
+      self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
+      dat, stock, replaced = self._ccnc_frame(t + self.CCNC_HOST_DELAY_US + 5000, (frame + 1) & 0xFF, LKA_ICON=stock_icon)
+      self.assertTrue(replaced)
+      self.assertEqual(self._lka_icon(dat), copy_icon, (copy_icon, stock_icon))
+      self.assertEqual(dat[3] & 0x3F, stock[3] & 0x3F)
+      self.assertEqual(dat[4] & 0xFE, stock[4] & 0xFE)
+
+  def test_ccnc_lka_icon_stock_without_control(self):
+    # without control the copy's LKA icon is never used: stock frames go out (or only the display bits change)
+    self.safety.set_controls_allowed(False)
+    t = self.CCNC_PERIOD_US
+    self._ccnc_frame(t, 1, LKA_ICON=3)
+    self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, self._ccnc_stock_msg(1, 0, **self.CCNC_GRAY, LKA_ICON=4))
+    dat, _, _ = self._ccnc_frame(2 * self.CCNC_PERIOD_US, 2, LKA_ICON=3)
+    self.assertEqual(self._lka_icon(dat), 3)
+
+  def test_ccnc_lka_icon_copy_needs_control(self):
+    # without control a copy may not change the LKA icon (not a display bit): refused, the stock icon stays
+    self._ccnc_display_mode()
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(self._ccnc_display_cycles(1, 3, **self.CCNC_GRAY)[1:], [(True, True)] * 2)
+    frame = 4
+    for icon in (4, 0, 1):
+      self.assertEqual(self._ccnc_display_cycles(frame, 1, **{**self.CCNC_GRAY, "LKA_ICON": icon}), [(True, False)], icon)
+      dat, _, _ = self._ccnc_frame((frame + 1) * self.CCNC_PERIOD_US, (frame + 1) & 0xFF)
+      self.assertEqual(self._lka_icon(dat), self.CCNC_STOCK_OFF["LKA_ICON"], icon)
+      self.assertEqual(self._ccnc_display_cycles(frame + 2, 2, **self.CCNC_GRAY)[1:], [(True, True)], icon)
       frame += 4
 
   # *** CCNC_0x161 without control authority: the cluster may show a ready (gray) openpilot cruise only ***

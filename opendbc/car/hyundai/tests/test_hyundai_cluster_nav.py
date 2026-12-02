@@ -93,6 +93,7 @@ class TestCcncNavIcon(unittest.TestCase):
         allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | CHECKSUM_BITS | set(range(184, 189)) | set(range(192, 196))
         if lat_active:  # LANELINE_LEFT, LANELINE_RIGHT, LCA_LEFT_ICON, LCA_RIGHT_ICON (kova_cluster_1129)
           allowed |= set(range(80, 84)) | set(range(90, 94)) | set(range(228, 236))
+          allowed |= {30, 31, 32}  # LKA_ICON from the lane centering (kova_lanemode2_1202)
         self.assertTrue(changed <= allowed, sorted(changed - allowed))
       a, b = bits(sends[False]), bits(sends[True])
       diff = {i for i in range(len(a)) if a[i] != b[i]}

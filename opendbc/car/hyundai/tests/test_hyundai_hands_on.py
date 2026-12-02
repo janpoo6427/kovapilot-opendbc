@@ -156,7 +156,8 @@ class TestCcncController(unittest.TestCase):
     for i, s in enumerate(copies):
       parser.update([(i + 1, [(s[0], s[1], s[2])])])
       self.assertEqual((parser.vl["CCNC_0x161"]["COUNTER"], parser.vl["CCNC_0x161"]["ALERTS_2"],
-                        parser.vl["CCNC_0x161"]["SOUNDS_2"], parser.vl["CCNC_0x161"]["LKA_ICON"]), (i, 0, 0, 4))
+                        parser.vl["CCNC_0x161"]["SOUNDS_2"], parser.vl["CCNC_0x161"]["LKA_ICON"]),
+                       (i, 0, 0, hyundaicanfd.CCNC_LKA_ICON_GRAY))  # kova_lanemode2_1202: gray without the lane centering
 
   def test_ioniq9_lfa_icon_green_while_steering(self):
     # stock camera sends LFA_ICON 1 (gray) while openpilot steers (IONIQ 9 rlog 0000079c); the copy shows it green,
@@ -177,8 +178,10 @@ class TestCcncController(unittest.TestCase):
       self.assertEqual(len(copies), 1)
       parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], CanBus(CP).ECAN)
       parser.update([(1, [copies[0]])])
+      # kova_lanemode2_1202: with the green LFA icon the LKA icon shows the lane centering (gray without it), else the camera's
       self.assertEqual((parser.vl["CCNC_0x161"]["LFA_ICON"], parser.vl["CCNC_0x161"]["LKA_ICON"]),
-                       (hyundaicanfd.CCNC_LFA_ICON_ACTIVE if shown else 1, 4), (always_on, enabled))
+                       (hyundaicanfd.CCNC_LFA_ICON_ACTIVE if shown else 1, hyundaicanfd.CCNC_LKA_ICON_GRAY if shown else 4),
+                       (always_on, enabled))
 
   def _hands_off_ci(self):
     from opendbc.safety import ALTERNATIVE_EXPERIENCE

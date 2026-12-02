@@ -122,6 +122,22 @@ CCNC_LFA_ICON_READY = 1
 # with its LFA off (janpoo 11/29 22:06; sunnypilot create_lfa_icon 0 with MADS off, 1 paused, 2 active)
 CCNC_LFA_ICON_HIDDEN = 0
 
+# KOVA kova_lanemode2_1202 (janpoo 12/02 10:47, decision 2 A): CCNC_0x161 LKA_ICON (bits 30-32, DBC VAL_ 353 LKA_ICON: 0 HIDDEN,
+# 1 ORANGE, 3 GRAY, 4 GREEN). While openpilot steers it shows the kovapilot lane centering (steering.lane_centering,
+# hudControl.laneCentering): green after the correction acted for more than 1 s, gray after it rested for more than 1 s and
+# always gray with the setting off. Without openpilot steering the camera's value stays. The stock camera drew it green in 26%
+# of the steering frames (rlog 000007cb, its own LKA above about 60 km/h with lane lines seen, kova_lanemode_1202), gray
+# otherwise; carrot draws 4 while steering, 3 while ready. panda takes these bits of the copy only with lateral control
+# (hyundai_canfd_ccnc_host_bits). Switch: DRAW_LKA_ICON.
+CCNC_LKA_ICON_GREEN = 4
+CCNC_LKA_ICON_GRAY = 3
+DRAW_LKA_ICON = True
+
+
+def ccnc_lka_icon(lane_centering):
+  """CCNC_0x161 LKA_ICON while openpilot steers, from hudControl.laneCentering."""
+  return CCNC_LKA_ICON_GREEN if lane_centering else CCNC_LKA_ICON_GRAY
+
 # Cluster cruise icons (CCNC_0x161 SETSPEED, SETSPEED_HUD, DISTANCE_CAR) as the stock camera draws them for its
 # own cruise state (CAN-FD angle steering car, rlog 0000079b/0000079c 2026-11-27): main off 0/0/0 with set speed 255,
 # main on and not engaged 1/1/1 (gray), engaged 3/2/2. The stock camera only follows its own MAIN button, so with
@@ -281,7 +297,7 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
                                  stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
-                                 lane_lines=None, lane_curvature=None):
+                                 lane_lines=None, lane_curvature=None, lka_icon=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -342,6 +358,9 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   # lane_curvature: (size, direction) from ccnc_curvature (kova_hdaset_1202), only while openpilot steers; else the camera's
   if lane_curvature is not None:
     values["LANELINE_CURVATURE"] = ccnc_curvature_value(*lane_curvature)
+  # lka_icon: ccnc_lka_icon (kova_lanemode2_1202), only while openpilot steers; else the camera's
+  if lka_icon is not None:
+    values["LKA_ICON"] = lka_icon
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
