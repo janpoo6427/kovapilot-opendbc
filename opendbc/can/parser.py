@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from opendbc.car.carlog import carlog
 from opendbc.can.dbc import DBC, Signal
+from opendbc.can import native
 
 
 MAX_BAD_COUNTER = 5
@@ -76,11 +77,15 @@ class MessageState:
     self.timestamps.append(nanos)
 
     if self.frequency < 1e-5 and len(self.timestamps) >= 3:
-      dt = (self.timestamps[-1] - self.timestamps[0]) * 1e-9
-      if (dt > 1.0 or (self.timestamps.maxlen is not None and len(self.timestamps) >= self.timestamps.maxlen)) and dt != 0:
-        self.frequency = min((len(self.timestamps) - 1) / dt, 100.0)
-        self.timeout_threshold = (1_000_000_000 / self.frequency) * 10
+      self.learn_frequency()
     return True
+
+  def learn_frequency(self) -> None:
+    # KOVA kova_cpu50impl_1202: own method so the C loop (native.update) runs the very same code
+    dt = (self.timestamps[-1] - self.timestamps[0]) * 1e-9
+    if (dt > 1.0 or (self.timestamps.maxlen is not None and len(self.timestamps) >= self.timestamps.maxlen)) and dt != 0:
+      self.frequency = min((len(self.timestamps) - 1) / dt, 100.0)
+      self.timeout_threshold = (1_000_000_000 / self.frequency) * 10
 
   def update_counter(self, cur_count: int, cnt_size: int) -> bool:
     if ((self.counter + 1) & ((1 << cnt_size) - 1)) != cur_count:
@@ -136,6 +141,7 @@ class CANParser:
       self._add_message(name_or_addr, freq)
 
     self.can_invalid_cnt: int = CAN_INVALID_CNT
+    self._native_plans: dict = {}  # KOVA: per message C plans of native.update (built on first use)
     self.last_nonempty_nanos: int = 0
     self._last_update_nanos: int = 0
     self._last_invalid_log_nanos: int | None = None
@@ -211,6 +217,12 @@ class CANParser:
     if strings and not isinstance(strings[0], list | tuple):
       strings = [strings]
 
+    # KOVA kova_cpu50impl_1202: the same loop in C (can_native_pyx.pyx) when it is built, KOVA_CAN_NATIVE=0 keeps Python
+    if native.update is not None:
+      return native.update(self, strings)
+    return self.update_python(strings)
+
+  def update_python(self, strings):
     for addr in self.addresses:
       for k in self.vl_all[addr]:
         self.vl_all[addr][k].clear()

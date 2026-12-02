@@ -27,3 +27,6 @@ cppcheck-addon-ctu-file-list
 opendbc/safety/tests/coverage-out
 
 .mull/
+
+# KOVA kova_cpu50impl_1202: cython output of opendbc/can/can_native_pyx.pyx
+opendbc/can/can_native_pyx.c

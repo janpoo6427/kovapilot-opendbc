@@ -1,0 +1,9 @@
+Import('envCython')
+
+# KOVA kova_cpu50impl_1202: C loops for CANParser.update and CANPacker.pack (can_native_pyx.pyx, chosen by native.py).
+# Values must stay the IEEE double math Python does: no fast-math and no fused multiply-add (clang on the comma would
+# fuse raw * factor + offset by default, which can change the last bit).
+native_env = envCython.Clone()
+native_env.Append(CCFLAGS=['-fno-fast-math', '-ffp-contract=off'])
+native_c = native_env.Command('can_native_pyx.c', 'can_native_pyx.pyx', 'cython -3 -o $TARGET $SOURCE')
+native_env.Program('can_native_pyx.so', native_c)

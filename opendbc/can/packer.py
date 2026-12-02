@@ -3,14 +3,22 @@ from collections.abc import Mapping
 
 from opendbc.car.carlog import carlog
 from opendbc.can.dbc import DBC, Signal, SignalType
+from opendbc.can import native
 
 
 class CANPacker:
   def __init__(self, dbc_name: str):
     self.dbc = DBC(dbc_name)
     self.counters: dict[int, int] = {}
+    self._native_plans: dict = {}  # KOVA: per message C plans of native.pack (built on first use)
 
   def pack(self, address: int, values: Mapping[str, float]) -> bytearray:
+    # KOVA kova_cpu50impl_1202: the same packing in C (can_native_pyx.pyx) when it is built, KOVA_CAN_NATIVE=0 keeps Python
+    if native.pack is not None:
+      return native.pack(self, address, values)
+    return self.pack_python(address, values)
+
+  def pack_python(self, address: int, values: Mapping[str, float]) -> bytearray:
     msg = self.dbc.addr_to_msg.get(address)
     if msg is None:
       carlog.error(f"msg not found for {address=}")
