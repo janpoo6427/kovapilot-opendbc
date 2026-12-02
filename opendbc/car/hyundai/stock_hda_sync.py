@@ -225,7 +225,20 @@ LFA = "lfa"
 GearShifter = structs.CarState.GearShifter
 
 
+# KOVA kova_cpu50_1202: card asks this up to 12 times in every 100 Hz step (carstate, carcontroller, stock_hda_road), and it
+# depends only on these CarParams fields, which are fixed once the interface is made: worked out once per combination.
+_SYNC_SUPPORTED: dict[tuple, bool] = {}
+
+
 def stock_hda_sync_supported(CP) -> bool:
+  key = (CP.brand, CP.flags, CP.openpilotLongitudinalControl)
+  supported = _SYNC_SUPPORTED.get(key)
+  if supported is None:
+    supported = _SYNC_SUPPORTED[key] = _stock_hda_sync_supported(CP)
+  return supported
+
+
+def _stock_hda_sync_supported(CP) -> bool:
   flags = CP.flags
   return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_CAMERA_SCC and
               flags & HyundaiFlags.CANFD_ANGLE_STEERING and flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE and

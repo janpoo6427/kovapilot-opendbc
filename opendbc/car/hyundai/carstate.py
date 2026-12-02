@@ -117,6 +117,29 @@ class CarState(CarStateBase):
 
     self.params = CarControllerParams(CP)
 
+    # KOVA kova_cpu50_1202: the flags update() and update_canfd() test in every 100 Hz step are tested once and again only
+    # when CP.flags changed (card never changes them after the interface is made; some tests do). An IntFlag & costs an
+    # enum call, this is one integer compare.
+    self.flags_seen = None
+    self.read_flags()
+
+  def read_flags(self):
+    flags = self.CP.flags
+    if flags == self.flags_seen:
+      return
+    self.flags_seen = flags
+    flags = int(flags)
+    self.flag_canfd = bool(flags & HyundaiFlags.CANFD)
+    self.flag_ev = bool(flags & HyundaiFlags.EV)
+    self.flag_ev_or_hybrid = bool(flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID))
+    self.flag_angle_steering = bool(flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.flag_has_bsm = bool(flags & HyundaiFlags.HAS_BSM)
+    self.flag_canfd_camera_scc = bool(flags & HyundaiFlags.CANFD_CAMERA_SCC)
+    self.flag_long_candidate = bool(flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.flag_lka_steer_msg = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.flag_lka_steer_msg_alt = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+    self.flag_side_cells = bool(flags & HyundaiFlags.CANFD_SIDE_CELLS)
+
   @staticmethod
   def blindspot_fresh(cp, msg: str, sig: str) -> bool:
     seen = cp.ts_nanos[msg][sig]
@@ -191,7 +214,8 @@ class CarState(CarStateBase):
     cp = can_parsers[Bus.pt]
     cp_cam = can_parsers[Bus.cam]
 
-    if self.CP.flags & HyundaiFlags.CANFD:
+    self.read_flags()
+    if self.flag_canfd:
       return self.update_canfd(can_parsers)
 
     ret = structs.CarState()
@@ -327,16 +351,17 @@ class CarState(CarStateBase):
 
     ret = structs.CarState()
 
+    self.read_flags()
     self.is_metric = cp.vl["CRUISE_BUTTONS_ALT"]["DISTANCE_UNIT"] != 1
     speed_factor = CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS
 
-    if self.CP.flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID):
+    if self.flag_ev_or_hybrid:
       pedal = cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL"]
       ret.gasPressed = pedal > 1e-5
       # KOVA kova_holdrel_1202: the pedal depth for the standstill hold release (kovapilot standstill_hold.py, janpoo 12/02
       # 14:40 decision 1 B). EV only: ACCELERATOR (0x35) ACCELERATOR_PEDAL byte 5, 0..255 = 0..100 % (Ioniq 9 rlogs 12/02).
       # Hybrid ACCELERATOR_ALT is not measured: kovaGasDepth stays 0 there (the hold then waits its full time).
-      if self.CP.flags & HyundaiFlags.EV:
+      if self.flag_ev:
         ret.kovaGasDepth = float(pedal) / 255.0
     else:
       ret.gasPressed = bool(cp.vl[self.accelerator_msg_canfd]["ACCELERATOR_PEDAL_PRESSED"])
@@ -363,7 +388,7 @@ class CarState(CarStateBase):
 
     ret.steeringRateDeg = cp.vl["STEERING_SENSORS"]["STEERING_RATE"]
     ret.steeringAngleDeg = cp.vl["STEERING_SENSORS"]["STEERING_ANGLE"]
-    if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if self.flag_angle_steering:
       # LFA_ALT is consumed by MDPS, and panda safety validates against the
       # same compensated MDPS angle. Keep controller and safety in one domain.
       ret.steeringAngleDeg = cp.vl["MDPS"]["MDPS_EstStrAnglVal"]
@@ -371,7 +396,7 @@ class CarState(CarStateBase):
     ret.steeringTorqueEps = cp.vl["MDPS"]["MDPS_OutTqVal"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
     ret.steerFaultTemporary = cp.vl["MDPS"]["MDPS_LkaFailSta"] != 0
-    if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if self.flag_angle_steering:
       self.update_canfd_hold_state(cp, ret)
 
     # TODO: alt signal usage may be described by cp.vl['BLINKERS']['USE_ALT_LAMP']
@@ -388,7 +413,7 @@ class CarState(CarStateBase):
       # KOVA: the driver's stalk (driver priority over the turn signal openpilot lights) and the stock SPAS frames
       ret.leftBlinkerStalk, ret.rightBlinkerStalk, ret.blinkerStalkFresh = stalk_state(cp)
       self.spas_stock.update(cp)
-    if self.CP.flags & HyundaiFlags.HAS_BSM:
+    if self.flag_has_bsm:
       # 0x1BA is on the ECAN behind some harnesses and only on the camera bus behind others (IONIQ 9 camera-SCC
       # harness: bus 2 every 50 ms, the ECAN only carries the comma's own copy). Read whichever bus has it newest.
       bsm_cp = cp if cp.ts_nanos["ADAS_CMD_50_50ms"]["BCW_LtIndSta"] >= cp_cam.ts_nanos["ADAS_CMD_50_50ms"]["BCW_LtIndSta"] else cp_cam
@@ -399,8 +424,8 @@ class CarState(CarStateBase):
     # Preserve the full stock camera SCC frame before openpilot replaces it.
     # The capability-qualified ADAS-harness path uses this as a template so
     # non-actuation and warning/fault fields survive byte-for-byte.
-    cp_cruise_info = cp_cam if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else cp
-    if self.CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
+    cp_cruise_info = cp_cam if self.flag_canfd_camera_scc else cp
+    if self.flag_long_candidate:
       self.cruise_info = copy.copy(cp_cruise_info.vl["SCC_CONTROL"])
 
     # cruise state
@@ -420,14 +445,14 @@ class CarState(CarStateBase):
     # already parsed above, so CAN validity is unchanged. CAN-FD camera SCC, rlog 0000079c segment 49 (2026-11-27):
     # every gap button press stepped the camera SCC_CONTROL DISTANCE_SETTING 4 -> 3 -> 2 -> 1 -> 4, also while
     # openpilot longitudinal was engaged, and CCNC_0x161 DISTANCE (the cluster) followed it.
-    if self.CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE or not self.CP.openpilotLongitudinalControl:
+    if self.flag_long_candidate or not self.CP.openpilotLongitudinalControl:
       ret.pcmCruiseGap = int(cp_cruise_info.vl["SCC_CONTROL"]["DISTANCE_SETTING"])
 
     # Manual Speed Limit Assist is a feature that replaces non-adaptive cruise control on EV CAN FD platforms.
     # It limits the vehicle speed, overridable by pressing the accelerator past a certain point.
     # The car will brake, but does not respect positive acceleration commands in this mode
     # TODO: find this message on ICE & HYBRID cars + cruise control signals (if exists)
-    if self.CP.flags & HyundaiFlags.EV:
+    if self.flag_ev:
       ret.cruiseState.nonAdaptive = cp.vl["MANUAL_SPEED_LIMIT_ASSIST"]["MSLA_ENABLED"] == 1
 
     prev_cruise_buttons = self.cruise_buttons[-1]
@@ -439,10 +464,10 @@ class CarState(CarStateBase):
     self.buttons_counter = cp.vl[self.cruise_btns_msg_canfd]["COUNTER"]
     ret.accFaulted = cp.vl["TCS"]["ACCEnable"] != 0  # 0 ACC CONTROL ENABLED, 1-3 ACC CONTROL DISABLED
 
-    if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
-      self.lfa_block_msg = copy.copy(cp_cam.vl["CAM_0x362"] if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT
+    if self.flag_lka_steer_msg:
+      self.lfa_block_msg = copy.copy(cp_cam.vl["CAM_0x362"] if self.flag_lka_steer_msg_alt
                                           else cp_cam.vl["CAM_0x2a4"])
-    if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if self.flag_angle_steering:
       self.lfa_alt = copy.copy(cp_cam.vl["LFA_ALT"])
       self.mdps = copy.copy(cp.vl["MDPS"])
       self.mdps_lv2_fault = int(self.mdps["MDPS_ADAS_AciFltSig_Lv2"])
@@ -462,7 +487,7 @@ class CarState(CarStateBase):
       self.lfahda_cam_nanos = cp_cam.ts_nanos["LFAHDA_CLUSTER"]["COUNTER"]
       self.car_4b9_nanos = cp.ts_nanos["NEW_MSG_4B9"]["BYTE_1"]
 
-    if self.CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+    if self.flag_side_cells:
       self.update_side_cells(cp_cam, ret, cp)
 
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),

@@ -54,7 +54,20 @@ def stock_hda_road_enabled(CP) -> bool:
   return stock_hda_road_supported(CP) and bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_HDA_ROAD)
 
 
+# KOVA kova_cpu50_1202: asked in every carcontroller step and fixed once the interface is made (CarParams brand and flags):
+# worked out once per combination, like stock_hda_sync_supported
+_HANDS_OFF_SUPPORTED: dict[tuple, bool] = {}
+
+
 def stock_hands_off_clear_supported(CP) -> bool:
+  key = (CP.brand, CP.flags)
+  supported = _HANDS_OFF_SUPPORTED.get(key)
+  if supported is None:
+    supported = _HANDS_OFF_SUPPORTED[key] = _stock_hands_off_clear_supported(CP)
+  return supported
+
+
+def _stock_hands_off_clear_supported(CP) -> bool:
   flags = CP.flags
   return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
               not flags & HyundaiFlags.CANFD_LKA_STEER_MSG)

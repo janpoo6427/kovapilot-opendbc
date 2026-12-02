@@ -23,6 +23,29 @@ from opendbc.car.vehicle_model import VehicleModel
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
+
+# KOVA kova_cpu50_1202: np.clip and np.interp on one number cost several microseconds each (array conversion), and card calls
+# them about 16 times in every 100 Hz step in this file. These two give the same float as float(np.clip(...)) and float(np.interp(...)):
+# a value strictly inside, below or above the limits (clip) and a value below the first or from the last breakpoint on
+# (interp, xp increasing) are answered here, everything else (equal to a limit, NaN, crossed limits, between breakpoints)
+# still goes through numpy.
+def clip_one(x, lo, hi) -> float:
+  if lo < x < hi:
+    return float(x)
+  if x < lo < hi:
+    return float(lo)
+  if lo < hi < x:
+    return float(hi)
+  return float(np.clip(x, lo, hi))
+
+
+def interp_one(x, xp, fp) -> float:
+  if x < xp[0]:
+    return float(fp[0])
+  if x >= xp[-1]:
+    return float(fp[-1])
+  return float(np.interp(x, xp, fp))
+
 # EPS faults if you apply torque while the steering angle is above 90 degrees for more than 1 second
 # All slightly below EPS thresholds to avoid fault
 MAX_ANGLE = 85
@@ -234,16 +257,16 @@ class CameraMdpsMirror:
 # steeringPressed (kovapilot), so the gain fell to 0 in one frame and the wheel jumped back about 1 s after the release.
 # KOVA: 운전자 힘이 들기 시작하면(40) 바로 조금씩, 꺾임 없는 한 곡선으로 콤마 힘을 줄이고 명령 각도를 핸들 쪽으로 붙인다.
 def get_hyundai_angle_gain_limits(v_ego):
-  ceiling = float(np.interp(v_ego, [0.5, 1.5], [1.0, 0.85]))
-  floor = float(np.interp(v_ego, [2.0, 22.0], [0.1, 0.3]))
+  ceiling = interp_one(v_ego, [0.5, 1.5], [1.0, 0.85])
+  floor = interp_one(v_ego, [2.0, 22.0], [0.1, 0.3])
   return ceiling, floor
 
 
 def get_hyundai_angle_handover(steering_torque, v_ego):
   """0 (openpilot holds the wheel) to 1 (handed over to the driver): smoothstep of the driver torque from
   ANGLE_HANDOVER_TORQUE_START to the end torque at this speed, so it has no corner anywhere."""
-  end = float(np.interp(v_ego, ANGLE_HANDOVER_TORQUE_END_BP, ANGLE_HANDOVER_TORQUE_END_V))
-  x = float(np.clip((abs(steering_torque) - ANGLE_HANDOVER_TORQUE_START) / (end - ANGLE_HANDOVER_TORQUE_START), 0.0, 1.0))
+  end = interp_one(v_ego, ANGLE_HANDOVER_TORQUE_END_BP, ANGLE_HANDOVER_TORQUE_END_V)
+  x = clip_one((abs(steering_torque) - ANGLE_HANDOVER_TORQUE_START) / (end - ANGLE_HANDOVER_TORQUE_START), 0.0, 1.0)
   return x * x * (3.0 - 2.0 * x)
 
 
@@ -258,13 +281,13 @@ def update_hyundai_angle_torque_reduction_gain(steering_torque, v_ego, authority
   # Yield at a fixed rate, restore from floor to ceiling over the recovery time. The gain is kept
   # unquantized so slow recoveries still move; quantize_hyundai_angle_gain() gives the sent value.
   rate_up = (ceiling - floor) * DT_CTRL / recovery_time
-  gain = float(np.clip(target, gain_last - ANGLE_GAIN_DOWN_RATE, gain_last + rate_up))
-  return float(np.clip(gain, 0.0, 1.0))
+  gain = clip_one(target, gain_last - ANGLE_GAIN_DOWN_RATE, gain_last + rate_up)
+  return clip_one(gain, 0.0, 1.0)
 
 
 def get_hyundai_angle_max_measured_error(v_ego):
   """How far the command may lead the measured angle without driver torque: 9 degrees up to 30 km/h, 8 from 50 km/h."""
-  return float(np.interp(v_ego, ANGLE_MEASURED_ERROR_BP, (ANGLE_LOW_SPEED_MEASURED_ERROR, ANGLE_MAX_MEASURED_ERROR)))
+  return interp_one(v_ego, ANGLE_MEASURED_ERROR_BP, (ANGLE_LOW_SPEED_MEASURED_ERROR, ANGLE_MAX_MEASURED_ERROR))
 
 
 def update_hyundai_angle_measured_error(steering_torque, v_ego, steering, error_last,
@@ -281,12 +304,12 @@ def update_hyundai_angle_measured_error(steering_torque, v_ego, steering, error_
   if steering:
     target = max_error - (max_error - ANGLE_DRIVER_MEASURED_ERROR) * get_hyundai_angle_handover(steering_torque, v_ego)
   rate_up = (max_error - ANGLE_DRIVER_MEASURED_ERROR) * DT_CTRL / recovery_time
-  return float(np.clip(target, ANGLE_DRIVER_MEASURED_ERROR, error_last + rate_up))
+  return clip_one(target, ANGLE_DRIVER_MEASURED_ERROR, error_last + rate_up)
 
 
 def quantize_hyundai_angle_gain(gain):
   # The 0.004 CAN signal step, so the controller and panda evaluate the exact same value
-  return float(np.clip(round(gain / ANGLE_GAIN_STEP) * ANGLE_GAIN_STEP, 0.0, 1.0))
+  return clip_one(round(gain / ANGLE_GAIN_STEP) * ANGLE_GAIN_STEP, 0.0, 1.0)
 
 
 class HyundaiAngleGainRecovery:
@@ -353,15 +376,15 @@ def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measure
   # command can not stay inside both the limit and the measured error, so control becomes inactive.
   angle_active = lat_active and authority_allowed and abs(measured_angle) <= ANGLE_ACTIVE_MEASURED_MAX
   if angle_active:
-    requested_angle = float(np.clip(requested_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX))
+    requested_angle = clip_one(requested_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX)
   if VM is not None:
     requested_angle = apply_steer_angle_limits_vm(requested_angle, apply_angle_last, v_ego, measured_angle,
                                                   angle_active, HyundaiCanFDAngleParams, VM)
   apply_angle = apply_std_steer_angle_limits(requested_angle, apply_angle_last, v_ego, measured_angle,
                                              angle_active, CarControllerParams.ANGLE_LIMITS)
   if angle_active:
-    apply_angle = float(np.clip(apply_angle, measured_angle - measured_error, measured_angle + measured_error))
-    apply_angle = float(np.clip(apply_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX))
+    apply_angle = clip_one(apply_angle, measured_angle - measured_error, measured_angle + measured_error)
+    apply_angle = clip_one(apply_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX)
   if angle_active and VM is not None:
     # The measured error clip can move the command past the panda lateral accel limit (the driver holds the wheel
     # past it) or by more than the lateral jerk step (the wheel turns faster than it). Panda blocks such a frame
@@ -372,13 +395,13 @@ def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measure
     max_angle -= ANGLE_SAFETY_MARGIN
     lowest = max(apply_angle_last - max_angle_delta, -max_angle)
     highest = min(apply_angle_last + max_angle_delta, max_angle)
-    apply_angle = float(np.clip(apply_angle, lowest, highest))
+    apply_angle = clip_one(apply_angle, lowest, highest)
     # ANGLE_MEASURED_ERROR_EPS: the measured error clip above leaves the command exactly this far, and between 30 and
     # 50 km/h (8.85 degrees and so on) the float sum can come out a hair past it, which turned steering off for a frame
     # and moved the command 8 degrees back to the wheel (kova_sharpturn2_1202, 35 km/h with the wheel 9 degrees behind)
     if lowest > highest or abs(apply_angle - measured_angle) > get_hyundai_angle_max_measured_error(v_ego) + ANGLE_MEASURED_ERROR_EPS:
       angle_active = False
-      apply_angle = float(np.clip(measured_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX))
+      apply_angle = clip_one(measured_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX)
   return apply_angle, angle_active
 
 
@@ -461,12 +484,29 @@ class CarController(CarControllerBase):
     # CarParams after the controller exists
     self.spas_blinker = None
     self.turn_signal = 0
+    # KOVA kova_cpu50_1202: the flags tested in every 100 Hz frame are tested once and again only when CP.flags changed
+    # (card never changes them after the interface is made; some tests do). An IntFlag & costs an enum call, this is one
+    # integer compare.
+    self.flags_seen = None
+    self.read_flags()
+
+  def read_flags(self):
+    flags = self.CP.flags
+    if flags == self.flags_seen:
+      return
+    self.flags_seen = flags
+    flags = int(flags)
+    self.flag_canfd = bool(flags & HyundaiFlags.CANFD)
+    self.flag_angle_steering = bool(flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.flag_long_candidate = bool(flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
 
   def fast_sends(self, can_packets, CS):
     """KOVA kova_clusflash_1201: frames that go out as soon as card receives these CAN packets, before the rest of the
     step: the camera MDPS mirror of each stock MDPS frame in them, oldest first, at most the last two (panda passes only
     a mirror of the newest stock frame or the one before). update() of the same step then sends no mirror."""
-    if not self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    self.read_flags()
+    if not self.flag_angle_steering:
       return []
     if self.camera_mdps_mirror is None:
       self.camera_mdps_mirror = CameraMdpsMirror(self.camera_mdps_dbc, self.CAN)
@@ -489,7 +529,8 @@ class CarController(CarControllerBase):
       self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
     actuators = CC.actuators
     hud_control = CC.hudControl
-    angle_steering = bool(self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.read_flags()
+    angle_steering = self.flag_angle_steering
 
     # steering torque
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))
@@ -529,7 +570,7 @@ class CarController(CarControllerBase):
         handover_torque, CS.out.vEgoRaw, authority_allowed, self.angle_measured_error, recovery_time,
       )
       if authority_allowed:
-        self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, ANGLE_FILTER_RC_BP, ANGLE_FILTER_RC_V)))
+        self.angle_filter.update_alpha(interp_one(CS.out.vEgo, ANGLE_FILTER_RC_BP, ANGLE_FILTER_RC_V))
         requested_angle = self.angle_filter.update(actuators.steeringAngleDeg)
       else:
         self.angle_filter.x = CS.out.steeringAngleDeg
@@ -541,7 +582,7 @@ class CarController(CarControllerBase):
       self.apply_angle_last = apply_angle
 
     # accel + longitudinal
-    accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+    accel = clip_one(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX)
     stopping = actuators.longControlState == LongCtrlState.stopping
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
@@ -574,7 +615,7 @@ class CarController(CarControllerBase):
     self.cancel_counter = self.cancel_counter + 1 if CC.cruiseControl.cancel else 0
 
     # *** CAN/CAN FD specific ***
-    if self.CP.flags & HyundaiFlags.CANFD:
+    if self.flag_canfd:
       can_sends.extend(self.create_canfd_msgs(apply_steer_req, apply_torque, set_speed_in_units, accel,
                                               stopping, hud_control, CS, CC, now_nanos))
     else:
@@ -649,9 +690,10 @@ class CarController(CarControllerBase):
                         now_nanos=None):
     can_sends = []
 
-    lka_steering = self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
+    self.read_flags()
+    lka_steering = self.flag_lka_steering
     lka_steering_long = lka_steering and self.CP.openpilotLongitudinalControl
-    angle_steering = bool(self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    angle_steering = self.flag_angle_steering
 
     # steering control
     if angle_steering:
@@ -833,7 +875,7 @@ class CarController(CarControllerBase):
         if angle_steering:
           hold = self.standstill_hold.update(bool(getattr(CC, "kovaStandstillHold", False)), bool(getattr(CC, "longActive", False)),
                                              accel, self.accel_last, slope_accel(getattr(CC, "orientationNED", [])))
-        if self.CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
+        if self.flag_long_candidate:
           if self.scc_counter is None:
             self.scc_counter = (int(CS.cruise_info.get("COUNTER", 0)) + 1) % 0x100
           else:
