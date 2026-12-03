@@ -2,8 +2,23 @@ from opendbc.car import Bus, get_safety_config, structs
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.tesla.carcontroller import CarController
 from opendbc.car.tesla.carstate import CarState
-from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, DBC
+from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, DBC, GEN2_DAS_STATUS_ADDR, GEN2_REQUIRED_MSGS, UI_WARNING_ADDR
 from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
+
+
+def has_gen2_layout(fingerprint) -> bool:
+  return GEN2_DAS_STATUS_ADDR in fingerprint[CANBUS.autopilot_party] and UI_WARNING_ADDR not in fingerprint[CANBUS.party]
+
+
+def has_das_steering_3_bit(fingerprint) -> bool:
+  # These messages are only sent by the 3-bit DAS_steeringControlType firmware:
+  # - HW3/HW4: DAS_redundantBrakingControl (0x489)
+  # - HW2.5/HW3/HW4: DI_autonomyHealth (0x054)
+  return 0x489 in fingerprint[CANBUS.autopilot_party] or 0x054 in fingerprint[CANBUS.party]
+
+
+def gen2_missing_msgs(fingerprint) -> list[tuple[int, int]]:
+  return [(bus, addr) for bus, addrs in GEN2_REQUIRED_MSGS.items() for addr in addrs if addr not in fingerprint[bus]]
 
 
 class CarInterface(CarInterfaceBase):
@@ -16,11 +31,28 @@ class CarInterface(CarInterfaceBase):
     ret.brand = "tesla"
     ret.steerControlType = structs.CarParams.SteerControlType.angle
 
+    gen2_layout = has_gen2_layout(fingerprint)
+
     if ret.flags & TeslaFlags.PASSIVE_ONLY:
       # Identify the vehicle while its CAN layout and control paths are being validated.
       ret.dashcamOnly = True
       ret.radarUnavailable = True
-      ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+      if gen2_layout:
+        ret.flags |= TeslaFlags.GEN2_LAYOUT.value
+        if 0x3F5 in fingerprint[CANBUS.vehicle]:
+          ret.flags |= TeslaFlags.GEN2_VEHICLE_BUS.value
+
+      # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
+      # dashcamOnly until the configuration is validated on a target vehicle, which keeps the
+      # panda in noOutput. Longitudinal control is not offered in this stage.
+      if not gen2_layout or gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint):
+        ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+        return ret
+
+      ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT.value)]
+      ret.steerLimitTimer = 0.4
+      ret.steerActuatorDelay = 0.1
+      ret.steerAtStandstill = True
       return ret
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla)]
@@ -51,9 +83,10 @@ class CarInterface(CarInterfaceBase):
     # These messages are only sent by the 3-bit firmware:
     # - HW3/HW4: DAS_redundantBrakingControl (0x489)
     # - HW2.5/HW3/HW4: DI_autonomyHealth (0x054)
-    das_steering_3_bit = 0x489 in fingerprint[CANBUS.autopilot_party] or 0x054 in fingerprint[CANBUS.party]
+    das_steering_3_bit = has_das_steering_3_bit(fingerprint)
 
     ret.dashcamOnly = (candidate in (CAR.TESLA_MODEL_X,) or  # dashcam only, pending find invalidLkasSetting signal
-                       (not das_steering_3_bit and not docs))  # the car's software needs to be updated
+                       (not das_steering_3_bit and not docs) or  # the car's software needs to be updated
+                       gen2_layout)  # the Gen2 layout is only handled by the platform that is being validated for it
 
     return ret
