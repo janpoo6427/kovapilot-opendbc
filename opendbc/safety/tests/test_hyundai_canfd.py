@@ -97,6 +97,90 @@ class HyundaiCanfdPedalResumeBase(HyundaiLongitudinalBase):
       self._rx(self._user_gas_msg(0))
       self.assertTrue(self.safety.get_controls_allowed())
 
+  # *** kova_safety_1203 (cruise fault plan A): a driver moment that allows controls starts the heartbeat check count again ***
+  # rlog 000007cf segment 78 (2026-12-03 08:39:18): accelerator held 5.3 s with openpilot not engaged, released, openpilot
+  # engaged 3 ms later; the 1 Hz check ran before the first engaged heartbeat (0.1 s) and ended controls (count over 3).
+
+  GAS_FRAMES_PER_S = 100  # the accelerator frame at 100 Hz
+
+  def _heartbeat_checks(self, n):
+    allowed = []
+    for _ in range(n):
+      self.safety.safety_heartbeat_check()
+      allowed.append(self.safety.get_controls_allowed())
+    return allowed
+
+  def _hold_gas(self, seconds):
+    # held accelerator frames with the 1 Hz heartbeat check in between, openpilot not engaged: allowed after every frame
+    for frame in range(int(seconds * self.GAS_FRAMES_PER_S)):
+      self._rx(self._user_gas_msg(1))
+      self.assertTrue(self.safety.get_controls_allowed(), frame)
+      if frame % self.GAS_FRAMES_PER_S == self.GAS_FRAMES_PER_S - 1:
+        self.safety.safety_heartbeat_check()
+
+  def test_pedal_resume_long_gas_hold_then_engage(self):
+    # the scene of 08:39:18: after the release the host has the full 3 checks to send its engaged heartbeat
+    self.safety.safety_heartbeat(False)
+    self._rx(self._moving_msg(True))
+    self._rx(self._tcs_msg(0))
+    self._rx(self._user_gas_msg(0))
+    self._hold_gas(5.3)
+    self._rx(self._user_gas_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed())
+    # the host engages right after the release; the check runs before its engaged heartbeat arrives
+    self.assertEqual(self._heartbeat_checks(1), [True])
+    self.safety.safety_heartbeat(True)
+    self.assertEqual(self._heartbeat_checks(10), [True] * 10)
+    self.safety.safety_heartbeat(False)
+
+  def test_pedal_resume_heartbeat_still_ends_controls(self):
+    # the host does not engage: controls still end at the 3rd check after the last allowing moment (threshold unchanged)
+    for moment in ("gas_tap", "gas_hold", "brake"):
+      self._pedal_resume()
+      self.safety.safety_heartbeat(False)
+      self._rx(self._moving_msg(True))
+      self._rx(self._tcs_msg(0))
+      self._rx(self._user_gas_msg(0))
+      if moment == "gas_tap":
+        self._gas_tap()
+      elif moment == "gas_hold":
+        self._hold_gas(5.3)
+        self._rx(self._user_gas_msg(0))
+      else:
+        self._brake_tap()
+      self.assertTrue(self.safety.get_controls_allowed(), moment)
+      self.assertEqual(self._heartbeat_checks(3), [True, True, False], moment)
+      # frames that are no allowing moment do not bring them back nor restart the count
+      for _ in range(10):
+        self._rx(self._user_gas_msg(0))
+        self._rx(self._tcs_msg(0))
+      self.assertFalse(self.safety.get_controls_allowed(), moment)
+      self.assertEqual(self._heartbeat_checks(3), [False] * 3, moment)
+
+  def test_pedal_resume_count_not_restarted_without_allowing(self):
+    # allowed by a gas tap, 2 checks without engagement, then a pedal moment that does not allow (braking, CANCEL, cruise
+    # unavailable): the count is not restarted
+    for setup in ("brake", "cancel", "unavailable"):
+      self._pedal_resume()
+      self.safety.safety_heartbeat(False)
+      self._rx(self._moving_msg(True))
+      self._rx(self._tcs_msg(0))
+      self._rx(self._user_gas_msg(0))
+      self._gas_tap()
+      self.assertEqual(self._heartbeat_checks(2), [True, True], setup)
+      if setup == "brake":
+        self._rx(self._tcs_msg(1))
+      elif setup == "cancel":
+        self._rx(self._button_msg(Buttons.CANCEL))
+        self._rx(self._button_msg(Buttons.NONE))
+      else:
+        self._rx(self._tcs_msg(0, 1))
+      # whatever the moment did to controls, they are not allowed again with a fresh count
+      self.safety.set_controls_allowed(True)
+      self._rx(self._user_gas_msg(1))
+      self._rx(self._user_gas_msg(0))
+      self.assertEqual(self._heartbeat_checks(1), [False], setup)
+
   def test_pedal_resume_gas_release_allows(self):
     # the accelerator release is a resume moment too (janpoo 11/28): a press whose controls were
     # cleared while held (the host did not engage) allows again at the release, not while released.
@@ -1248,21 +1332,23 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     return (raw - 32 if raw >= 16 else raw) + 15
 
   @staticmethod
-  def _adrv_stock(counter, byte26):
+  def _adrv_stock(counter, byte26, byte25=None):
     dat = bytearray((i * 37 + 11) & 0xFF for i in range(32))
     dat[2] = counter & 0xFF
     dat[26] = byte26
+    if byte25 is not None:
+      dat[25] = byte25
     crc = hkg_can_fd_checksum(0x1EA, None, dat)
     dat[0], dat[1] = crc & 0xFF, (crc >> 8) & 0xFF
     return bytes(dat)
 
-  def _adrv_frame(self, t_us, counter, byte26, bus=2):
+  def _adrv_frame(self, t_us, counter, byte26, bus=2, byte25=None):
     """A stock camera ADRV_0x1ea like panda: the forwarding decision, then the forwarded copy (safety_fwd_replace). Returns
     (bytes the cluster gets, stock bytes, replaced)."""
     self.safety.set_timer(t_us)
     if bus == 2:
       self.assertEqual(self.safety.safety_fwd_hook(2, 0x1EA), 0)
-    stock = self._adrv_stock(counter, byte26)
+    stock = self._adrv_stock(counter, byte26, byte25)
     msg = libsafety_py.make_CANPacket(0x1EA, bus, stock)
     out = libsafety_py.make_CANPacket(0x1EA, bus, stock)
     replaced = self.safety.safety_fwd_replace(msg, out)
@@ -1329,6 +1415,82 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     # a host ADRV_0x1ea frame never gives bytes (there is no host source for it)
     for bus in (0, 1, 2):
       self.assertFalse(self.safety.safety_fwd_replace_source(libsafety_py.make_CANPacket(0x1EA, bus, bytes(32))), bus)
+
+  # *** kova_safety_1203: the stock 'press OK to enable lane change assist' prompt, ADRV_0x1ea byte 25 bits 6-7 ***
+  # rlog 000007cf (2026-12-03): the camera sets byte 25 from 0 to 0xC0 exactly while the cluster shows the prompt; panda
+  # clears these two bits while openpilot steers (lateral control, a fresh host copy, the last LFA_ALT command active)
+
+  ADRV_OK_PROMPT_BITS = 0xC0
+  ADRV_BYTE25_CASES = (0x00, 0xC0, 0x80, 0x40, 0xFF, 0x3F, 0xE5, 0x15)
+
+  def _adrv_copy_kept(self, t, counter=1, raw=9):
+    self._ccnc_frame(t, counter)
+    copy = self._ccnc_stock_msg(counter, 0, **self.CCNC_ENGAGED, LANELINE_CURVATURE=self._ccnc_curvature_value(raw))
+    self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
+    return t + self.CCNC_HOST_DELAY_US
+
+  def test_adrv_ok_prompt_cleared_while_steering(self):
+    # steering: only byte 25 bits 6-7 are cleared (and the curvature put in as before); the rest of byte 25, every other byte
+    # and the stock counter stay, the checksum is redone
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
+      dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
+      self.assertTrue(replaced, hex(stock25))
+      self.assertEqual(dat[25], stock25 & 0x3F, hex(stock25))
+      self.assertEqual(dat[26], 0x09, hex(stock25))
+      self.assertEqual(dat[2], stock[2])
+      self.assertEqual(dat[2:25] + dat[27:], stock[2:25] + stock[27:], hex(stock25))
+      crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
+      self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF), hex(stock25))
+
+  def test_adrv_ok_prompt_kept_without_steering(self):
+    # control but the last LFA_ALT command not active: the curvature as before, byte 25 stock
+    self.assertTrue(self._steer_active())
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
+      dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
+      self.assertTrue(replaced, hex(stock25))
+      self.assertEqual(dat[25], stock25, hex(stock25))
+      self.assertEqual(dat[26], 0x09, hex(stock25))
+    # steering again: cleared again
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(20 * self.CCNC_PERIOD_US, raw=9)
+    dat, _, replaced = self._adrv_frame(t + 1000, 40, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertTrue(replaced)
+    self.assertEqual(dat[25], 0)
+
+  def test_adrv_ok_prompt_stock_without_control_or_fresh_copy(self):
+    # the last command was active, but without control or without a fresh host copy the stock frame goes out unchanged
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    self.safety.set_controls_allowed(False)
+    dat, stock, replaced = self._adrv_frame(t + 1000, 3, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertFalse(replaced)
+    self.assertEqual(dat, stock)
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._adrv_frame(t + 2000, 4, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)[0][25], 0)
+    dat, stock, replaced = self._adrv_frame(t + self.CCNC_HOST_MAX_AGE_US, 5, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertFalse(replaced)
+    self.assertEqual(dat[25], self.ADRV_OK_PROMPT_BITS)
+
+  def test_adrv_ok_prompt_other_frames_unchanged(self):
+    # the same bits in other frames and on other buses are not touched
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    for bus in (0, 1):
+      dat, stock, replaced = self._adrv_frame(t + 1000, 3, 0x13, bus=bus, byte25=self.ADRV_OK_PROMPT_BITS)
+      self.assertFalse(replaced, bus)
+      self.assertEqual(dat, stock, bus)
+    self.safety.set_timer(t + 2000)
+    dat = bytearray(32)
+    dat[25] = self.ADRV_OK_PROMPT_BITS
+    for addr in (0x1EB, 0x1E9, 0x162):
+      msg = libsafety_py.make_CANPacket(addr, 2, bytes(dat))
+      out = libsafety_py.make_CANPacket(addr, 2, bytes(dat))
+      self.safety.safety_fwd_replace(msg, out)
+      self.assertEqual(out[0].data[25], self.ADRV_OK_PROMPT_BITS, hex(addr))
 
   def test_ccnc_curvature_copy_needs_control(self):
     # without control a copy may not change the lane curvature (not a display bit): refused; with control it is taken
@@ -1646,6 +1808,28 @@ class TestHyundaiCanfdAngleSteeringLongPedalResume(HyundaiCanfdPedalResumeBase, 
         for _ in range(10):
           self._rx(self._button_msg(Buttons.NONE))
         self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_main_cruise_release_restarts_heartbeat_count(self):
+    # kova_safety_1203: the MAIN on release allows controls with a fresh heartbeat check count, like a pedal moment; without
+    # the host engaging they still end at the 3rd check after the release
+    self._main_ready()
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertFalse(self.safety.get_controls_allowed())
+    # allowed for 2 checks already without the host (the count would end them at the next check)
+    self.safety.set_controls_allowed(True)
+    self.assertEqual(self._heartbeat_checks(2), [True, True])
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertEqual(self._heartbeat_checks(3), [True, True, False])
+    # the host engages within the 3 checks after the release: stays
+    self._main_press()
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._main_press()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertEqual(self._heartbeat_checks(2), [True, True])
+    self.safety.safety_heartbeat(True)
+    self.assertEqual(self._heartbeat_checks(5), [True] * 5)
+    self.safety.safety_heartbeat(False)
 
   def test_main_cruise_toggle_starts_on(self):
     # after the safety mode is set the openpilot MAIN is on (standby): the first press turns it off and exits controls,

@@ -601,13 +601,27 @@ static bool hyundai_canfd_driver_main_off(void) {
   return hyundai_canfd_main_cruise_enabled() && safety.hyundai_driver_main_off;
 }
 
+// KOVA kova_safety_1203: a driver moment that allows controls without the host asking (pedal resume, the MAIN start
+// release) also starts the heartbeat check count again, so the host gets the same 3 checks from that moment as from its
+// own engagement. The threshold (3) and the 1 Hz check stay: if the host does not engage, controls still end after
+// 3 checks without the engaged heartbeat (2 to 3 s after the last driver moment).
+static void hyundai_canfd_driver_allows(void) {
+  safety.controls_allowed = true;
+  safety.heartbeat_engaged_mismatches = 0U;
+}
+
 // ALT_EXP_PEDAL_RESUME: the driver's own pedal input seen here on the car bus, a brake release or
 // an accelerator press, hold or release, re-allows controls while cruise is available and the driver did not turn the
 // openpilot MAIN off (hyundai_canfd_driver_main_off). The host decides whether to engage.
+// KOVA kova_safety_1203 (janpoo 12/03 09:27, cruise fault plan A): each such allow also starts the heartbeat check count
+// again (heartbeat_engaged_mismatches 0, see hyundai_canfd_driver_allows). Before, the count kept running while the
+// held accelerator allowed controls again and again without the host engaged (rlog 000007cf segment 78: 5.3 s held), so
+// the first 1 Hz check after the release, less than 0.07 s after the host engaged and before its first engaged heartbeat
+// (0.1 s), ended controls: the SCC_CONTROL frames were refused for 0.5 s and the car turned cruise off (TCS ACCEnable 3).
 static void hyundai_canfd_pedal_resume(bool pedal_edge) {
   if (pedal_edge && safety.acc_main_on && !safety.hyundai_pedal_resume_blocked && !safety.brake_pressed &&
       !hyundai_canfd_driver_main_off()) {
-    safety.controls_allowed = true;
+    hyundai_canfd_driver_allows();
   }
 }
 
@@ -624,7 +638,7 @@ static void hyundai_canfd_main_cruise(const bool main_button, const uint8_t crui
   }
   if (!main_button && safety.hyundai_main_button_prev) {
     if (safety.hyundai_main_on_press && safety.acc_main_on && !safety.brake_pressed) {
-      safety.controls_allowed = true;
+      hyundai_canfd_driver_allows();
     }
     safety.hyundai_main_on_press = false;
   }
@@ -764,6 +778,12 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
 // HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US old (the copy whose curvature panda puts into CCNC_0x161, HYUNDAI_CANFD_CCNC_HOST_BITS),
 // those 5 bits come from that copy, with the stock counter and the checksum redone; every other bit stays stock. There is no
 // host ADRV_0x1ea frame, and without lateral control the stock frame goes out unchanged.
+// KOVA kova_safety_1203 (janpoo 12/03 09:27, OK prompt plan A): while openpilot steers (the same moment the host clears the
+// CCNC_0x161 ALERTS_2 6 'press OK to enable lane change assist' text, kova_lfapress2_1202: lateral control, a fresh host
+// copy and the last accepted LFA_ALT command active) byte 25 bits 6-7 are cleared too. The stock camera sets them (0 to
+// 0xC0) exactly while the cluster shows that text (rlog 000007cf 2026-12-03, 4 segments: 9 of 9 starts, its 18 changes
+// all on and off), and the host CCNC_0x161 copy already sent that text as 0 (all 28 times in 16 segments), so these bits
+// are what is left of it (expected, not checked on the car). Every other bit of byte 25 and of the frame stays stock.
 static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool host_fresh = safety.hyundai_ccnc_host_seen &&
@@ -774,6 +794,9 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
                                         ((uint8_t)(safety.hyundai_ccnc_host[13] & 0x01U) << 4U));
     CANPacket_t out = *to_send;
     out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
+    if (safety.hyundai_angle_steer_active) {
+      out.data[25] = (uint8_t)(msg->data[25] & 0x3FU);
+    }
     const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
     out.data[0] = (uint8_t)(chksum & 0xFFU);
     out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
