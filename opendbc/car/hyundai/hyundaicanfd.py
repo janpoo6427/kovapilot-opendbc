@@ -124,15 +124,21 @@ CLEAR_LANE_CHANGE_OK_PROMPT = True
 #             20 LANES_NOT_DETECTED, 21 CURVE_TOO_SHARP, 22 LANE_TOO_NARROW, 23 ROAD_TYPE_NOT_SUPPORTED,
 #             24 UNAVAILABLE_WITH_HAZARD_LIGHTS_ON, 25 VEHICLE_SPEED_IS_TOO_LOW, 27 LANE_TYPE_NOT_SUPPORTED,
 #             28 LANE_ASSIST_CANCELED_STEERING_INPUT_DETECTED
-#   ALERTS_4: 1 TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL, 2 TAKE_FOOT_OFF_THE_BRAKE_PEDAL, 16 SET_SPEED_CHANGED
+#   ALERTS_4: 1 TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL, 2 TAKE_FOOT_OFF_THE_BRAKE_PEDAL, 16 SET_SPEED_CHANGED,
+#             KOVA kova_advmsg2_1203 (janpoo 12/03 12:37 "2. A", the stock cruise's speed reduced or limited texts, not seen in
+#             these rlogs): 19 VEHICLE_SPEED_REDUCED_FOR_SAFETY_MERGING_LANES_AHEAD,
+#             20 SPEED_REDUCED_FOR_SAFETY_CONSTRUCTION_ZONE_DETECTED, 21 VEHICLE_SPEED_LIMITED_SENSOR_DETECTION_RANGE_LIMITED,
+#             29 VEHICLE_SPEED_LIMITED_MERGING_LANES_AHEAD, 30 VEHICLE_SPEED_LIMITED_CONSTRUCTION_ZONE_DETECTED,
+#             31 VEHICLE_SPEED_TEMPORARILY_LIMITED_FOR_SAFETY
 #   ALERTS_5: 3 SMART_CRUISE_CONTROL_DEACTIVATED, 4 SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET, 5 USE_SWITCH_OR_PEDAL_TO_ACCELERATE
-# Every other value (ALERTS_1 collision and emergency warnings, take control, hands on, faults) and the sounds stay stock.
+# Every other value (ALERTS_1 collision and emergency warnings, take control, hands on, faults; ALERTS_3 17 and 18 and ALERTS_5
+# 2, 11 and 12 by decision, janpoo 12/03 12:37 "3. A") and the sounds stay stock.
 # rlogs 000007cf, 000007cb and 000007c8: ALERTS_2 6 37 times, ALERTS_3 8/9/10 33 times, 19 4 times (about 0.1 s after the turn
 # signal came on), ALERTS_5 3 twice, none of them with a sound.
 CCNC_ADAS_TEXTS = {
   "ALERTS_2": (3, 4, 6),
   "ALERTS_3": (1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28),
-  "ALERTS_4": (1, 2, 16),
+  "ALERTS_4": (1, 2, 16, 19, 20, 21, 29, 30, 31),
   "ALERTS_5": (3, 4, 5),
 }
 

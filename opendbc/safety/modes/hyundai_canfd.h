@@ -679,9 +679,12 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
 //   ALERTS_3: 1 and 3 adjusting to the posted speed limit, 2 and 4 set speed changed, 7 to 10 distance 1 to 4, 19 conditions
 //             not met, 20 to 25, 27 and 28 lane change assist not available (lanes not detected, curve too sharp, lane too
 //             narrow, road type, hazard lights on, speed too low, lane type) or canceled by a steering input
-//   ALERTS_4: 1 and 2 take the foot off the accelerator or the brake pedal, 16 set speed changed
+//   ALERTS_4: 1 and 2 take the foot off the accelerator or the brake pedal, 16 set speed changed, 19 to 21 and 29 to 31 the
+//             stock cruise's vehicle speed reduced or limited (merging lanes ahead, construction zone, sensor detection range
+//             limited, temporarily for safety; kova_advmsg2_1203, janpoo 12/03 12:37 '2. A', not seen in these rlogs)
 //   ALERTS_5: 3 smart cruise deactivated, 4 smart cruise conditions not met, 5 use the switch or the pedal to accelerate
-// Every other value (the ALERTS_1 collision and emergency warnings, take control, hands on, faults), the sounds, every other
+// Every other value (the ALERTS_1 collision and emergency warnings, take control, hands on, faults; ALERTS_3 17 and 18 and
+// ALERTS_5 2, 11 and 12 stay by decision, janpoo 12/03 12:37 '3. A'), the sounds, every other
 // bit and frame, the counter and the number of frames stay stock; the checksum is redone. The host copy clears the same list
 // (opendbc/car/hyundai/hyundaicanfd.py CCNC_ADAS_TEXTS, test_hyundai_canfd.py checks both are equal). rlogs 000007cf, 000007cb
 // and 000007c8: ALERTS_2 6 37 times (ADRV_0x1ea byte 25 0xC0 in exactly those frames), ALERTS_3 8, 9 and 10 33 times, 19 4
@@ -710,7 +713,7 @@ static bool hyundai_canfd_ccnc_text_listed(uint8_t field, uint8_t value) {
   static const uint32_t HYUNDAI_CANFD_CCNC_TEXT_LISTED[HYUNDAI_CANFD_CCNC_TEXT_FIELDS] = {
     0x00000058U,  // ALERTS_2: 3, 4, 6
     0x1BF8079EU,  // ALERTS_3: 1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28
-    0x00010006U,  // ALERTS_4: 1, 2, 16
+    0xE0390006U,  // ALERTS_4: 1, 2, 16, 19, 20, 21, 29, 30, 31
     0x00000038U,  // ALERTS_5: 3, 4, 5
   };
   return (value < 32U) && (((HYUNDAI_CANFD_CCNC_TEXT_LISTED[field] >> value) & 1U) != 0U);

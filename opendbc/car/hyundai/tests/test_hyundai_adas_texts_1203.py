@@ -23,11 +23,19 @@ NAMES = {
                21: "CURVE_TOO_SHARP", 22: "LANE_TOO_NARROW", 23: "ROAD_TYPE_NOT_SUPPORTED",
                24: "UNAVAILABLE_WITH_HAZARD_LIGHTS_ON", 25: "VEHICLE_SPEED_IS_TOO_LOW", 27: "LANE_TYPE_NOT_SUPPORTED",
                28: "LANE_ASSIST_CANCELED_STEERING_INPUT_DETECTED"},
-  "ALERTS_4": {1: "TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL", 2: "TAKE_FOOT_OFF_THE_BRAKE_PEDAL", 16: "SET_SPEED_CHANGED"},
+  "ALERTS_4": {1: "TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL", 2: "TAKE_FOOT_OFF_THE_BRAKE_PEDAL", 16: "SET_SPEED_CHANGED",
+               19: "VEHICLE_SPEED_REDUCED_FOR_SAFETY_MERGING_LANES_AHEAD", 20: "SPEED_REDUCED_FOR_SAFETY_CONSTRUCTION_ZONE_DETECTED",
+               21: "VEHICLE_SPEED_LIMITED_SENSOR_DETECTION_RANGE_LIMITED", 29: "VEHICLE_SPEED_LIMITED_MERGING_LANES_AHEAD",
+               30: "VEHICLE_SPEED_LIMITED_CONSTRUCTION_ZONE_DETECTED", 31: "VEHICLE_SPEED_TEMPORARILY_LIMITED_FOR_SAFETY"},
   "ALERTS_5": {3: "SMART_CRUISE_CONTROL_DEACTIVATED", 4: "SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET",
                5: "USE_SWITCH_OR_PEDAL_TO_ACCELERATE"},
 }
 SOUND_BYTES = slice(20, 22)  # SOUNDS_1 to SOUNDS_4 (bits 160-174)
+# KOVA kova_advmsg2_1203 (janpoo 12/03 12:37 "2. A"): the stock cruise's own speed reduced or limited texts (ALERTS_4 19 to 21
+# and 29 to 31) are listed too; "3. A": ALERTS_3 17 and 18 and ALERTS_5 2, 11 and 12 stay (test_kept_by_decision_1203)
+# KOVA: 순정 크루즈의 속도 줄임·제한 글(ALERTS_4 19·20·21·29·30·31)도 지움, ALERTS_3 17·18·ALERTS_5 2·11·12는 남김
+SPEED_TEXTS = (19, 20, 21, 29, 30, 31)
+KEPT_BY_DECISION = {"ALERTS_3": (17, 18), "ALERTS_5": (2, 11, 12)}
 
 
 def field_bits(name):
@@ -63,6 +71,28 @@ class TestAdasTextsList(unittest.TestCase):
       self.assertNotIn(value, listed["ALERTS_2"])
     self.assertNotIn(26, listed["ALERTS_3"])  # KEEP_HANDS_ON_STEERING_WHEEL
     self.assertNotIn(1, listed["ALERTS_5"])  # DRIVERS_GRASP_NOT_DETECTED_DRIVING_SPEED_WILL_BE_LIMITED
+
+  def test_speed_texts_listed_1203(self):
+    # kova_advmsg2_1203: ALERTS_4 19 to 21 and 29 to 31 listed (by number, not from the list itself); the values next to them
+    # (windshield defog, wiper and lights auto, prepare to take control, emergency vehicle, too slow, HDP) stay
+    listed = hyundaicanfd.CCNC_ADAS_TEXTS
+    for value in SPEED_TEXTS:
+      self.assertTrue(value in listed["ALERTS_4"], value)
+    for value in (3, 4, 5, 6, 7, 17, 18, 22, 23, 24, 25, 26, 27, 28, 32, 40, 64, 89, 128, 161):
+      self.assertNotIn(value, listed["ALERTS_4"])
+    self.assertEqual(listed["ALERTS_4"], (1, 2, 16) + SPEED_TEXTS)
+
+  def test_kept_by_decision_1203(self):
+    # kova_advmsg2_1203 "3. A": DRIVE_CAREFULLY and CHECK_SURROUNDINGS (ALERTS_3 17, 18), WATCH_FOR_SURROUNDING_VEHICLES
+    # (ALERTS_5 2), LEADING_VEHICLE_IS_DRIVING_AWAY (11) and STOP_VEHICLE_THEN_TRY_AGAIN (12) stay stock
+    dv = CANDefine(DBC_NAME).dv["CCNC_0x161"]
+    self.assertEqual({name: {v: dv[name][v] for v in values} for name, values in KEPT_BY_DECISION.items()},
+                     {"ALERTS_3": {17: "DRIVE_CAREFULLY", 18: "CHECK_SURROUNDINGS"},
+                      "ALERTS_5": {2: "WATCH_FOR_SURROUNDING_VEHICLES", 11: "LEADING_VEHICLE_IS_DRIVING_AWAY",
+                                   12: "STOP_VEHICLE_THEN_TRY_AGAIN"}})
+    for name, values in KEPT_BY_DECISION.items():
+      for value in values:
+        self.assertNotIn(value, hyundaicanfd.CCNC_ADAS_TEXTS[name], (name, value))
 
 
 class TestAdasTextsCopy(unittest.TestCase):
@@ -129,6 +159,19 @@ class TestAdasTextsController(unittest.TestCase):
     # openpilot longitudinal off: only the OK prompt while steering (kova_lfapress2_1202), every other text stays
     self.assertEqual(self._copy(False, True, True), (11, 0, 10, 16, 3, 3))
     self.assertIsNone(self._copy(False, False, False))
+
+  def test_ioniq9_speed_texts_1203(self):
+    # kova_advmsg2_1203: each speed reduced or limited text (ALERTS_4 19 to 21, 29 to 31) goes 0 with openpilot longitudinal,
+    # also without steering; without it the stock value stays. A kept neighbor (17, 22) stays either way.
+    for value in SPEED_TEXTS + (17, 22):
+      for long, enabled, lat_active in ((True, True, True), (True, True, False), (False, True, True)):
+        car = Car(long=long)
+        car.step()
+        copy = car.copy(car_control(enabled, lat_active), {**self.STOCK, "ALERTS_4": value})
+        self.assertIsNotNone(copy, (value, long, enabled, lat_active))
+        expected = 0 if long and value in SPEED_TEXTS else value
+        self.assertEqual(copy["ALERTS_4"], expected, (value, long, enabled, lat_active))
+        self.assertEqual((copy["ALERTS_1"], copy["SOUNDS_1"]), (11, 3), (value, long, enabled, lat_active))
 
 
 if __name__ == "__main__":

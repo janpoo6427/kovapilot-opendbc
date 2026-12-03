@@ -1610,8 +1610,8 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     # listed text goes 0 after that, also one in the copy's ALERTS_2
     self.safety.set_controls_allowed(True)
     frame = 0
-    for name, values in (("ALERTS_2", (6, 3, 4, 1, 2, 7, 9)), ("ALERTS_3", (10, 19, 2, 26, 17)), ("ALERTS_4", (16, 1, 2, 5, 240)),
-                         ("ALERTS_5", (3, 4, 5, 2, 1))):
+    for name, values in (("ALERTS_2", (6, 3, 4, 1, 2, 7, 9)), ("ALERTS_3", (10, 19, 2, 26, 17)),
+                         ("ALERTS_4", (16, 1, 2, 5, 240, 19, 31, 22)), ("ALERTS_5", (3, 4, 5, 2, 1))):
       for value in values:
         frame += 1
         self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF)
@@ -1635,6 +1635,9 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       ("ALERTS_3", 10, 0, True), ("ALERTS_3", 10, 10, True), ("ALERTS_3", 10, 9, False), ("ALERTS_3", 26, 0, False),
       ("ALERTS_3", 0, 19, False), ("ALERTS_3", 19, 0, True),
       ("ALERTS_4", 16, 0, True), ("ALERTS_4", 5, 0, False), ("ALERTS_4", 240, 0, False), ("ALERTS_4", 0, 1, False),
+      # kova_advmsg2_1203: the speed reduced or limited texts (19 to 21, 29 to 31) are listed, 22 is not
+      ("ALERTS_4", 31, 0, True), ("ALERTS_4", 19, 19, True), ("ALERTS_4", 22, 0, False), ("ALERTS_4", 29, 30, False),
+      ("ALERTS_4", 0, 20, False),
       ("ALERTS_5", 3, 0, True), ("ALERTS_5", 2, 0, False), ("ALERTS_5", 4, 5, False), ("ALERTS_5", 5, 5, True),
     )
     frame = 0
@@ -1663,6 +1666,29 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self.assertEqual(replaced, on)
       self._assert_ccnc_texts_out(dat, values, 5)
       self.assertEqual(self._ccnc_field(dat, 134, 5), 0 if on else 6)
+
+  # kova_advmsg2_1203 (janpoo 12/03 12:37 "2. A"): the stock cruise's speed reduced or limited texts ALERTS_4 19 to 21 and 29
+  # to 31, by number here (not from CCNC_ADAS_TEXTS): 0 with openpilot longitudinal, also without control or a copy, stock
+  # without it; the values next to them (17, 18, 22 to 28, 32, 40 and 89 here) always stay
+  CCNC_SPEED_TEXTS = (19, 20, 21, 29, 30, 31)
+
+  def test_ccnc_speed_texts_1203(self):
+    sigs = self.packer.dbc.name_to_msg["CCNC_0x161"].sigs
+    self.assertEqual((sigs["ALERTS_4"].start_bit, sigs["ALERTS_4"].size), (144, 8))
+    self.assertTrue(set(self.CCNC_SPEED_TEXTS) <= set(CCNC_ADAS_TEXTS["ALERTS_4"]))
+    frame = 0
+    for value in self.CCNC_SPEED_TEXTS + (17, 18, 22, 23, 24, 25, 26, 27, 28, 32, 40, 89):
+      frame += 1
+      dat, _, replaced = self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, ALERTS_4=value)
+      cleared = self._adas_texts_cleared() and value in self.CCNC_SPEED_TEXTS
+      self.assertEqual(self._ccnc_field(dat, 144, 8), 0 if cleared else value, value)
+      self.assertEqual(replaced, cleared, value)
+      self._assert_ccnc_texts_out(dat, {"ALERTS_4": value}, frame & 0xFF)
+    # the setting (HyundaiSafetyFlags.LONG) comes with a new session (the next start): off, on, off
+    for on in (False, True, False):
+      self._set_longitudinal(on)
+      dat, _, replaced = self._ccnc_frame(5 * self.CCNC_PERIOD_US, 5, ALERTS_4=31)
+      self.assertEqual((self._ccnc_field(dat, 144, 8), replaced), (0, True) if on else (31, False), on)
 
   def test_ccnc_curvature_copy_needs_control(self):
     # without control a copy may not change the lane curvature (not a display bit): refused; with control it is taken
