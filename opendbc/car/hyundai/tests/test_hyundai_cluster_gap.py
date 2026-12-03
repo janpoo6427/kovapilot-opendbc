@@ -11,7 +11,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.tests.test_hyundai_blindspot import STEP_NS
 from opendbc.car.hyundai.tests.test_hyundai_cluster_speed import CRUISE_DISPLAY_BITS, SET_SPEED_BITS, ioniq9_long, run, signals
-from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, bits, random_ccnc
+from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, adas_text_bits, bits, random_ccnc
 
 GAP = ("DISTANCE", "DISTANCE_CAR", "DISTANCE_LEAD", "DISTANCE_SPACING")
 # DISTANCE_LEAD bits 184..188, DISTANCE_SPACING bits 192..195
@@ -94,7 +94,8 @@ class TestCcncGapAfterAutomaticEngage(unittest.TestCase):
       self.assertEqual(len(copies), 1)
       before, after = bits(dat_stock), bits(copies[0][1])
       changed = {i for i in range(len(before)) if before[i] != after[i]}
-      allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | GAP_BITS | CHECKSUM_BITS
+      # kova_advmsg_1203: with openpilot longitudinal a listed stock text goes 0 too (hyundaicanfd.CCNC_ADAS_TEXTS)
+      allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | GAP_BITS | CHECKSUM_BITS | adas_text_bits(dat_stock, copies[0][1])
       self.assertTrue(changed <= allowed, sorted(changed - allowed))
 
 

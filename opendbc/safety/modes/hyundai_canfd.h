@@ -668,6 +668,117 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
   return free_bits;
 }
 
+// KOVA kova_advmsg_1203 (janpoo 12/03 10:31 'the cruise, lane change and other longitudinal prompts all go while openpilot
+// longitudinal is on', 'the warnings', 10:52 plan A): with openpilot longitudinal (HyundaiSafetyFlags.LONG, chosen at the
+// start) on the angle steering harness the stock camera's own cruise, lane change assist and HDA/LFA off texts never reach
+// the cluster, with or without control and a host copy: panda forwards every camera CCNC_0x161 with a listed value of its
+// text fields ALERTS_2 to ALERTS_5 written as 0 (hyundai_canfd_ccnc_texts_clear) and every camera ADRV_0x1ea with byte 25
+// bits 6-7 (the lane change assist OK prompt, kova_safety_1203) as 0 (hyundai_canfd_adrv_fwd_replace). Only 0 is written,
+// only over a listed value (DBC VAL_ 353):
+//   ALERTS_2: 3 LFA deactivated, 4 HDA deactivated, 6 press OK to enable lane change assist
+//   ALERTS_3: 1 and 3 adjusting to the posted speed limit, 2 and 4 set speed changed, 7 to 10 distance 1 to 4, 19 conditions
+//             not met, 20 to 25, 27 and 28 lane change assist not available (lanes not detected, curve too sharp, lane too
+//             narrow, road type, hazard lights on, speed too low, lane type) or canceled by a steering input
+//   ALERTS_4: 1 and 2 take the foot off the accelerator or the brake pedal, 16 set speed changed
+//   ALERTS_5: 3 smart cruise deactivated, 4 smart cruise conditions not met, 5 use the switch or the pedal to accelerate
+// Every other value (the ALERTS_1 collision and emergency warnings, take control, hands on, faults), the sounds, every other
+// bit and frame, the counter and the number of frames stay stock; the checksum is redone. The host copy clears the same list
+// (opendbc/car/hyundai/hyundaicanfd.py CCNC_ADAS_TEXTS, test_hyundai_canfd.py checks both are equal). rlogs 000007cf, 000007cb
+// and 000007c8: ALERTS_2 6 37 times (ADRV_0x1ea byte 25 0xC0 in exactly those frames), ALERTS_3 8, 9 and 10 33 times, 19 4
+// times (about 0.1 s after the turn signal came on), ALERTS_5 3 twice, none of them with a sound. Without openpilot
+// longitudinal nothing here changes (as in 0980ac4e). Only called on the angle steering harness (hyundai_canfd_ccnc_display_only,
+// hyundai_canfd_ccnc_fwd_replace and hyundai_canfd_adrv_fwd_replace check hyundai_canfd_angle_steering first).
+static bool hyundai_canfd_adas_texts_clear_enabled(void) {
+  return safety_setup.hyundai_longitudinal;
+}
+
+#define HYUNDAI_CANFD_CCNC_TEXT_FIELDS 4U
+
+// CCNC_0x161 ALERTS_2 (134|5), ALERTS_3 (139|5), ALERTS_4 (144|8) and ALERTS_5 (152|5): the start bit and the value mask
+static uint8_t hyundai_canfd_ccnc_text_start(uint8_t field) {
+  static const uint8_t HYUNDAI_CANFD_CCNC_TEXT_START[HYUNDAI_CANFD_CCNC_TEXT_FIELDS] = {134U, 139U, 144U, 152U};
+  return HYUNDAI_CANFD_CCNC_TEXT_START[field];
+}
+
+static uint32_t hyundai_canfd_ccnc_text_mask(uint8_t field) {
+  static const uint32_t HYUNDAI_CANFD_CCNC_TEXT_MASK[HYUNDAI_CANFD_CCNC_TEXT_FIELDS] = {0x1FU, 0x1FU, 0xFFU, 0x1FU};
+  return HYUNDAI_CANFD_CCNC_TEXT_MASK[field];
+}
+
+// the listed values of each text field (see above), bit v for the value v; every listed value is below 32
+static bool hyundai_canfd_ccnc_text_listed(uint8_t field, uint8_t value) {
+  static const uint32_t HYUNDAI_CANFD_CCNC_TEXT_LISTED[HYUNDAI_CANFD_CCNC_TEXT_FIELDS] = {
+    0x00000058U,  // ALERTS_2: 3, 4, 6
+    0x1BF8079EU,  // ALERTS_3: 1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28
+    0x00010006U,  // ALERTS_4: 1, 2, 16
+    0x00000038U,  // ALERTS_5: 3, 4, 5
+  };
+  return (value < 32U) && (((HYUNDAI_CANFD_CCNC_TEXT_LISTED[field] >> value) & 1U) != 0U);
+}
+
+// the byte a text field starts in; it ends in that byte or the next one
+static uint8_t hyundai_canfd_ccnc_text_byte(uint8_t field) {
+  return (uint8_t)(hyundai_canfd_ccnc_text_start(field) / 8U);
+}
+
+// the bits of a text field over its first byte (bits 0-7) and the next one (bits 8-15)
+static uint32_t hyundai_canfd_ccnc_text_bits(uint8_t field) {
+  return hyundai_canfd_ccnc_text_mask(field) << (hyundai_canfd_ccnc_text_start(field) % 8U);
+}
+
+// the value of a text field from its first byte and the next one
+static uint8_t hyundai_canfd_ccnc_text_value(uint8_t field, uint8_t first, uint8_t next) {
+  const uint32_t window = (uint32_t)first | ((uint32_t)next << 8U);
+  return (uint8_t)((window & hyundai_canfd_ccnc_text_bits(field)) >> (hyundai_canfd_ccnc_text_start(field) % 8U));
+}
+
+// the text field bits in byte i (hyundai_canfd_ccnc_display_only checks those fields one by one)
+static uint8_t hyundai_canfd_ccnc_text_byte_bits(uint8_t i) {
+  uint8_t bits = 0U;
+  for (uint8_t field = 0U; field < HYUNDAI_CANFD_CCNC_TEXT_FIELDS; field++) {
+    const uint8_t byte = hyundai_canfd_ccnc_text_byte(field);
+    if (i == byte) {
+      bits |= (uint8_t)(hyundai_canfd_ccnc_text_bits(field) & 0xFFU);
+    }
+    if (i == (byte + 1U)) {
+      bits |= (uint8_t)((hyundai_canfd_ccnc_text_bits(field) >> 8U) & 0xFFU);
+    }
+  }
+  return bits;
+}
+
+// a listed text in the frame panda forwards goes 0 (only that field's bits); true if one did
+static bool hyundai_canfd_ccnc_texts_clear(CANPacket_t *out) {
+  bool cleared = false;
+  for (uint8_t field = 0U; field < HYUNDAI_CANFD_CCNC_TEXT_FIELDS; field++) {
+    const uint8_t byte = hyundai_canfd_ccnc_text_byte(field);
+    const uint8_t value = hyundai_canfd_ccnc_text_value(field, out->data[byte], out->data[byte + 1U]);
+    if (hyundai_canfd_ccnc_text_listed(field, value)) {
+      const uint32_t bits = hyundai_canfd_ccnc_text_bits(field);
+      out->data[byte] = (uint8_t)(out->data[byte] & (uint8_t)(~(bits & 0xFFU)));
+      out->data[byte + 1U] = (uint8_t)(out->data[byte + 1U] & (uint8_t)(~((bits >> 8U) & 0xFFU)));
+      cleared = true;
+    }
+  }
+  return cleared;
+}
+
+// with openpilot longitudinal a text field of the copy is the stock one, or 0 where panda clears the stock value anyway (the
+// host clears the same list, see above)
+static bool hyundai_canfd_ccnc_copy_texts_ok(const CANPacket_t *msg) {
+  bool texts_ok = true;
+  for (uint8_t field = 0U; field < HYUNDAI_CANFD_CCNC_TEXT_FIELDS; field++) {
+    const uint8_t byte = hyundai_canfd_ccnc_text_byte(field);
+    const uint8_t copy = hyundai_canfd_ccnc_text_value(field, msg->data[byte], msg->data[byte + 1U]);
+    const uint8_t stock = hyundai_canfd_ccnc_text_value(field, safety.hyundai_ccnc_stock[byte], safety.hyundai_ccnc_stock[byte + 1U]);
+    const bool stock_cleared = hyundai_canfd_ccnc_text_listed(field, stock);
+    if ((copy != stock) && !((copy == 0U) && stock_cleared)) {
+      texts_ok = false;
+    }
+  }
+  return texts_ok;
+}
+
 // Without control authority the host may still show the openpilot cruise as ready on the cluster: the copy must be
 // the held stock camera frame with only the display bits below changed, and those icons only hidden or gray (0 or 1),
 // so warnings, sounds and every other camera signal stay stock and nothing looks engaged.
@@ -676,11 +787,20 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
 // openpilot runs (janpoo 11/29 23:33), so without control authority the camera's own HDA icon and lead are hidden.
 // HDA_ICON may also be gray (1) there (janpoo 11/30 05:58: with the openpilot MAIN ready the HDA icon stays gray),
 // the same display-only gray as the cruise and LFA icons; green or other values still need control authority.
+// KOVA kova_advmsg_1203: with openpilot longitudinal the listed stock texts may also come as 0 (hyundai_canfd_ccnc_copy_texts_ok).
 static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
+  const bool texts_clear = hyundai_canfd_adas_texts_clear_enabled();
   uint8_t diff = 0U;
   for (uint8_t i = 0U; i < 32U; i++) {
-    const uint8_t free_bits = hyundai_canfd_ccnc_display_bits(i);
+    uint8_t free_bits = hyundai_canfd_ccnc_display_bits(i);
+    if (texts_clear) {
+      free_bits |= hyundai_canfd_ccnc_text_byte_bits(i);
+    }
     diff |= (uint8_t)((msg->data[i] ^ safety.hyundai_ccnc_stock[i]) & (uint8_t)(~free_bits));
+  }
+  bool texts_ok = true;
+  if (texts_clear) {
+    texts_ok = hyundai_canfd_ccnc_copy_texts_ok(msg);
   }
   // the hidden bits are either stock or 0
   const bool lead_ok = ((msg->data[23] & 0x1FU) == 0U) || ((msg->data[23] & 0x1FU) == (safety.hyundai_ccnc_stock[23] & 0x1FU));
@@ -695,7 +815,7 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
   const uint8_t lfa_icon = msg->data[28] & 0xFU;
   const bool gray_icons = (setspeed_hud <= 1U) && (distance_car <= 1U) && (setspeed <= 1U) && (nav_icon <= 1U) &&
                           (lfa_icon <= 1U);
-  return safety.hyundai_ccnc_stock_valid && (diff == 0U) && gray_icons && lead_ok && spacing_ok && hda_ok;
+  return safety.hyundai_ccnc_stock_valid && (diff == 0U) && texts_ok && gray_icons && lead_ok && spacing_ok && hda_ok;
 }
 
 // KOVA kova_txfix_1202 (janpoo 12/02 05:16, plan C, like carrot safety_hyundai_canfd_cluster.h): the host CCNC_0x161 copy
@@ -742,25 +862,37 @@ static bool hyundai_canfd_ccnc_tx_kept(const CANPacket_t *msg) {
 }
 
 // safety_fwd_replace (CCNC part): the stock camera frame on its way to the cluster gets the kept host bits (see above)
+// KOVA kova_advmsg_1203: and with openpilot longitudinal never a listed stock text (hyundai_canfd_ccnc_texts_clear), also
+// without control or a host copy; the counter stays stock, the checksum is redone
 static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool host_fresh = safety.hyundai_ccnc_host_seen &&
                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_ccnc_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
-  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x161U, 2U, 32U) && host_fresh) {
-    const bool control = lateral_controls_allowed();
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x161U, 2U, 32U)) {
     CANPacket_t out = *to_send;
-    for (uint8_t i = 2U; i < 32U; i++) {
-      const uint8_t host_bits = control ? hyundai_canfd_ccnc_host_bits(i) : hyundai_canfd_ccnc_display_bits(i);
-      out.data[i] = (uint8_t)((msg->data[i] & (uint8_t)(~host_bits)) | (safety.hyundai_ccnc_host[i] & host_bits));
+    if (host_fresh) {
+      const bool control = lateral_controls_allowed();
+      for (uint8_t i = 2U; i < 32U; i++) {
+        const uint8_t host_bits = control ? hyundai_canfd_ccnc_host_bits(i) : hyundai_canfd_ccnc_display_bits(i);
+        out.data[i] = (uint8_t)((msg->data[i] & (uint8_t)(~host_bits)) | (safety.hyundai_ccnc_host[i] & host_bits));
+      }
+      if (control || hyundai_canfd_ccnc_display_only(&out)) {
+        replaced = true;
+      } else {
+        out = *to_send;
+      }
     }
-    if (control || hyundai_canfd_ccnc_display_only(&out)) {
+    if (hyundai_canfd_adas_texts_clear_enabled()) {
+      const bool cleared = hyundai_canfd_ccnc_texts_clear(&out);
+      replaced = replaced || cleared;
+    }
+    if (replaced) {
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
       out.data[0] = (uint8_t)(chksum & 0xFFU);
       out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
       for (uint8_t i = 0U; i < 32U; i++) {
         to_send->data[i] = out.data[i];
       }
-      replaced = true;
     }
   }
   return replaced;
@@ -778,35 +910,40 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
 // HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US old (the copy whose curvature panda puts into CCNC_0x161, HYUNDAI_CANFD_CCNC_HOST_BITS),
 // those 5 bits come from that copy, with the stock counter and the checksum redone; every other bit stays stock. There is no
 // host ADRV_0x1ea frame, and without lateral control the stock frame goes out unchanged.
-// KOVA kova_safety_1203 (janpoo 12/03 09:27, OK prompt plan A): while openpilot steers (the same moment the host clears the
-// CCNC_0x161 ALERTS_2 6 'press OK to enable lane change assist' text, kova_lfapress2_1202: lateral control, a fresh host
-// copy and the last accepted LFA_ALT command active) byte 25 bits 6-7 are cleared too. The stock camera sets them (0 to
-// 0xC0) exactly while the cluster shows that text (rlog 000007cf 2026-12-03, 4 segments: 9 of 9 starts, its 18 changes
-// all on and off), and the host CCNC_0x161 copy already sent that text as 0 (all 28 times in 16 segments), so these bits
-// are what is left of it (expected, not checked on the car). Every other bit of byte 25 and of the frame stays stock.
-// KOVA kova_lcflag_1203 (janpoo 12/03 09:35 'only with automatic lane change on'): and only with the session flag
-// HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR, which kovapilot sets at the start (card) when steering.lane_change_mode is 2
-// (automatic). Without the flag byte 25 always stays stock; a setting change mid-drive applies from the next start.
+// KOVA kova_safety_1203 (janpoo 12/03 09:27, OK prompt plan A): byte 25 bits 6-7 are the stock 'press OK to enable lane
+// change assist' prompt: the camera sets them (0 to 0xC0) exactly while the cluster shows that text (rlog 000007cf
+// 2026-12-03, 4 segments: 9 of 9 starts, its 18 changes all on and off; kova_advmsg_1203: 000007cf and 000007cb, 37 of 37
+// starts and 36 of 36 ends, 0xC0 in exactly the 5,714 frames with CCNC_0x161 ALERTS_2 6), and the host CCNC_0x161 copy
+// already sent that text as 0 (all 28 times in 16 segments), so these bits are what is left of it (expected, not checked on
+// the car). KOVA kova_advmsg_1203 (janpoo 12/03 10:52 plan A): they go 0 with openpilot longitudinal
+// (hyundai_canfd_adas_texts_clear_enabled), with or without control and a host copy; before (kova_safety_1203,
+// kova_lcflag_1203) only while openpilot steered with the session flag CANFD_LC_PROMPT_CLEAR, which is gone. Every other bit
+// of byte 25 and of the frame stays stock, a frame without those bits goes out unchanged; without openpilot longitudinal
+// byte 25 always stays stock (as in 0980ac4e).
 static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool host_fresh = safety.hyundai_ccnc_host_seen &&
                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_ccnc_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
-  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1EAU, 2U, 32U) && host_fresh &&
-      lateral_controls_allowed()) {
-    const uint8_t curvature = (uint8_t)(((safety.hyundai_ccnc_host[12] >> 4U) & 0x0FU) |
-                                        ((uint8_t)(safety.hyundai_ccnc_host[13] & 0x01U) << 4U));
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1EAU, 2U, 32U)) {
     CANPacket_t out = *to_send;
-    out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
-    if (safety_setup.hyundai_canfd_lc_prompt_clear && safety.hyundai_angle_steer_active) {
+    if (host_fresh && lateral_controls_allowed()) {
+      const uint8_t curvature = (uint8_t)(((safety.hyundai_ccnc_host[12] >> 4U) & 0x0FU) |
+                                          ((uint8_t)(safety.hyundai_ccnc_host[13] & 0x01U) << 4U));
+      out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
+      replaced = true;
+    }
+    if (hyundai_canfd_adas_texts_clear_enabled() && ((msg->data[25] & 0xC0U) != 0U)) {
       out.data[25] = (uint8_t)(msg->data[25] & 0x3FU);
+      replaced = true;
     }
-    const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
-    out.data[0] = (uint8_t)(chksum & 0xFFU);
-    out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
-    for (uint8_t i = 0U; i < 32U; i++) {
-      to_send->data[i] = out.data[i];
+    if (replaced) {
+      const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+      out.data[0] = (uint8_t)(chksum & 0xFFU);
+      out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+      for (uint8_t i = 0U; i < 32U; i++) {
+        to_send->data[i] = out.data[i];
+      }
     }
-    replaced = true;
   }
   return replaced;
 }
@@ -1356,7 +1493,6 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
-  const uint16_t HYUNDAI_PARAM_CANFD_LC_PROMPT_CLEAR = 4096;
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -1435,9 +1571,6 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
   safety_setup.hyundai_canfd_spas_blinker = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS_BLINKER) && safety_setup.hyundai_camera_scc &&
                                              !safety_setup.hyundai_canfd_lka_steer_msg;
-  // the OK prompt bits are cleared only in the angle steering ADRV_0x1ea copy (hyundai_canfd_adrv_fwd_replace)
-  safety_setup.hyundai_canfd_lc_prompt_clear = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LC_PROMPT_CLEAR) &&
-                                               safety_setup.hyundai_canfd_angle_steering;
 
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||

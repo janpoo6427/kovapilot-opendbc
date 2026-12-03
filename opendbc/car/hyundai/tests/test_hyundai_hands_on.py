@@ -44,6 +44,22 @@ def copy_of(packer, dat, lateral_active=False, **kwargs):
                                                    lateral_active, **kwargs)
 
 
+# KOVA kova_advmsg_1203: the CCNC_0x161 text fields the copy clears with openpilot longitudinal (hyundaicanfd.CCNC_ADAS_TEXTS),
+# (start bit, size), DBC BO_ 353
+ADAS_TEXT_FIELDS = {"ALERTS_2": (134, 5), "ALERTS_3": (139, 5), "ALERTS_4": (144, 8), "ALERTS_5": (152, 5)}
+
+
+def adas_text_bits(stock, copy):
+  """The bits of the text fields where the copy wrote a listed stock text as 0 (openpilot longitudinal, kova_advmsg_1203)."""
+  s, c = int.from_bytes(stock, "little"), int.from_bytes(copy, "little")
+  out = set()
+  for name, (start, size) in ADAS_TEXT_FIELDS.items():
+    mask = (1 << size) - 1
+    if ((s >> start) & mask) in hyundaicanfd.CCNC_ADAS_TEXTS[name] and ((c >> start) & mask) == 0:
+      out |= set(range(start, start + size))
+  return out
+
+
 SOUNDS_2_BITS = set(range(164, 168))
 
 

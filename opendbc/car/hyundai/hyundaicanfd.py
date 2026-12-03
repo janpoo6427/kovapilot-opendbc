@@ -113,6 +113,28 @@ CCNC_NO_COLLISION_ALERT = 0
 # every other text and sound stay stock. Switch: CLEAR_LANE_CHANGE_OK_PROMPT.
 CCNC_LANE_CHANGE_OK_PROMPT = 6
 CLEAR_LANE_CHANGE_OK_PROMPT = True
+# KOVA kova_advmsg_1203 (janpoo 12/03 10:31 "크루즈 , 차선 변경 등의 종방향 제어 안내는 모두 종방향 제어가 켜져있을 때는 제거하면되",
+# "경고들말이야", 10:52 plan A): with openpilot longitudinal (CP.openpilotLongitudinalControl) the stock camera's own cruise, lane
+# change assist and HDA/LFA off texts are dropped from the cluster copy of CCNC_0x161, with or without openpilot steering
+# (create_ccnc_hands_on_cleared clear_adas_texts). panda writes the same values as 0 in every camera CCNC_0x161 it forwards
+# (safety/modes/hyundai_canfd.h hyundai_canfd_ccnc_text_listed, test_hyundai_canfd.py test_ccnc_texts_every_value checks
+# both lists are equal), so the copy without control authority stays display only. Values (DBC VAL_ 353):
+#   ALERTS_2: 3 LANE_FOLLOWING_ASSIST_DEACTIVATED, 4 HIGHWAY_DRIVING_ASSIST_DEACTIVATED, 6 PRESS_OK_BUTTON_TO_ENABLE_LANE_CHANGE_ASSIST
+#   ALERTS_3: 1/3 AUTOMATICALLY_ADJUSTING_TO_THE_POSTED_SPEED_LIMIT, 2/4 SET_SPEED_CHANGED, 7-10 DISTANCE_1-4, 19 CONDITIONS_NOT_MET,
+#             20 LANES_NOT_DETECTED, 21 CURVE_TOO_SHARP, 22 LANE_TOO_NARROW, 23 ROAD_TYPE_NOT_SUPPORTED,
+#             24 UNAVAILABLE_WITH_HAZARD_LIGHTS_ON, 25 VEHICLE_SPEED_IS_TOO_LOW, 27 LANE_TYPE_NOT_SUPPORTED,
+#             28 LANE_ASSIST_CANCELED_STEERING_INPUT_DETECTED
+#   ALERTS_4: 1 TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL, 2 TAKE_FOOT_OFF_THE_BRAKE_PEDAL, 16 SET_SPEED_CHANGED
+#   ALERTS_5: 3 SMART_CRUISE_CONTROL_DEACTIVATED, 4 SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET, 5 USE_SWITCH_OR_PEDAL_TO_ACCELERATE
+# Every other value (ALERTS_1 collision and emergency warnings, take control, hands on, faults) and the sounds stay stock.
+# rlogs 000007cf, 000007cb and 000007c8: ALERTS_2 6 37 times, ALERTS_3 8/9/10 33 times, 19 4 times (about 0.1 s after the turn
+# signal came on), ALERTS_5 3 twice, none of them with a sound.
+CCNC_ADAS_TEXTS = {
+  "ALERTS_2": (3, 4, 6),
+  "ALERTS_3": (1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28),
+  "ALERTS_4": (1, 2, 16),
+  "ALERTS_5": (3, 4, 5),
+}
 
 # CCNC_0x161 LFA_ICON (DBC VAL_ 353 LFA_ICON): 1 GRAY, 2 GREEN. The stock camera keeps the cluster LFA icon gray
 # while openpilot steers (IONIQ 9 rlog 0000079c, 2026-11-27: LFA_ICON 1 in 4604 of 4611 frames with latActive, never 2).
@@ -297,7 +319,7 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
                                  stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
-                                 lane_lines=None, lane_curvature=None, lka_icon=None):
+                                 lane_lines=None, lane_curvature=None, lka_icon=None, clear_adas_texts=False):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -323,6 +345,12 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   if (CLEAR_LANE_CHANGE_OK_PROMPT and clear_lane_change_prompt and
       values.get("ALERTS_2") == CCNC_LANE_CHANGE_OK_PROMPT):
     values["ALERTS_2"] = 0
+  # KOVA kova_advmsg_1203: with openpilot longitudinal no stock cruise, lane change assist or HDA/LFA off text (CCNC_ADAS_TEXTS),
+  # also without openpilot steering; the sounds stay
+  if clear_adas_texts:
+    for name, listed in CCNC_ADAS_TEXTS.items():
+      if values.get(name) in listed:
+        values[name] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
     values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY

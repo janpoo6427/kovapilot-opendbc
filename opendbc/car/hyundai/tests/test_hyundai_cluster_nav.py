@@ -14,7 +14,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.tests.test_hyundai_blindspot import STEP_NS
 from opendbc.car.hyundai.tests.test_hyundai_cluster_speed import (CRUISE_DISPLAY_BITS, SET_SPEED_BITS, STOCK_OFF, ioniq9_long,
                                                                  run, signals)
-from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, bits, random_ccnc
+from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, adas_text_bits, bits, random_ccnc
 
 GRAY, GREEN = 1, 2
 # NAV_ICON is bits 220..223
@@ -94,6 +94,7 @@ class TestCcncNavIcon(unittest.TestCase):
         if lat_active:  # LANELINE_LEFT, LANELINE_RIGHT, LCA_LEFT_ICON, LCA_RIGHT_ICON (kova_cluster_1129)
           allowed |= set(range(80, 84)) | set(range(90, 94)) | set(range(228, 236))
           allowed |= {30, 31, 32}  # LKA_ICON from the lane centering (kova_lanemode2_1202)
+        allowed |= adas_text_bits(dat_stock, copies[0][1])  # a listed stock text as 0 (kova_advmsg_1203)
         self.assertTrue(changed <= allowed, sorted(changed - allowed))
       a, b = bits(sends[False]), bits(sends[True])
       diff = {i for i in range(len(a)) if a[i] != b[i]}

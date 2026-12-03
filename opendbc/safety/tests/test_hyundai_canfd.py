@@ -11,7 +11,7 @@ from opendbc.car.hyundai.values import CAR, DBC
 from opendbc.car.structs import CarControl, CarState
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.crc import CRC16_XMODEM
-from opendbc.car.hyundai.hyundaicanfd import CanBus, hkg_can_fd_checksum
+from opendbc.car.hyundai.hyundaicanfd import CCNC_ADAS_TEXTS, CanBus, hkg_can_fd_checksum
 from opendbc.car.hyundai.spas_blinker import BLINKER_LEFT, BLINKER_RIGHT, SpasStock, create_spas_blinker_messages
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
@@ -1310,6 +1310,9 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       if name in ("CHECKSUM", "COUNTER"):
         continue
       copy_value, stock_value = (1, 2) if sig.size >= 2 else (1, 0)
+      if self._adas_texts_cleared() and name in CCNC_ADAS_TEXTS:
+        # kova_advmsg_1203: two values panda keeps (the listed ones go 0, test_ccnc_texts_*)
+        copy_value, stock_value = [v for v in range(1, 1 << sig.size) if v not in CCNC_ADAS_TEXTS[name]][:2]
       t += self.CCNC_PERIOD_US
       self._ccnc_frame(t, 1)
       self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, self._ccnc_stock_msg(1, 0, **{name: copy_value})))
@@ -1372,7 +1375,9 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
         dat, stock, replaced = self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 5000, raw + 3, stock26)
         self.assertTrue(replaced, (raw, stock26))
         self.assertEqual(dat[26], (stock26 & 0xE0) | raw, (raw, stock26))
-        self.assertEqual(dat[2:26] + dat[27:], stock[2:26] + stock[27:])
+        # kova_advmsg_1203: byte 25 bits 6-7 go 0 with openpilot longitudinal (test_adrv_ok_prompt_*)
+        self.assertEqual(dat[25], self._expected_byte25(stock[25]), (raw, stock26))
+        self.assertEqual(dat[2:25] + dat[27:], stock[2:25] + stock[27:])
         crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
         self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF))
         # the cluster CCNC_0x161 carries the same bits
@@ -1381,21 +1386,23 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self.assertEqual((ccnc[12] >> 4) | ((ccnc[13] & 1) << 4), raw)
 
   def test_adrv_stock_without_control_or_copy(self):
+    # byte 25 without the OK prompt bits 6-7 here (kova_advmsg_1203: those go 0 with openpilot longitudinal, test_adrv_ok_prompt_*)
+    b25 = 0x28
     t = self.CCNC_PERIOD_US
     # no copy yet
     self.safety.set_controls_allowed(True)
-    self.assertFalse(self._adrv_frame(t, 1, 0x13)[2])
+    self.assertFalse(self._adrv_frame(t, 1, 0x13, byte25=b25)[2])
     self._ccnc_frame(t, 1)
     copy = self._ccnc_stock_msg(1, 0, **self.CCNC_ENGAGED, LANELINE_CURVATURE=self._ccnc_curvature_value(9))
     self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
-    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 5000, 2, 0x13)[2])
+    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 5000, 2, 0x13, byte25=b25)[2])
     # without control the stock frame goes out unchanged, also with a fresh copy
     self.safety.set_controls_allowed(False)
-    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 10000, 3, 0x13)[2])
+    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + 10000, 3, 0x13, byte25=b25)[2])
     # a stale copy (150 ms or older): stock
     self.safety.set_controls_allowed(True)
-    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US - 1000, 4, 0x13)[2])
-    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US, 5, 0x13)[2])
+    self.assertTrue(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US - 1000, 4, 0x13, byte25=b25)[2])
+    self.assertFalse(self._adrv_frame(t + self.CCNC_HOST_DELAY_US + self.CCNC_HOST_MAX_AGE_US, 5, 0x13, byte25=b25)[2])
 
   def test_adrv_other_buses_and_lengths_unchanged(self):
     self.safety.set_controls_allowed(True)
@@ -1416,28 +1423,43 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     for bus in (0, 1, 2):
       self.assertFalse(self.safety.safety_fwd_replace_source(libsafety_py.make_CANPacket(0x1EA, bus, bytes(32))), bus)
 
-  # *** kova_safety_1203: the stock 'press OK to enable lane change assist' prompt, ADRV_0x1ea byte 25 bits 6-7 ***
-  # rlog 000007cf (2026-12-03): the camera sets byte 25 from 0 to 0xC0 exactly while the cluster shows the prompt; panda
-  # clears these two bits while openpilot steers (lateral control, a fresh host copy, the last LFA_ALT command active)
-  # kova_lcflag_1203: and only with the session flag CANFD_LC_PROMPT_CLEAR (steering.lane_change_mode 2 automatic)
+  # *** kova_safety_1203 / kova_advmsg_1203: the stock 'press OK to enable lane change assist' prompt, ADRV_0x1ea byte 25
+  # bits 6-7 ***
+  # rlog 000007cf (2026-12-03): the camera sets byte 25 from 0 to 0xC0 exactly while the cluster shows the prompt.
+  # kova_advmsg_1203 (janpoo 12/03 10:52 plan A): panda clears these two bits with openpilot longitudinal
+  # (HyundaiSafetyFlags.LONG), with or without control and a host copy; without it byte 25 stays stock (as in 0980ac4e).
+  # The session flag CANFD_LC_PROMPT_CLEAR (kova_lcflag_1203, only while steering) is gone.
 
   ADRV_OK_PROMPT_BITS = 0xC0
   ADRV_BYTE25_CASES = (0x00, 0xC0, 0x80, 0x40, 0xFF, 0x3F, 0xE5, 0x15)
 
-  def _lc_prompt_flag(self, on):
-    """A new session (as card at the start) with the CANFD_LC_PROMPT_CLEAR flag on or off; other flags and the
-    alternative experience as before."""
-    flag = HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR.value
+  def _adas_texts_cleared(self):
+    """openpilot longitudinal (HyundaiSafetyFlags.LONG): panda clears the OK prompt bits and the listed CCNC_0x161 texts."""
+    return bool(self.safety.get_current_safety_param() & HyundaiSafetyFlags.LONG)
+
+  def _expected_byte25(self, stock25):
+    return stock25 & 0x3F if self._adas_texts_cleared() else stock25
+
+  def _set_longitudinal(self, on):
+    """A new session (as card at the start) with HyundaiSafetyFlags.LONG on or off; other flags as before."""
+    flag = HyundaiSafetyFlags.LONG.value
     param = self.safety.get_current_safety_param()
     self.safety.set_safety_hooks(self.SAFETY_MODEL, (param | flag) if on else (param & ~flag))
     self._after_safety_reset()
-    self.assertEqual(self.safety.get_current_safety_param() & flag, flag if on else 0)
+    self.assertEqual(self._adas_texts_cleared(), on)
 
-  def _lc_prompt_flag_set(self):
-    offset = libsafety_py.ffi.offsetof("SafetyCopy", "setup") + libsafety_py.ffi.offsetof("SafetySetup", "hyundai_canfd_lc_prompt_clear")
-    values = [bytes(common.state_buffer(name)[offset:offset + 1]) for name in ("safety_a", "safety_b")]
-    self.assertEqual(values[0], values[1])
-    return values[0] != b"\x00"
+  def _assert_adrv_out(self, dat, stock, replaced, curvature=None):
+    """The forwarded ADRV_0x1ea: byte 25 bits 6-7 0 with openpilot longitudinal, byte 26 bits 0-4 the copy's curvature
+    (or stock), every other bit and the counter stock, the checksum valid; a frame with nothing to change goes out
+    unchanged."""
+    expected = bytearray(stock)
+    expected[25] = self._expected_byte25(stock[25])
+    if curvature is not None:
+      expected[26] = (stock[26] & 0xE0) | curvature
+    self.assertEqual(replaced, curvature is not None or expected[25] != stock[25])
+    self.assertEqual(dat[2:], bytes(expected[2:]))
+    crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
+    self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF))
 
   def _adrv_copy_kept(self, t, counter=1, raw=9):
     self._ccnc_frame(t, counter)
@@ -1445,58 +1467,56 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     self.assertTrue(self._ccnc_keep(t + self.CCNC_HOST_DELAY_US, copy))
     return t + self.CCNC_HOST_DELAY_US
 
-  def test_adrv_ok_prompt_cleared_while_steering(self):
-    # steering: only byte 25 bits 6-7 are cleared (and the curvature put in as before); the rest of byte 25, every other byte
-    # and the stock counter stay, the checksum is redone
-    self._lc_prompt_flag(True)
+  def test_adrv_ok_prompt_while_steering(self):
+    # steering with a fresh copy: the curvature is put in as before, and with openpilot longitudinal byte 25 bits 6-7 go 0;
+    # the rest of byte 25, every other byte and the stock counter stay, the checksum is redone
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
       dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
-      self.assertTrue(replaced, hex(stock25))
-      self.assertEqual(dat[25], stock25 & 0x3F, hex(stock25))
-      self.assertEqual(dat[26], 0x09, hex(stock25))
-      self.assertEqual(dat[2], stock[2])
-      self.assertEqual(dat[2:25] + dat[27:], stock[2:25] + stock[27:], hex(stock25))
-      crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
-      self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF), hex(stock25))
+      self._assert_adrv_out(dat, stock, replaced, curvature=0x09)
+      self.assertEqual(dat[25], stock25 & 0x3F if self._adas_texts_cleared() else stock25, hex(stock25))
 
-  def test_adrv_ok_prompt_kept_without_steering(self):
-    # control but the last LFA_ALT command not active: the curvature as before, byte 25 stock
-    self._lc_prompt_flag(True)
+  def test_adrv_ok_prompt_without_steering_command(self):
+    # control but the last LFA_ALT command not active: the same (the curvature, byte 25 by openpilot longitudinal only)
     self.assertTrue(self._steer_active())
     self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
       dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
-      self.assertTrue(replaced, hex(stock25))
-      self.assertEqual(dat[25], stock25, hex(stock25))
-      self.assertEqual(dat[26], 0x09, hex(stock25))
-    # steering again: cleared again
+      self._assert_adrv_out(dat, stock, replaced, curvature=0x09)
+
+  def test_adrv_ok_prompt_without_control_or_copy(self):
+    # kova_advmsg_1203: no copy at all, a fresh copy without control, a stale copy: with openpilot longitudinal only byte 25
+    # bits 6-7 go 0 (a frame without them goes out unchanged), without it the stock frame goes out unchanged
+    t = 10 * self.CCNC_PERIOD_US
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
+      self._assert_adrv_out(*self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25))
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(20 * self.CCNC_PERIOD_US, raw=9)
-    dat, _, replaced = self._adrv_frame(t + 1000, 40, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertTrue(replaced)
-    self.assertEqual(dat[25], 0)
-
-  def test_adrv_ok_prompt_stock_without_control_or_fresh_copy(self):
-    # the last command was active, but without control or without a fresh host copy the stock frame goes out unchanged
-    self._lc_prompt_flag(True)
-    self.assertTrue(self._steer_active())
-    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     self.safety.set_controls_allowed(False)
-    dat, stock, replaced = self._adrv_frame(t + 1000, 3, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertFalse(replaced)
-    self.assertEqual(dat, stock)
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=13):
+      self._assert_adrv_out(*self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25))
     self.safety.set_controls_allowed(True)
-    self.assertEqual(self._adrv_frame(t + 2000, 4, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)[0][25], 0)
-    dat, stock, replaced = self._adrv_frame(t + self.CCNC_HOST_MAX_AGE_US, 5, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertFalse(replaced)
-    self.assertEqual(dat[25], self.ADRV_OK_PROMPT_BITS)
+    t += self.CCNC_HOST_MAX_AGE_US
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=23):
+      self._assert_adrv_out(*self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25))
+    # every byte 25 value: only bits 6-7 change
+    for stock25 in range(256):
+      dat, stock, replaced = self._adrv_frame(t + 40000, 33, 0x13, byte25=stock25)
+      self._assert_adrv_out(dat, stock, replaced)
+
+  def test_adrv_ok_prompt_follows_longitudinal(self):
+    # kova_advmsg_1203: the setting (HyundaiSafetyFlags.LONG) comes with a new session (the next start): off, on, off
+    for on in (False, True, False):
+      self._set_longitudinal(on)
+      dat, stock, replaced = self._adrv_frame(5 * self.CCNC_PERIOD_US, 3, 0x13, byte25=self.ADRV_OK_PROMPT_BITS | 0x15)
+      self.assertEqual(replaced, on)
+      self.assertEqual(dat[25], 0x15 if on else self.ADRV_OK_PROMPT_BITS | 0x15)
+      self._assert_adrv_out(dat, stock, replaced)
 
   def test_adrv_ok_prompt_other_frames_unchanged(self):
     # the same bits in other frames and on other buses are not touched
-    self._lc_prompt_flag(True)
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for bus in (0, 1):
@@ -1512,56 +1532,137 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self.safety.safety_fwd_replace(msg, out)
       self.assertEqual(out[0].data[25], self.ADRV_OK_PROMPT_BITS, hex(addr))
 
-  def test_adrv_ok_prompt_stock_with_setting_off(self):
-    # kova_lcflag_1203: without the flag (steering.lane_change_mode 0 or 1) byte 25 stays stock while openpilot steers;
-    # the curvature is put in as before
-    self._lc_prompt_flag(False)
-    self.assertFalse(self._lc_prompt_flag_set())
-    self.assertTrue(self._steer_active())
-    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
-    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
-      dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
-      self.assertTrue(replaced, hex(stock25))
-      self.assertEqual(dat[25], stock25, hex(stock25))
-      self.assertEqual(dat[26], 0x09, hex(stock25))
-      self.assertEqual(dat[2:26] + dat[27:], stock[2:26] + stock[27:], hex(stock25))
-      crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
-      self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF), hex(stock25))
-    # the flag comes only with a new session (the next start): on, then off again
-    self._lc_prompt_flag(True)
-    self.assertTrue(self._lc_prompt_flag_set())
-    self.assertTrue(self._steer_active())
-    t = self._adrv_copy_kept(20 * self.CCNC_PERIOD_US, raw=9)
-    dat, _, replaced = self._adrv_frame(t + 1000, 40, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertTrue(replaced)
-    self.assertEqual(dat[25], 0)
-    self._lc_prompt_flag(False)
-    self.assertTrue(self._steer_active())
-    t = self._adrv_copy_kept(30 * self.CCNC_PERIOD_US, raw=9)
-    dat, _, replaced = self._adrv_frame(t + 1000, 41, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertTrue(replaced)
-    self.assertEqual(dat[25], self.ADRV_OK_PROMPT_BITS)
+  # *** kova_advmsg_1203: the stock cruise, lane change assist and HDA/LFA off texts of CCNC_0x161 (ALERTS_2 to ALERTS_5) ***
+  # with openpilot longitudinal panda writes a listed value (hyundaicanfd.CCNC_ADAS_TEXTS, the host clears the same list) as 0
+  # in every camera frame it forwards, with or without control and a host copy; only 0 and only over a listed value
 
-  def test_adrv_ok_prompt_setting_off_without_control(self):
-    # without the flag and without control: the whole stock frame, as before
-    self._lc_prompt_flag(False)
-    self.assertTrue(self._steer_active())
-    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+  CCNC_TEXT_FIELDS = {"ALERTS_2": (134, 5), "ALERTS_3": (139, 5), "ALERTS_4": (144, 8), "ALERTS_5": (152, 5)}
+
+  @staticmethod
+  def _ccnc_field(dat, start, size):
+    return (int.from_bytes(dat, "little") >> start) & ((1 << size) - 1)
+
+  def _cleared_texts(self, values):
+    """The signal values panda forwards: with openpilot longitudinal the listed texts 0."""
+    if not self._adas_texts_cleared():
+      return dict(values)
+    return {k: (0 if k in CCNC_ADAS_TEXTS and int(v) in CCNC_ADAS_TEXTS[k] else v) for k, v in values.items()}
+
+  def _assert_ccnc_texts_out(self, dat, values, counter):
+    # the forwarded frame: the stock frame with these values (listed texts 0 with openpilot longitudinal), the stock
+    # counter, the checksum redone
+    self.assertEqual(dat, bytes(self._ccnc_stock_msg(counter, 2, **self._cleared_texts(values))[0].data[0:32]), values)
+
+  def test_ccnc_texts_every_value(self):
+    # no host copy: every value of every text field; with openpilot longitudinal exactly the listed ones go 0 (only that field,
+    # the stock counter, the checksum redone), every other value and without openpilot longitudinal every value stay stock.
+    # The values panda clears are the host list hyundaicanfd.CCNC_ADAS_TEXTS.
+    sigs = self.packer.dbc.name_to_msg["CCNC_0x161"].sigs
+    cleared = {}
+    frame = 0
+    for name, (start, size) in self.CCNC_TEXT_FIELDS.items():
+      self.assertEqual((sigs[name].start_bit, sigs[name].size, sigs[name].is_little_endian), (start, size, True), name)
+      for value in range(1 << size):
+        frame += 1
+        dat, stock, replaced = self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, **{name: value})
+        self.assertEqual(self._ccnc_field(stock, start, size), value)
+        out = self._ccnc_field(dat, start, size)
+        self.assertTrue(out in (0, value), (name, value))
+        self.assertEqual(replaced, out != value, (name, value))
+        if out != value:
+          cleared.setdefault(name, []).append(value)
+        self._assert_ccnc_texts_out(dat, {name: value}, frame & 0xFF)
+    self.assertEqual({k: tuple(v) for k, v in cleared.items()}, CCNC_ADAS_TEXTS if self._adas_texts_cleared() else {})
+
+  def test_ccnc_texts_random_frames(self):
+    # random camera frames (every other bit random, half of them with a listed value in each text field): only the listed text
+    # fields change, to 0, with openpilot longitudinal; the counter stays, the checksum is redone; otherwise unchanged
+    rng = np.random.default_rng(0x1203)
+    for n in range(400):
+      raw = int.from_bytes(rng.integers(0, 256, 32, dtype=np.uint8).tobytes(), "little")
+      if n % 2 == 0:
+        for name, (start, size) in self.CCNC_TEXT_FIELDS.items():
+          value = int(rng.choice(CCNC_ADAS_TEXTS[name]))
+          raw = (raw & ~(((1 << size) - 1) << start)) | (value << start)
+      dat = bytearray(raw.to_bytes(32, "little"))
+      crc = hkg_can_fd_checksum(0x161, None, dat)
+      dat[0], dat[1] = crc & 0xFF, (crc >> 8) & 0xFF
+      self.safety.set_timer((n + 1) * self.CCNC_PERIOD_US)
+      msg = libsafety_py.make_CANPacket(0x161, 2, bytes(dat))
+      self._rx(msg)
+      out = libsafety_py.make_CANPacket(0x161, 2, bytes(dat))
+      replaced = self.safety.safety_fwd_replace(msg, out)
+      expected = int.from_bytes(dat, "little")
+      if self._adas_texts_cleared():
+        for name, (start, size) in self.CCNC_TEXT_FIELDS.items():
+          if self._ccnc_field(dat, start, size) in CCNC_ADAS_TEXTS[name]:
+            expected &= ~(((1 << size) - 1) << start)
+      expected_dat = bytearray(expected.to_bytes(32, "little"))
+      self.assertEqual(replaced, expected_dat != dat, n)
+      if n % 2 == 0:
+        self.assertEqual(replaced, self._adas_texts_cleared(), n)
+      crc = hkg_can_fd_checksum(0x161, None, expected_dat)
+      expected_dat[0], expected_dat[1] = crc & 0xFF, (crc >> 8) & 0xFF
+      self.assertEqual(bytes(out[0].data[0:32]), bytes(expected_dat), n)
+
+  def test_ccnc_texts_with_copy_and_control(self):
+    # with control the host fields (ALERTS_2 among them) come from the kept copy as before; with openpilot longitudinal a
+    # listed text goes 0 after that, also one in the copy's ALERTS_2
+    self.safety.set_controls_allowed(True)
+    frame = 0
+    for name, values in (("ALERTS_2", (6, 3, 4, 1, 2, 7, 9)), ("ALERTS_3", (10, 19, 2, 26, 17)), ("ALERTS_4", (16, 1, 2, 5, 240)),
+                         ("ALERTS_5", (3, 4, 5, 2, 1))):
+      for value in values:
+        frame += 1
+        self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF)
+        copy_values = {**self.CCNC_ENGAGED, name: value} if name == "ALERTS_2" else dict(self.CCNC_ENGAGED)
+        copy = self._ccnc_stock_msg(frame & 0xFF, 0, **copy_values)
+        self.assertTrue(self._ccnc_keep(frame * self.CCNC_PERIOD_US + self.CCNC_HOST_DELAY_US, copy), (name, value))
+        frame += 1
+        stock_values = {name: 2 if name == "ALERTS_2" else value}
+        dat, _, replaced = self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, **stock_values)
+        self.assertTrue(replaced, (name, value))
+        self._assert_ccnc_texts_out(dat, {**stock_values, **copy_values}, frame & 0xFF)
+
+  def test_ccnc_texts_copy_without_control(self):
+    # without control (display only, openpilot longitudinal): a copy may carry a listed stock text as 0 (the host clears the
+    # same list) or as the stock value, nothing else; the cluster gets the stock texts with the listed ones 0 either way
+    self._ccnc_display_mode()
     self.safety.set_controls_allowed(False)
-    dat, stock, replaced = self._adrv_frame(t + 1000, 3, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
-    self.assertFalse(replaced)
-    self.assertEqual(dat, stock)
+    cases = (
+      ("ALERTS_2", 6, 0, True), ("ALERTS_2", 6, 6, True), ("ALERTS_2", 6, 3, False), ("ALERTS_2", 1, 0, False),
+      ("ALERTS_2", 0, 6, False), ("ALERTS_2", 4, 0, True),
+      ("ALERTS_3", 10, 0, True), ("ALERTS_3", 10, 10, True), ("ALERTS_3", 10, 9, False), ("ALERTS_3", 26, 0, False),
+      ("ALERTS_3", 0, 19, False), ("ALERTS_3", 19, 0, True),
+      ("ALERTS_4", 16, 0, True), ("ALERTS_4", 5, 0, False), ("ALERTS_4", 240, 0, False), ("ALERTS_4", 0, 1, False),
+      ("ALERTS_5", 3, 0, True), ("ALERTS_5", 2, 0, False), ("ALERTS_5", 4, 5, False), ("ALERTS_5", 5, 5, True),
+    )
+    frame = 0
+    for name, stock_value, copy_value, accepted in cases:
+      frame += 1
+      self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, **{name: stock_value})
+      copy = self._ccnc_stock_msg(frame & 0xFF, 0, **{**self.CCNC_GRAY, name: copy_value})
+      self.assertEqual(self._ccnc_keep(frame * self.CCNC_PERIOD_US + self.CCNC_HOST_DELAY_US, copy), accepted,
+                       (name, stock_value, copy_value))
+      frame += 1
+      dat, _, _ = self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, **{name: stock_value})
+      self._assert_ccnc_texts_out(dat, {**(self.CCNC_GRAY if accepted else {}), name: stock_value}, frame & 0xFF)
+    # another bit next to the texts (MUTE, the sounds) changed in the copy is still refused
+    for name in ("MUTE", "SOUNDS_1", "SOUNDS_2", "SOUNDS_3", "SOUNDS_4", "ALERTS_1"):
+      frame += 1
+      self._ccnc_frame(frame * self.CCNC_PERIOD_US, frame & 0xFF, ALERTS_3=10)
+      copy = self._ccnc_stock_msg(frame & 0xFF, 0, **{**self.CCNC_GRAY, "ALERTS_3": 0, name: 1})
+      self.assertFalse(self._ccnc_keep(frame * self.CCNC_PERIOD_US + self.CCNC_HOST_DELAY_US, copy), name)
 
-  def test_adrv_ok_prompt_flag_angle_steering_only(self):
-    # kova_lcflag_1203: CANFD_LC_PROMPT_CLEAR is read only with angle steering
-    flag = HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR.value
-    for param in (HyundaiSafetyFlags.CANFD_LKA_STEER_MSG | HyundaiSafetyFlags.EV_GAS,
-                  HyundaiSafetyFlags.EV_GAS | HyundaiSafetyFlags.CAMERA_SCC):
-      self.safety.set_safety_hooks(self.SAFETY_MODEL, int(param) | flag)
-      self.assertEqual(self.safety.get_current_safety_param() & flag, flag)
-      self.assertFalse(self._lc_prompt_flag_set(), hex(int(param)))
-    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM | flag)
-    self.assertTrue(self._lc_prompt_flag_set())
+  def test_ccnc_texts_follow_longitudinal(self):
+    # the setting (HyundaiSafetyFlags.LONG) comes with a new session (the next start): off, on, off
+    values = {"ALERTS_2": 6, "ALERTS_3": 10, "ALERTS_4": 16, "ALERTS_5": 3}
+    for on in (False, True, False):
+      self._set_longitudinal(on)
+      dat, _, replaced = self._ccnc_frame(5 * self.CCNC_PERIOD_US, 5, **values)
+      self.assertEqual(replaced, on)
+      self._assert_ccnc_texts_out(dat, values, 5)
+      self.assertEqual(self._ccnc_field(dat, 134, 5), 0 if on else 6)
 
   def test_ccnc_curvature_copy_needs_control(self):
     # without control a copy may not change the lane curvature (not a display bit): refused; with control it is taken
@@ -4292,6 +4393,15 @@ class TestKeptHooksOtherModes(common.SafetyTestBase):
       out = libsafety_py.make_CANPacket(0x1EA, 2, dat)
       self.assertFalse(self.safety.safety_fwd_replace(msg, out), param)
       self.assertEqual(bytes(out[0].data[0:32]), dat, param)
+      # kova_advmsg_1203: nor the OK prompt bits and the listed texts, also with openpilot longitudinal
+      prompt = bytearray(dat)
+      prompt[16:20] = bytes((0x80, 0x51, 0x10, 0x03))  # ALERTS_2 6, ALERTS_3 10, ALERTS_4 16, ALERTS_5 3
+      prompt[25] = 0xC0
+      for addr in (0x161, 0x1EA):
+        msg = libsafety_py.make_CANPacket(addr, 2, bytes(prompt))
+        out = libsafety_py.make_CANPacket(addr, 2, bytes(prompt))
+        self.assertFalse(self.safety.safety_fwd_replace(msg, out), (param, hex(addr)))
+        self.assertEqual(bytes(out[0].data[0:32]), bytes(prompt), (param, hex(addr)))
 
 
 if __name__ == "__main__":

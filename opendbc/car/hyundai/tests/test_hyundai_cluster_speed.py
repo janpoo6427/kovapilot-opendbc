@@ -10,7 +10,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.tests.test_hyundai_blindspot import STEP_NS, ioniq9
-from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, DBC_NAME, bits, random_ccnc
+from opendbc.car.hyundai.tests.test_hyundai_hands_on import CHECKSUM_BITS, DBC_NAME, adas_text_bits, bits, random_ccnc
 from opendbc.car.hyundai.values import CAR, DBC
 from opendbc.car.hyundai.tests import test_hyundai
 
@@ -118,7 +118,9 @@ class TestCcncSetSpeed(unittest.TestCase):
       changed = {i for i in range(len(before)) if before[i] != after[i]}
       # KOVA 11/27 launch: the cruise icons now show the openpilot state too (engaged here, LFA gray without steering)
       # KOVA 11/28 gap display: engaged, the gap spacing too (DISTANCE_SPACING, bits 192..195)
-      allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | set(range(192, 196)) | CHECKSUM_BITS
+      # kova_advmsg_1203: with openpilot longitudinal a listed stock text goes 0 (hyundaicanfd.CCNC_ADAS_TEXTS)
+      allowed = (SET_SPEED_BITS | CRUISE_DISPLAY_BITS | set(range(192, 196)) | CHECKSUM_BITS |
+                 adas_text_bits(dat_stock, copies[0][1]))
       self.assertTrue(changed <= allowed, sorted(changed - allowed))
       self.assertEqual(sum(after[200 + i] << i for i in range(8)), int(set_kph))
       copy = signals(copies, 0x161, "CCNC_0x161")
@@ -189,7 +191,8 @@ class TestCcncSetSpeed(unittest.TestCase):
       self.assertEqual(len(copies), 1)
       before, after = bits(dat_stock), bits(copies[0][1])
       changed = {i for i in range(len(before)) if before[i] != after[i]}
-      allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | CHECKSUM_BITS
+      # kova_advmsg_1203: and a listed stock text as 0 (panda allows that without control too, hyundai_canfd_ccnc_copy_texts_ok)
+      allowed = SET_SPEED_BITS | CRUISE_DISPLAY_BITS | CHECKSUM_BITS | adas_text_bits(dat_stock, copies[0][1])
       self.assertTrue(changed <= allowed, sorted(changed - allowed))
       copy = signals(copies, 0x161, "CCNC_0x161")
       self.assertEqual({k: copy[k] for k in GRAY}, GRAY)

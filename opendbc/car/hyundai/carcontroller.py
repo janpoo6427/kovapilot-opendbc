@@ -805,7 +805,10 @@ class CarController(CarControllerBase):
           hda_icon=hda_icon, lfa_ready=not (keep and long_off) or self.stock_hda_sync.lat_target,
           hide_lead=bool(self.stock_hda_sync is not None and not long_engaged), stock_hands_off=stock_hands_off,
           lca_icons=lca_icons, clear_lane_change_prompt=CC.latActive, lane_lines=lane_lines,
-          lane_curvature=lane_curvature, lka_icon=lka_icon))
+          lane_curvature=lane_curvature, lka_icon=lka_icon,
+          # kova_advmsg_1203: with openpilot longitudinal the stock cruise, lane change assist and HDA/LFA off texts go (panda
+          # clears the same list in every camera frame, so a copy without control authority stays display only)
+          clear_adas_texts=bool(self.CP.openpilotLongitudinalControl)))
       self.ccnc_161_nanos_last = ccnc_161_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
