@@ -62,6 +62,7 @@ cdef class SigPlan:
   cdef bint little, is_signed, fast, fast_value, hkg, is_counter_name
   cdef double factor, offset
   cdef object calc_checksum, max_counter
+  cdef int counter_shift
 
   def __init__(self, sig):
     self.sig = sig
@@ -74,6 +75,7 @@ cdef class SigPlan:
     self.is_signed = sig.is_signed
     self.calc_checksum = sig.calc_checksum
     self.max_counter = sig.max_counter
+    self.counter_shift = sig.counter_shift
     self.hkg = sig.calc_checksum is hkg_can_fd_checksum
     self.is_counter_name = sig.name == "COUNTER"
     # raw value in C: 1..62 bits (sign step stays inside int64) and lsb/msb inside 64 bytes
@@ -147,6 +149,8 @@ cdef bint parse(object state, StatePlan plan, object nanos, object dat, const ui
   cdef double v
   cdef bint have_c
   cdef object tmp, expected
+  cdef object counter = 0
+  cdef SigPlan counter_sig = None
 
   if state.first_seen_nanos == 0:
     state.first_seen_nanos = nanos
@@ -173,11 +177,11 @@ cdef bint parse(object state, StatePlan plan, object nanos, object dat, const ui
         checksum_failed = True
         state.rate_limited_log(nanos, f"checksum failed: received {hex(tmp)}, calculated {hex(expected)}")
 
-    if not ignore_counter and s.sig_type == COUNTER:
+    if s.sig_type == COUNTER:  # COUNTER, which may be split across signals (parser.py)
       if tmp is None:
         tmp = tmp_c
-      if not update_counter(state, tmp, s.max_counter):
-        counter_failed = True
+      counter = counter | (tmp << s.counter_shift)
+      counter_sig = s
 
     if have_c and s.fast_value:
       v = <double>tmp_c * s.factor
@@ -187,6 +191,9 @@ cdef bint parse(object state, StatePlan plan, object nanos, object dat, const ui
       if tmp is None:
         tmp = tmp_c
       tmp_vals[i] = tmp * s.sig.factor + s.sig.offset
+
+  if not ignore_counter and counter_sig is not None:
+    counter_failed = not update_counter(state, counter, counter_sig.max_counter)
 
   # must have good counter and checksum to update data
   if checksum_failed or counter_failed:
@@ -307,8 +314,7 @@ cdef store(object state, object vl_addr, object vl_all_addr, object ts_addr):
 cdef class MsgPlan:
   cdef object msg
   cdef dict by_name  # name -> SigPlan
-  cdef object counter_sig
-  cdef SigPlan counter_plan
+  cdef list counter_plans  # a counter may be split across signals (packer.py)
   cdef list checksum_plans  # every signal with a checksum function, in DBC order (packer.py computes all of them)
   cdef Py_ssize_t nsigs
 
@@ -316,8 +322,7 @@ cdef class MsgPlan:
     self.msg = msg
     self.by_name = {name: SigPlan(sig) for name, sig in msg.sigs.items()}
     self.nsigs = len(msg.sigs)
-    self.counter_sig = next((s for s in msg.sigs.values() if s.type == COUNTER or s.name == "COUNTER"), None)
-    self.counter_plan = SigPlan(self.counter_sig) if self.counter_sig is not None else None
+    self.counter_plans = [SigPlan(s) for s in msg.sigs.values() if s.type == COUNTER or s.name == "COUNTER"]
     self.checksum_plans = [SigPlan(s) for s in msg.sigs.values() if s.calc_checksum]
 
 
@@ -400,6 +405,7 @@ def pack(packer, address, values):
   cdef bytearray dat
   cdef dict plans
   cdef bint counter_set = False
+  cdef SigPlan cs
   msg = packer.dbc.addr_to_msg.get(address)
   if msg is None:
     carlog.error(f"msg not found for address={address!r}")
@@ -420,13 +426,20 @@ def pack(packer, address, values):
     ival = to_ival(s, value)
     set_value(dat, s, ival)
     if s.sig_type == COUNTER or s.is_counter_name:
-      counters[address] = int(value)
       counter_set = True
-  if plan.counter_sig is not None and not counter_set:
-    if address not in counters:
-      counters[address] = 0
-    set_value(dat, plan.counter_plan, counters[address])
-    counters[address] = (counters[address] + 1) % (plan.counter_sig.max_counter + 1)
+  if counter_set:
+    counter = 0
+    for p in plan.counter_plans:
+      cs = <SigPlan>p
+      counter = counter + (cs.sig.get_raw_value(dat) << cs.counter_shift)
+    counters[address] = counter
+  elif plan.counter_plans:
+    counter = counters.get(address, 0)
+    for p in plan.counter_plans:
+      cs = <SigPlan>p
+      set_value(dat, cs, counter >> cs.counter_shift)
+    cs = <SigPlan>plan.counter_plans[0]
+    counters[address] = (counter + 1) % (cs.max_counter + 1)
   for p in plan.checksum_plans:
     s = <SigPlan>p
     if s.hkg:

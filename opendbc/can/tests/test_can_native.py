@@ -16,6 +16,7 @@ DBCS = [
   ("hyundai_canfd_radar_group3_generated", 0),
   ("toyota_nodsu_pt_generated", 0),  # checksum through the Python function
   ("honda_civic_touring_2016_can_generated", 0),
+  ("hyundai_can_generated", 0),  # Hyundai classic CAN: several checksums and a split counter in a message
 ]
 
 
