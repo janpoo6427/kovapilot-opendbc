@@ -290,6 +290,20 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
     self._rx(self._button_msg(Buttons.CANCEL))
     self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_reengage_resets_heartbeat_mismatches(self):
+    # opendbc #4102 (KOVA kova_miciapply_1203): openpilot refuses RESUME, then the driver engages with SET while controls
+    # are still allowed, right before the heartbeat check would end the RESUME: every engagement starts the count again
+    self.safety.safety_heartbeat(False)
+    for btn in (Buttons.RESUME, Buttons.SET):
+      self._rx(self._button_msg(btn))
+      self._rx(self._button_msg(Buttons.NONE))
+      self.safety.safety_heartbeat_check()
+      self.safety.safety_heartbeat_check()
+      self.assertTrue(self.safety.get_controls_allowed())
+    # without a new engagement the third check still ends controls (threshold 3 unchanged)
+    self.safety.safety_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed())
+
   def test_tester_present_allowed(self, ecu_disable: bool = True):
     """
       Ensure tester present diagnostic message is allowed to keep ECU knocked out

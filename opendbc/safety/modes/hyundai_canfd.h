@@ -605,9 +605,9 @@ static bool hyundai_canfd_driver_main_off(void) {
 // release) also starts the heartbeat check count again, so the host gets the same 3 checks from that moment as from its
 // own engagement. The threshold (3) and the 1 Hz check stay: if the host does not engage, controls still end after
 // 3 checks without the engaged heartbeat (2 to 3 s after the last driver moment).
+// kova_miciapply_1203: enter_controls() does both (opendbc #4102: every engagement starts the count again).
 static void hyundai_canfd_driver_allows(void) {
-  safety.controls_allowed = true;
-  safety.heartbeat_engaged_mismatches = 0U;
+  enter_controls();
 }
 
 // ALT_EXP_PEDAL_RESUME: the driver's own pedal input seen here on the car bus, a brake release or
@@ -629,7 +629,7 @@ static void hyundai_canfd_main_cruise(const bool main_button, const uint8_t crui
   if (main_button && !safety.hyundai_main_button_prev) {
     safety.hyundai_driver_main_off = safety.heartbeat_engaged || !safety.hyundai_driver_main_off;
     if (safety.hyundai_driver_main_off) {
-      safety.controls_allowed = false;
+      exit_controls();
     }
     safety.hyundai_main_on_press = !safety.hyundai_driver_main_off;
   }
@@ -895,7 +895,7 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       if (valid_angle && !mdps_fault) {
         update_sample(&safety.angle_meas, to_signed(raw_angle, 16));
       } else {
-        safety.controls_allowed = false;
+        exit_controls();
       }
       safety.hyundai_angle_mdps_fault = !valid_angle || mdps_fault;
     }
@@ -922,7 +922,7 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     hyundai_common_cruise_buttons_check(cruise_button, main_button);
     // the SET or RES release allows nothing while the driver turned the openpilot MAIN off (hyundai_canfd_driver_main_off)
     if (hyundai_canfd_driver_main_off()) {
-      safety.controls_allowed = false;
+      exit_controls();
     }
     if (hyundai_canfd_main_cruise_enabled()) {
       hyundai_canfd_main_cruise(main_button, cruise_button, lfa_button);
@@ -975,7 +975,7 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       // TCS ACCEnable: 0 means the car allows cruise (CarState.cruiseState.available)
       safety.acc_main_on = ((msg->data[8] >> 2) & 0x3U) == 0U;
       if (!safety.acc_main_on) {
-        safety.controls_allowed = false;
+        exit_controls();
       }
       // brake: the moment it is released
       hyundai_canfd_pedal_resume(safety.brake_pressed_prev && !safety.brake_pressed);
