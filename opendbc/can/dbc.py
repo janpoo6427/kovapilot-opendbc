@@ -1,7 +1,7 @@
 import re
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 
 from opendbc import DBC_PATH, get_generated_dbcs
@@ -58,6 +58,10 @@ class Signal:
   type: int = SignalType.DEFAULT
   calc_checksum: 'Callable[[int, Signal, bytearray], int] | None' = None
   checksum_fields: tuple['Signal', ...] = ()
+  max_counter: int = field(init=False)  # a counter's last value before it wraps to 0
+
+  def __post_init__(self):
+    self.max_counter = (1 << self.size) - 1
 
   def get_raw_value(self, dat: bytes | bytearray) -> int:
     ret = 0

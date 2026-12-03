@@ -61,7 +61,7 @@ cdef class SigPlan:
   cdef int lsb, msb, size, sig_type
   cdef bint little, is_signed, fast, fast_value, hkg, is_counter_name
   cdef double factor, offset
-  cdef object calc_checksum
+  cdef object calc_checksum, max_counter
 
   def __init__(self, sig):
     self.sig = sig
@@ -73,6 +73,7 @@ cdef class SigPlan:
     self.little = sig.is_little_endian
     self.is_signed = sig.is_signed
     self.calc_checksum = sig.calc_checksum
+    self.max_counter = sig.max_counter
     self.hkg = sig.calc_checksum is hkg_can_fd_checksum
     self.is_counter_name = sig.name == "COUNTER"
     # raw value in C: 1..62 bits (sign step stays inside int64) and lsb/msb inside 64 bytes
@@ -175,7 +176,7 @@ cdef bint parse(object state, StatePlan plan, object nanos, object dat, const ui
     if not ignore_counter and s.sig_type == COUNTER:
       if tmp is None:
         tmp = tmp_c
-      if not update_counter(state, tmp, s.size):
+      if not update_counter(state, tmp, s.max_counter):
         counter_failed = True
 
     if have_c and s.fast_value:
@@ -209,10 +210,10 @@ cdef bint parse(object state, StatePlan plan, object nanos, object dat, const ui
   return True
 
 
-cdef inline bint update_counter(object state, object cur_count, int cnt_size) except -1:
+cdef inline bint update_counter(object state, object cur_count, object max_counter) except -1:
   # parser.MessageState.update_counter (MAX_BAD_COUNTER = 5)
   cdef object counter_fail = state.counter_fail
-  if ((state.counter + 1) & (((<object>1) << cnt_size) - 1)) != cur_count:
+  if (state.counter + 1) % (max_counter + 1) != cur_count:
     counter_fail = min(counter_fail + 1, 5)
     state.counter_fail = counter_fail
   elif counter_fail > 0:
@@ -425,7 +426,7 @@ def pack(packer, address, values):
     if address not in counters:
       counters[address] = 0
     set_value(dat, plan.counter_plan, counters[address])
-    counters[address] = (counters[address] + 1) % ((<object>1) << plan.counter_sig.size)
+    counters[address] = (counters[address] + 1) % (plan.counter_sig.max_counter + 1)
   if plan.checksum_sig is not None and plan.checksum_sig.calc_checksum:
     if plan.checksum_plan.hkg:
       checksum = hkg_crc(<const uint8_t*>PyByteArray_AS_STRING(dat), PyByteArray_GET_SIZE(dat), <uint64_t>address)
