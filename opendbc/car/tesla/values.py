@@ -48,7 +48,7 @@ class TeslaFlags(IntFlag):
   # Gen2 bus layout observed in the fingerprint: DAS_status is sent as 0x399 instead of 0x39b,
   # UI_warning (0x311) is absent and DAS_settings is read from the party bus.
   GEN2_LAYOUT = 16
-  # Vehicle CAN is connected on bus 1 and carries the front lighting message used for turn signals.
+  # Vehicle CAN is connected on bus 1 (VCFRONT_lighting 0x3F5 seen): turn signals and door latches are read from it.
   GEN2_VEHICLE_BUS = 32
 
   # deprecated flags
@@ -151,13 +151,14 @@ GEN2_REQUIRED_MSGS: dict[int, tuple[int, ...]] = {
     0x118,  # DI_systemStatus: gear, accelerator
     0x145,  # ESP_status: brake
     0x155,  # ESP_B: standstill, 2nd speed
-    0x1E5,  # VehicleStatus: doors
     0x257,  # DI_speed
     0x286,  # DI_state: cruise, autopark
     0x293,  # DAS_settings: stock Autosteer setting
     0x370,  # EPAS3S_sysStatus: steering angle, hands on, EPS status
   ),
   CANBUS.vehicle: (
+    0x102,  # VCLEFT_doorStatus: left door latches
+    0x103,  # VCRIGHT_doorStatus: right door and trunk latches
     0x3F5,  # VCFRONT_lighting: turn signals
   ),
   CANBUS.autopilot_party: (
@@ -167,6 +168,22 @@ GEN2_REQUIRED_MSGS: dict[int, tuple[int, ...]] = {
     0x488,  # DAS_steeringControl: stock LKAS
   ),
 }
+
+# Gen2 doors: latch states on vehicle CAN (bus 1). A door counts as closed only in LATCH_CLOSED (2), every other value
+# (SNA, OPENED, CLOSING, OPENING, AJAR, TIMEOUT, DEFAULT, FAULT) reads as open. The front frunk has no latch here.
+# VehicleStatus (0x1E5) bit 18 is not used for doors: on the target vehicle it stayed 0 with all doors closed
+# (11/29 logs, and the first 6.8 s of the 11/30 drive).
+GEN2_DOOR_LATCHES: tuple[tuple[str, str], ...] = (
+  ("VCLEFT_doorStatus", "VCLEFT_frontLatchStatus"),
+  ("VCLEFT_doorStatus", "VCLEFT_rearLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_frontLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_rearLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_trunkLatchStatus"),
+)
+DOOR_LATCH_CLOSED = 2
+
+# DI_vehicleSpeed raw 4095 is "SNA" (tesla_model3_party.dbc VAL_ 599) and decodes to 4095 * 0.08 - 40 = 287.6 km/h
+DI_SPEED_SNA_KPH = 4095 * 0.08 - 40
 
 DBC = CAR.create_dbc_map()
 

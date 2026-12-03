@@ -37,7 +37,11 @@ class CarInterface(CarInterfaceBase):
       # Identify the vehicle while its CAN layout and control paths are being validated.
       ret.dashcamOnly = True
       ret.radarUnavailable = True
-      if gen2_layout:
+
+      # The Gen2 layout has only been measured on TESLA_MODEL_Y_HW45 (Model Y, EPS Y4OC003.11.2, 11/29 and 11/30 logs).
+      # Any other passive platform keeps the plain receive-only configuration, even when its CAN looks the same.
+      gen2_platform = gen2_layout and candidate == CAR.TESLA_MODEL_Y_HW45
+      if gen2_platform:
         ret.flags |= TeslaFlags.GEN2_LAYOUT.value
         if 0x3F5 in fingerprint[CANBUS.vehicle]:
           ret.flags |= TeslaFlags.GEN2_VEHICLE_BUS.value
@@ -45,7 +49,7 @@ class CarInterface(CarInterfaceBase):
       # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
       # dashcamOnly until the configuration is validated on a target vehicle, which keeps the
       # panda in noOutput. Longitudinal control is not offered in this stage.
-      if not gen2_layout or gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint):
+      if not gen2_platform or gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint):
         ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
         return ret
 

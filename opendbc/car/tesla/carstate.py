@@ -3,7 +3,30 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.tesla.values import DBC, CANBUS, GEAR_MAP, STEER_THRESHOLD, TeslaFlags
+from opendbc.car.tesla.values import (DBC, CANBUS, CAR, DI_SPEED_SNA_KPH, DOOR_LATCH_CLOSED, GEAR_MAP, GEN2_DOOR_LATCHES,
+                                      STEER_THRESHOLD, TeslaFlags)
+
+
+class VehicleBusParser(CANParser):
+  """Gen2 vehicle CAN (bus 1) carries body signals only: door latches and turn signals.
+
+  Its validity is kept out of carState.canValid and canTimeout, so a gap on this bus does not invalidate the steering,
+  speed, brake and cruise inputs on buses 0 and 2. CarState reads body_valid (the normal CANParser validity) and
+  reports the bus 1 signals in their safe state while it is False: doors open and no turn signal.
+  """
+
+  @property
+  def can_valid(self) -> bool:
+    return True
+
+  @property
+  def bus_timeout(self) -> bool:
+    return False
+
+  @property
+  def body_valid(self) -> bool:
+    return super().can_valid
+
 
 class CarState(CarStateBase):
   def __init__(self, CP):
@@ -17,6 +40,11 @@ class CarState(CarStateBase):
 
     self.hands_on_level = 0
     self.das_control = None
+
+    # TESLA_MODEL_Y_HW45 sends DI_vehicleSpeed raw 4095 (SNA) for a few frames when it powers down in P (11/29 and 11/30
+    # logs). Other platforms keep reading the raw value as before.
+    self.filter_speed_sna = CP.carFingerprint == CAR.TESLA_MODEL_Y_HW45
+    self.di_speed_valid = 0.0  # km/h, last DI_vehicleSpeed that was not SNA
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
@@ -33,7 +61,15 @@ class CarState(CarStateBase):
     ret = structs.CarState()
 
     # Vehicle speed
-    ret.vEgoRaw = cp_party.vl["DI_speed"]["DI_vehicleSpeed"] * CV.KPH_TO_MS
+    di_speed = cp_party.vl["DI_speed"]["DI_vehicleSpeed"]
+    if self.filter_speed_sna:
+      # SNA would read as 287.6 km/h: keep the last valid value instead. Panda reads the raw value itself and its
+      # DI/ESP speed mismatch check is unchanged.
+      if abs(di_speed - DI_SPEED_SNA_KPH) < 0.04:
+        di_speed = self.di_speed_valid
+      else:
+        self.di_speed_valid = di_speed
+    ret.vEgoRaw = di_speed * CV.KPH_TO_MS
     ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
 
     # Gas pedal
@@ -85,15 +121,21 @@ class CarState(CarStateBase):
 
     if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
       # Gen2 layout has no UI_warning (0x311) and sends DAS_status as 0x399
-      ret.doorOpen = cp_party.vl["VehicleStatus"]["allDoorsClosed"] != 1
-
       ret.leftBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearLeft"] != 0
       ret.rightBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearRight"] != 0
 
+      # Doors and turn signals come from vehicle CAN (bus 1). Without that bus, or while it is not valid, the doors
+      # read as open and no turn signal is reported, so a missing source never reads as closed.
+      ret.doorOpen = True
       if self.CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
-        lighting = can_parsers[Bus.adas].vl["ID3F5VCFRONT_lighting"]
-        ret.leftBlinker = lighting["VCFRONT_indicatorLeftRequest"] != 0
-        ret.rightBlinker = lighting["VCFRONT_indicatorRightRequest"] != 0
+        cp_vehicle = can_parsers[Bus.adas]
+        latches = [cp_vehicle.vl[msg][sig] for msg, sig in GEN2_DOOR_LATCHES]
+        lighting = cp_vehicle.vl["ID3F5VCFRONT_lighting"]
+        # read after the messages above are registered with the parser
+        if cp_vehicle.body_valid:
+          ret.doorOpen = any(latch != DOOR_LATCH_CLOSED for latch in latches)
+          ret.leftBlinker = lighting["VCFRONT_indicatorLeftRequest"] != 0
+          ret.rightBlinker = lighting["VCFRONT_indicatorRightRequest"] != 0
 
       # No buckle source has been validated per seat (driver and front passenger, LHD and RHD) for this
       # layout. Report the driver belt as unlatched so a missing or unverified source never reads as latched.
@@ -140,5 +182,5 @@ class CarState(CarStateBase):
       Bus.ap_party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.autopilot_party)
     }
     if CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
-      parsers[Bus.adas] = CANParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
+      parsers[Bus.adas] = VehicleBusParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
     return parsers

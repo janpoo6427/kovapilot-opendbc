@@ -4,16 +4,23 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.can.dbc import DBC as DBCFile
-from opendbc.car import Bus, gen_empty_fingerprint
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.structs import CarParams
 from opendbc.car.tesla.carcontroller import get_safety_CP
-from opendbc.car.tesla.carstate import CarState
+from opendbc.car.tesla.carstate import VehicleBusParser
 from opendbc.car.tesla.interface import CarInterface
-from opendbc.car.tesla.values import CANBUS, CAR, DBC, GEN2_REQUIRED_MSGS, TeslaFlags, TeslaSafetyFlags
+from opendbc.car.tesla.values import (CANBUS, CAR, DI_SPEED_SNA_KPH, GEN2_DOOR_LATCHES, GEN2_REQUIRED_MSGS, TeslaFlags,
+                                      TeslaSafetyFlags)
 
 Ecu = CarParams.Ecu
+SafetyModel = CarParams.SafetyModel
 SAFETY_HEADER = pathlib.Path(__file__).parents[3] / "safety" / "modes" / "tesla.h"
+REGULAR_PLATFORMS = (CAR.TESLA_MODEL_3, CAR.TESLA_MODEL_Y, CAR.TESLA_MODEL_X)
+VEHICLE_BUS_MSGS = ("VCLEFT_doorStatus", "VCRIGHT_doorStatus", "ID3F5VCFRONT_lighting")
+CLOSED_DOORS = {"VCLEFT_doorStatus": {"VCLEFT_frontLatchStatus": 2, "VCLEFT_rearLatchStatus": 2},
+                "VCRIGHT_doorStatus": {"VCRIGHT_frontLatchStatus": 2, "VCRIGHT_rearLatchStatus": 2, "VCRIGHT_trunkLatchStatus": 2}}
 
 
 def gen2_fingerprint():
@@ -25,8 +32,28 @@ def gen2_fingerprint():
   return fingerprint
 
 
+def gen1_fingerprint():
+  # existing layout: UI_warning (0x311) on the party bus, DAS_status (0x39b) and DAS_settings (0x293) on the autopilot party bus
+  fingerprint = gen_empty_fingerprint()
+  for addr in (0x118, 0x145, 0x155, 0x257, 0x286, 0x370):
+    fingerprint[CANBUS.party][addr] = 8
+  fingerprint[CANBUS.party][0x311] = 7
+  for addr in (0x129, 0x293, 0x2B9, 0x39B, 0x489):
+    fingerprint[CANBUS.autopilot_party][addr] = 8
+  fingerprint[CANBUS.autopilot_party][0x488] = 4
+  return fingerprint
+
+
 def get_params(candidate, fingerprint, alpha_long=False):
   return CarInterface.get_params(candidate, fingerprint, [], alpha_long, False, False)
+
+
+def merge(*dicts):
+  ret: dict[str, dict] = {}
+  for d in dicts:
+    for msg, sigs in d.items():
+      ret.setdefault(msg, {}).update(sigs)
+  return ret
 
 
 class TestTeslaGen2Layout(unittest.TestCase):
@@ -64,7 +91,7 @@ class TestTeslaGen2Layout(unittest.TestCase):
         self.assertTrue(CP.pcmCruise)
         self.assertEqual(CP.steerControlType, CarParams.SteerControlType.angle)
         self.assertEqual(len(CP.safetyConfigs), 1)
-        self.assertEqual(CP.safetyConfigs[0].safetyModel, CarParams.SafetyModel.tesla)
+        self.assertEqual(CP.safetyConfigs[0].safetyModel, SafetyModel.tesla)
         self.assertEqual(CP.safetyConfigs[0].safetyParam, TeslaSafetyFlags.GEN2_LAYOUT)
 
   def test_incomplete_gen2_layout_stays_no_output(self):
@@ -84,16 +111,27 @@ class TestTeslaGen2Layout(unittest.TestCase):
         CP = get_params(CAR.TESLA_MODEL_Y_HW45, fingerprint)
         self.assertTrue(CP.dashcamOnly)
         self.assertFalse(CP.alphaLongitudinalAvailable)
-        self.assertEqual([c.safetyModel for c in CP.safetyConfigs], [CarParams.SafetyModel.noOutput])
+        self.assertEqual([c.safetyModel for c in CP.safetyConfigs], [SafetyModel.noOutput])
         gen2_layout = not add and (bus, addr) != (CANBUS.autopilot_party, 0x399)
         self.assertEqual(bool(CP.flags & TeslaFlags.GEN2_LAYOUT), gen2_layout)
         self.assertEqual(bool(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS), gen2_layout and (bus, addr) != (CANBUS.vehicle, 0x3F5))
 
+  def test_doors_are_required_from_vehicle_bus(self):
+    # doors are read from the latch messages on vehicle CAN, VehicleStatus (0x1E5) is not used
+    assert 0x102 in GEN2_REQUIRED_MSGS[CANBUS.vehicle]
+    assert 0x103 in GEN2_REQUIRED_MSGS[CANBUS.vehicle]
+    self.assertNotIn(0x1E5, GEN2_REQUIRED_MSGS[CANBUS.party])
+
   def test_gen2_layout_on_regular_platform_is_read_only(self):
-    CP = get_params(CAR.TESLA_MODEL_Y, gen2_fingerprint())
-    self.assertTrue(CP.dashcamOnly)
-    self.assertFalse(CP.flags & TeslaFlags.GEN2_LAYOUT)
-    self.assertEqual(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.GEN2_LAYOUT, 0)
+    # Other Tesla platforms never get the Gen2 flags or panda param, even with the same CAN, bus 1 included
+    for platform in REGULAR_PLATFORMS:
+      for alpha_long in (False, True):
+        with self.subTest(platform=platform, alpha_long=alpha_long):
+          CP = get_params(platform, gen2_fingerprint(), alpha_long)
+          self.assertTrue(CP.dashcamOnly)
+          self.assertFalse(CP.flags & (TeslaFlags.GEN2_LAYOUT | TeslaFlags.GEN2_VEHICLE_BUS))
+          self.assertEqual(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.GEN2_LAYOUT, 0)
+          self.assertNotIn(Bus.adas, CarInterface.CarState.get_can_parsers(CP))
 
     # Existing layout with UI_warning is unchanged
     fingerprint = gen2_fingerprint()
@@ -101,6 +139,39 @@ class TestTeslaGen2Layout(unittest.TestCase):
     CP = get_params(CAR.TESLA_MODEL_Y, fingerprint)
     self.assertFalse(CP.dashcamOnly)
     self.assertEqual(CP.safetyConfigs[0].safetyParam, 0)
+
+  def test_gen2_only_on_hw45_among_passive_platforms(self):
+    # A passive platform other than TESLA_MODEL_Y_HW45 keeps the plain receive-only configuration
+    ret = CarInterface.get_std_params(CAR.TESLA_MODEL_Y)
+    ret.flags = int(TeslaFlags.PASSIVE_ONLY)
+    CP = CarInterface._get_params(ret, CAR.TESLA_MODEL_Y, gen2_fingerprint(), [], False, False, False)
+    self.assertTrue(CP.dashcamOnly)
+    self.assertEqual(CP.flags, TeslaFlags.PASSIVE_ONLY)
+    self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.noOutput, 0)])
+
+  def test_regular_platform_params_unchanged(self):
+    # Pinned to the values before the Gen2 layout was added (opendbc f3faa2b3) for the existing layout
+    expected = {
+      CAR.TESLA_MODEL_3: (False, 2.875),
+      CAR.TESLA_MODEL_Y: (False, 2.890),
+      CAR.TESLA_MODEL_X: (True, 2.960),  # dashcam only, pending find invalidLkasSetting signal
+    }
+    for platform, (dashcam, wheelbase) in expected.items():
+      for alpha_long in (False, True):
+        with self.subTest(platform=platform, alpha_long=alpha_long):
+          CP = get_params(platform, gen1_fingerprint(), alpha_long)
+          self.assertEqual(CP.dashcamOnly, dashcam)
+          self.assertEqual(CP.flags, 0)
+          self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.tesla, int(alpha_long))])
+          self.assertEqual(CP.openpilotLongitudinalControl, alpha_long)
+          self.assertTrue(CP.alphaLongitudinalAvailable)
+          self.assertTrue(CP.radarUnavailable)
+          self.assertAlmostEqual(CP.steerLimitTimer, 0.4, places=5)
+          self.assertAlmostEqual(CP.steerActuatorDelay, 0.1, places=5)
+          self.assertTrue(CP.steerAtStandstill)
+          self.assertAlmostEqual(CP.wheelbase, wheelbase, places=3)
+          self.assertEqual(CP.steerRatio, 12.0)
+          self.assertNotIn(Bus.adas, CarInterface.CarState.get_can_parsers(CP))
 
   def test_model_y_and_model_y_l_are_separate(self):
     # HW45 uses the regular Model Y specs and the lateral limits that panda enforces
@@ -116,25 +187,22 @@ class TestTeslaGen2Layout(unittest.TestCase):
         self.assertEqual(matches, set())
 
 
-class TestTeslaGen2CarState(unittest.TestCase):
-  def setUp(self):
-    self.CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint())
-    self.CS = CarState(self.CP)
-    self.parsers = CarState.get_can_parsers(self.CP)
-    self.CS.update(self.parsers)  # registers the messages the parser reads
-    self.packers = {Bus.party: CANPacker(DBC[self.CP.carFingerprint][Bus.party]),
-                    Bus.ap_party: CANPacker(DBC[self.CP.carFingerprint][Bus.party]),
-                    Bus.adas: CANPacker(DBC[self.CP.carFingerprint][Bus.adas])}
-    self.dbcs = {Bus.party: DBCFile(DBC[self.CP.carFingerprint][Bus.party]),
-                 Bus.ap_party: DBCFile(DBC[self.CP.carFingerprint][Bus.party]),
-                 Bus.adas: DBCFile(DBC[self.CP.carFingerprint][Bus.adas])}
+class CanHarness:
+  """Feeds packed frames for every message CarState reads through CarInterface.update, 50 Hz."""
+
+  def __init__(self, CP):
+    self.CI = CarInterface(CP)
+    self.parsers = self.CI.can_parsers
+    self.CI.update([])  # registers the messages CarState reads
+    self.packers = {key: CANPacker(parser.dbc_name) for key, parser in self.parsers.items()}
+    self.dbcs = {key: DBCFile(parser.dbc_name) for key, parser in self.parsers.items()}
     self.frame = 0
     self.t = 0
-    self.can_valid = {}
 
-  def _step(self, values, skip=()):
+  def step(self, values=None, skip=()) -> structs.CarState:
+    values = values or {}
+    frames = []
     for key, parser in self.parsers.items():
-      frames = []
       for state in parser.message_states.values():
         if state.name in skip:
           continue
@@ -142,57 +210,145 @@ class TestTeslaGen2CarState(unittest.TestCase):
         for sig in self.dbcs[key].name_to_msg[state.name].sigs.values():
           if sig.name.endswith("Counter"):
             msg_values[sig.name] = self.frame % (1 << sig.size)
-        frames.append(self.packers[key].make_can_msg(state.name, parser.bus, msg_values))
-      parser.update([(self.t, frames)])
-      self.can_valid[key] = parser.can_valid  # evaluated every frame, as the car interface does
+        frames.append(CanData(*self.packers[key].make_can_msg(state.name, parser.bus, msg_values)))
     self.frame += 1
     self.t += 20_000_000  # 50 Hz
-    return self.CS.update(self.parsers)
+    return self.CI.update([(self.t, frames)])
+
+  def run(self, n, values=None, skip=()) -> structs.CarState:
+    ret = None
+    for _ in range(n):
+      ret = self.step(values, skip)
+    assert ret is not None
+    return ret
+
+
+class TestTeslaGen2CarState(unittest.TestCase):
+  def setUp(self):
+    self.CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint())
+    self.h = CanHarness(self.CP)
+    self.parsers = self.h.parsers
+
+  def vehicle_parser(self) -> VehicleBusParser:
+    parser = self.parsers[Bus.adas]
+    assert isinstance(parser, VehicleBusParser)
+    return parser
 
   def test_reads_gen2_messages(self):
     assert Bus.adas in self.parsers
+    self.assertIsInstance(self.parsers[Bus.adas], VehicleBusParser)
     self.assertEqual(self.parsers[Bus.adas].bus, CANBUS.vehicle)
-    values = {"VehicleStatus": {"allDoorsClosed": 1},
-              "DAS_statusGen2": {"DAS_blindSpotRearLeft": 1},
-              "ID3F5VCFRONT_lighting": {"VCFRONT_indicatorLeftRequest": 2},
-              "DAS_settings": {"DAS_autosteerEnabled": 0},
-              "DI_systemStatus": {"DI_gear": 4}}
-    for _ in range(150):
-      ret = self._step(values)
-    self.assertEqual(set(self.can_valid), set(self.parsers))
-    self.assertTrue(all(self.can_valid.values()))
+    values = merge(CLOSED_DOORS,
+                   {"DAS_statusGen2": {"DAS_blindSpotRearLeft": 1},
+                    "ID3F5VCFRONT_lighting": {"VCFRONT_indicatorLeftRequest": 2},
+                    "DAS_settings": {"DAS_autosteerEnabled": 0},
+                    "DI_systemStatus": {"DI_gear": 4}})
+    ret = self.h.run(150, values)
+    self.assertTrue(ret.canValid)
+    self.assertFalse(ret.canTimeout)
     self.assertNotIn(0x311, self.parsers[Bus.party].addresses)   # UI_warning
+    self.assertNotIn(0x1E5, self.parsers[Bus.party].addresses)   # VehicleStatus bit 18 is not a door signal
     self.assertNotIn(0x39B, self.parsers[Bus.ap_party].addresses)  # DAS_status
     self.assertNotIn(0x293, self.parsers[Bus.ap_party].addresses)  # DAS_settings is read on the party bus
     assert 0x293 in self.parsers[Bus.party].addresses
+    self.assertEqual(self.parsers[Bus.adas].addresses, {0x102, 0x103, 0x3F5})
     self.assertFalse(ret.doorOpen)
     self.assertTrue(ret.leftBlindspot)
     self.assertFalse(ret.rightBlindspot)
     self.assertTrue(ret.leftBlinker)
     self.assertFalse(ret.rightBlinker)
     self.assertFalse(ret.invalidLkasSetting)
+    self.assertEqual(ret.gearShifter, structs.CarState.GearShifter.drive)
     # No per-seat buckle source is validated: never reported as latched
     self.assertTrue(ret.seatbeltUnlatched)
 
-    values["VehicleStatus"] = {"allDoorsClosed": 0}
     values["DAS_settings"] = {"DAS_autosteerEnabled": 1}
-    ret = self._step(values)
-    self.assertTrue(ret.doorOpen)
+    ret = self.h.step(values)
     self.assertTrue(ret.invalidLkasSetting)
 
-  def test_stale_inputs_invalidate_can(self):
-    for name, key in (("VehicleStatus", Bus.party), ("DAS_settings", Bus.party),
-                      ("DAS_statusGen2", Bus.ap_party), ("ID3F5VCFRONT_lighting", Bus.adas)):
+  def test_any_latch_not_closed_is_open(self):
+    self.assertEqual(len(GEN2_DOOR_LATCHES), 5)  # front left, rear left, front right, rear right, trunk
+    ret = self.h.run(150, CLOSED_DOORS)
+    self.assertTrue(ret.canValid)
+    self.assertFalse(ret.doorOpen)
+    for msg, sig in GEN2_DOOR_LATCHES:
+      for latch in (0, 1, 3, 4, 5, 6, 7, 8):  # SNA, OPENED, CLOSING, OPENING, AJAR, TIMEOUT, DEFAULT, FAULT
+        with self.subTest(sig=sig, latch=latch):
+          ret = self.h.step(merge(CLOSED_DOORS, {msg: {sig: latch}}))
+          self.assertTrue(ret.doorOpen)
+          self.assertTrue(ret.canValid)
+          ret = self.h.step(CLOSED_DOORS)
+          self.assertFalse(ret.doorOpen)
+
+  def test_vehicle_bus_gap_keeps_can_valid(self):
+    values = merge(CLOSED_DOORS, {"ID3F5VCFRONT_lighting": {"VCFRONT_indicatorRightRequest": 1}})
+    ret = self.h.run(150, values)
+    self.assertTrue(ret.canValid)
+    self.assertFalse(ret.doorOpen)
+    self.assertTrue(ret.rightBlinker)
+    # the whole bus or any single body message stops: doors read open, no turn signal, the rest stays valid
+    for skip in (VEHICLE_BUS_MSGS,) + tuple((name,) for name in VEHICLE_BUS_MSGS):
+      with self.subTest(skip=skip):
+        ret = self.h.run(150, values, skip=skip)
+        self.assertFalse(self.vehicle_parser().body_valid)
+        self.assertTrue(ret.canValid)
+        self.assertFalse(ret.canTimeout)
+        self.assertTrue(ret.doorOpen)
+        self.assertFalse(ret.leftBlinker)
+        self.assertFalse(ret.rightBlinker)
+        # recovers as soon as the messages are back
+        ret = self.h.run(3, values)
+        self.assertTrue(self.vehicle_parser().body_valid)
+        self.assertFalse(ret.doorOpen)
+        self.assertTrue(ret.rightBlinker)
+
+  def test_stale_party_inputs_invalidate_can(self):
+    for name, key in (("DAS_settings", Bus.party), ("DI_speed", Bus.party), ("DAS_statusGen2", Bus.ap_party),
+                      ("DAS_steeringControl", Bus.ap_party)):
       with self.subTest(name=name):
         self.setUp()
-        for _ in range(150):
-          self._step({})
-        self.assertTrue(all(self.can_valid.values()))
-        for _ in range(150):
-          self._step({}, skip=(name,))
-        self.assertFalse(self.can_valid[key])
-        # the other buses are unaffected
-        self.assertTrue(all(v for k, v in self.can_valid.items() if k != key))
+        ret = self.h.run(150, CLOSED_DOORS)
+        self.assertTrue(ret.canValid)
+        ret = self.h.run(150, CLOSED_DOORS, skip=(name,))
+        self.assertFalse(self.parsers[key].can_valid)
+        self.assertFalse(ret.canValid)
+
+  def test_without_vehicle_bus_doors_read_open(self):
+    fingerprint = gen2_fingerprint()
+    for addr in GEN2_REQUIRED_MSGS[CANBUS.vehicle]:
+      del fingerprint[CANBUS.vehicle][addr]
+    CP = get_params(CAR.TESLA_MODEL_Y_HW45, fingerprint)
+    self.assertTrue(CP.flags & TeslaFlags.GEN2_LAYOUT)
+    self.assertFalse(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS)
+    h = CanHarness(CP)
+    self.assertNotIn(Bus.adas, h.parsers)
+    ret = h.run(150)
+    self.assertTrue(ret.canValid)
+    self.assertTrue(ret.doorOpen)
+    self.assertFalse(ret.leftBlinker)
+    self.assertFalse(ret.rightBlinker)
+
+  def test_di_speed_sna_keeps_last_valid_speed(self):
+    self.assertAlmostEqual(DI_SPEED_SNA_KPH, 287.6, places=6)
+    ret = self.h.run(100, merge(CLOSED_DOORS, {"DI_speed": {"DI_vehicleSpeed": 36.0}}))
+    self.assertAlmostEqual(ret.vEgoRaw, 10.0, places=2)
+    for _ in range(10):
+      ret = self.h.step(merge(CLOSED_DOORS, {"DI_speed": {"DI_vehicleSpeed": DI_SPEED_SNA_KPH}}))
+      self.assertAlmostEqual(ret.vEgoRaw, 10.0, places=2)
+      self.assertLess(ret.vEgo, 11.0)
+    ret = self.h.step(merge(CLOSED_DOORS, {"DI_speed": {"DI_vehicleSpeed": 18.0}}))
+    self.assertAlmostEqual(ret.vEgoRaw, 5.0, places=2)
+    # the highest valid value just below SNA is still read
+    ret = self.h.step(merge(CLOSED_DOORS, {"DI_speed": {"DI_vehicleSpeed": DI_SPEED_SNA_KPH - 0.08}}))
+    self.assertAlmostEqual(ret.vEgoRaw, (DI_SPEED_SNA_KPH - 0.08) / 3.6, places=2)
+
+  def test_regular_platform_speed_unchanged(self):
+    # existing platforms keep reading the raw DI_vehicleSpeed, SNA included
+    h = CanHarness(get_params(CAR.TESLA_MODEL_Y, gen1_fingerprint()))
+    ret = h.run(100, {"DI_speed": {"DI_vehicleSpeed": 36.0}})
+    self.assertAlmostEqual(ret.vEgoRaw, 10.0, places=2)
+    ret = h.step({"DI_speed": {"DI_vehicleSpeed": DI_SPEED_SNA_KPH}})
+    self.assertAlmostEqual(ret.vEgoRaw, DI_SPEED_SNA_KPH / 3.6, places=2)
 
 
 if __name__ == "__main__":
