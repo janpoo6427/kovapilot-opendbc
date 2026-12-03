@@ -673,8 +673,8 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
 // start) on the angle steering harness the stock camera's own cruise, lane change assist and HDA/LFA off texts never reach
 // the cluster, with or without control and a host copy: panda forwards every camera CCNC_0x161 with a listed value of its
 // text fields ALERTS_2 to ALERTS_5 written as 0 (hyundai_canfd_ccnc_texts_clear) and every camera ADRV_0x1ea with byte 25
-// bits 6-7 (the lane change assist OK prompt, kova_safety_1203) as 0 (hyundai_canfd_adrv_fwd_replace). Only 0 is written,
-// only over a listed value (DBC VAL_ 353):
+// bits 5-7 as 0 (bits 6-7 the lane change assist OK prompt, kova_safety_1203; bit 5 with ALERTS_3 19 conditions not met,
+// kova_advmsg3_1203; hyundai_canfd_adrv_fwd_replace). Only 0 is written, only over a listed value (DBC VAL_ 353):
 //   ALERTS_2: 3 LFA deactivated, 4 HDA deactivated, 6 press OK to enable lane change assist
 //   ALERTS_3: 1 and 3 adjusting to the posted speed limit, 2 and 4 set speed changed, 7 to 10 distance 1 to 4, 19 conditions
 //             not met, 20 to 25, 27 and 28 lane change assist not available (lanes not detected, curve too sharp, lane too
@@ -688,7 +688,8 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
 // bit and frame, the counter and the number of frames stay stock; the checksum is redone. The host copy clears the same list
 // (opendbc/car/hyundai/hyundaicanfd.py CCNC_ADAS_TEXTS, test_hyundai_canfd.py checks both are equal). rlogs 000007cf, 000007cb
 // and 000007c8: ALERTS_2 6 37 times (ADRV_0x1ea byte 25 0xC0 in exactly those frames), ALERTS_3 8, 9 and 10 33 times, 19 4
-// times (about 0.1 s after the turn signal came on), ALERTS_5 3 twice, none of them with a sound. Without openpilot
+// times (about 0.1 s after the turn signal came on; ADRV_0x1ea byte 25 bit 5 on and off with it all 4 times and at no other
+// time), ALERTS_5 3 twice, none of them with a sound. Without openpilot
 // longitudinal nothing here changes (as in 0980ac4e). Only called on the angle steering harness (hyundai_canfd_ccnc_display_only,
 // hyundai_canfd_ccnc_fwd_replace and hyundai_canfd_adrv_fwd_replace check hyundai_canfd_angle_steering first).
 static bool hyundai_canfd_adas_texts_clear_enabled(void) {
@@ -923,6 +924,11 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
 // kova_lcflag_1203) only while openpilot steered with the session flag CANFD_LC_PROMPT_CLEAR, which is gone. Every other bit
 // of byte 25 and of the frame stays stock, a frame without those bits goes out unchanged; without openpilot longitudinal
 // byte 25 always stays stock (as in 0980ac4e).
+// KOVA kova_advmsg3_1203 (janpoo 12/03 14:44 'clear it too', plan 1 A): byte 25 bit 5 goes with bits 6-7, under the same
+// condition (openpilot longitudinal, with or without control and a host copy). The camera sets it exactly while the cluster
+// shows CCNC_0x161 ALERTS_3 19 'conditions not met' (rlogs 000007cf and 000007cb: on with it 4 of 4 times and off with it 4
+// of 4 times, 320 frames, never at another time; kova_advmsg_1203, kova_cond19_1203), so it may draw that text on the
+// cluster like bits 6-7 draw the OK prompt (expected, not checked on the car). Bits 0-4 of byte 25 stay stock.
 static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool host_fresh = safety.hyundai_ccnc_host_seen &&
@@ -935,8 +941,8 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
       out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
       replaced = true;
     }
-    if (hyundai_canfd_adas_texts_clear_enabled() && ((msg->data[25] & 0xC0U) != 0U)) {
-      out.data[25] = (uint8_t)(msg->data[25] & 0x3FU);
+    if (hyundai_canfd_adas_texts_clear_enabled() && ((msg->data[25] & 0xE0U) != 0U)) {
+      out.data[25] = (uint8_t)(msg->data[25] & 0x1FU);
       replaced = true;
     }
     if (replaced) {

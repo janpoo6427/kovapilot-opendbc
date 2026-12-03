@@ -1386,8 +1386,9 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       self.assertEqual((ccnc[12] >> 4) | ((ccnc[13] & 1) << 4), raw)
 
   def test_adrv_stock_without_control_or_copy(self):
-    # byte 25 without the OK prompt bits 6-7 here (kova_advmsg_1203: those go 0 with openpilot longitudinal, test_adrv_ok_prompt_*)
-    b25 = 0x28
+    # byte 25 without the cleared bits 5-7 here (kova_advmsg_1203: bits 6-7, kova_advmsg3_1203: bit 5 go 0 with openpilot
+    # longitudinal, test_adrv_ok_prompt_* and test_adrv_conditions_bit5_*); 0x28 before kova_advmsg3_1203, whose bit 5 now goes 0
+    b25 = 0x08
     t = self.CCNC_PERIOD_US
     # no copy yet
     self.safety.set_controls_allowed(True)
@@ -1429,6 +1430,8 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   # kova_advmsg_1203 (janpoo 12/03 10:52 plan A): panda clears these two bits with openpilot longitudinal
   # (HyundaiSafetyFlags.LONG), with or without control and a host copy; without it byte 25 stays stock (as in 0980ac4e).
   # The session flag CANFD_LC_PROMPT_CLEAR (kova_lcflag_1203, only while steering) is gone.
+  # kova_advmsg3_1203 (janpoo 12/03 14:44 'clear it too', plan 1 A): bit 5 of byte 25 goes 0 with them (test_adrv_conditions_bit5_*),
+  # so the expected byte 25 here keeps bits 0-4 only (0x3F before).
 
   ADRV_OK_PROMPT_BITS = 0xC0
   ADRV_BYTE25_CASES = (0x00, 0xC0, 0x80, 0x40, 0xFF, 0x3F, 0xE5, 0x15)
@@ -1438,7 +1441,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     return bool(self.safety.get_current_safety_param() & HyundaiSafetyFlags.LONG)
 
   def _expected_byte25(self, stock25):
-    return stock25 & 0x3F if self._adas_texts_cleared() else stock25
+    return stock25 & 0x1F if self._adas_texts_cleared() else stock25
 
   def _set_longitudinal(self, on):
     """A new session (as card at the start) with HyundaiSafetyFlags.LONG on or off; other flags as before."""
@@ -1449,7 +1452,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     self.assertEqual(self._adas_texts_cleared(), on)
 
   def _assert_adrv_out(self, dat, stock, replaced, curvature=None):
-    """The forwarded ADRV_0x1ea: byte 25 bits 6-7 0 with openpilot longitudinal, byte 26 bits 0-4 the copy's curvature
+    """The forwarded ADRV_0x1ea: byte 25 bits 5-7 0 with openpilot longitudinal, byte 26 bits 0-4 the copy's curvature
     (or stock), every other bit and the counter stock, the checksum valid; a frame with nothing to change goes out
     unchanged."""
     expected = bytearray(stock)
@@ -1468,14 +1471,14 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     return t + self.CCNC_HOST_DELAY_US
 
   def test_adrv_ok_prompt_while_steering(self):
-    # steering with a fresh copy: the curvature is put in as before, and with openpilot longitudinal byte 25 bits 6-7 go 0;
-    # the rest of byte 25, every other byte and the stock counter stay, the checksum is redone
+    # steering with a fresh copy: the curvature is put in as before, and with openpilot longitudinal byte 25 bits 6-7 (and bit 5,
+    # kova_advmsg3_1203) go 0; the rest of byte 25, every other byte and the stock counter stay, the checksum is redone
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
       dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
       self._assert_adrv_out(dat, stock, replaced, curvature=0x09)
-      self.assertEqual(dat[25], stock25 & 0x3F if self._adas_texts_cleared() else stock25, hex(stock25))
+      self.assertEqual(dat[25], stock25 & 0x1F if self._adas_texts_cleared() else stock25, hex(stock25))
 
   def test_adrv_ok_prompt_without_steering_command(self):
     # control but the last LFA_ALT command not active: the same (the curvature, byte 25 by openpilot longitudinal only)
@@ -1501,7 +1504,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
     t += self.CCNC_HOST_MAX_AGE_US
     for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=23):
       self._assert_adrv_out(*self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25))
-    # every byte 25 value: only bits 6-7 change
+    # every byte 25 value: only bits 5-7 change (bit 5 since kova_advmsg3_1203)
     for stock25 in range(256):
       dat, stock, replaced = self._adrv_frame(t + 40000, 33, 0x13, byte25=stock25)
       self._assert_adrv_out(dat, stock, replaced)
@@ -1531,6 +1534,92 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       out = libsafety_py.make_CANPacket(addr, 2, bytes(dat))
       self.safety.safety_fwd_replace(msg, out)
       self.assertEqual(out[0].data[25], self.ADRV_OK_PROMPT_BITS, hex(addr))
+
+  # *** kova_advmsg3_1203 (janpoo 12/03 14:44 'clear it too', plan 1 A): ADRV_0x1ea byte 25 bit 5 ***
+  # The camera sets it exactly while the cluster shows CCNC_0x161 ALERTS_3 19 'conditions not met' (rlogs 000007cf and 000007cb:
+  # on with it 4 of 4 times, off with it 4 of 4 times, never at another time). With openpilot longitudinal it goes 0 like bits 6-7,
+  # with or without control and a host copy; bits 0-4 of byte 25, every other byte, the stock counter and the forwarding (the
+  # number of frames) stay, the checksum is redone; without openpilot longitudinal byte 25 stays stock. Checked by number here
+  # (not with _expected_byte25).
+
+  ADRV_CONDITIONS_BIT = 0x20
+  ADRV_BIT5_CASES = (0x20, 0x21, 0x2A, 0x35, 0x3F, 0x1F, 0x00, 0x60, 0xA0, 0xE0, 0xFF)
+
+  def _assert_adrv_bit5(self, dat, stock, replaced, curvature=None):
+    on = bool(self.safety.get_current_safety_param() & HyundaiSafetyFlags.LONG)
+    self.assertEqual(dat[25], (stock[25] & 0x1F) if on else stock[25], hex(stock[25]))
+    self.assertEqual(dat[25] & self.ADRV_CONDITIONS_BIT, 0 if on else stock[25] & self.ADRV_CONDITIONS_BIT, hex(stock[25]))
+    self.assertEqual(dat[25] & 0x1F, stock[25] & 0x1F, hex(stock[25]))
+    self.assertEqual(dat[2:25], stock[2:25], hex(stock[25]))  # the stock counter (byte 2) and bytes 3 to 24
+    self.assertEqual(dat[26], stock[26] if curvature is None else (stock[26] & 0xE0) | curvature, hex(stock[25]))
+    self.assertEqual(dat[27:], stock[27:], hex(stock[25]))
+    self.assertEqual(replaced, curvature is not None or (on and (stock[25] & 0xE0) != 0), hex(stock[25]))
+    crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
+    self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF), hex(stock[25]))
+
+  def test_adrv_conditions_bit5_1203(self):
+    # no copy, steering with a fresh copy (the curvature put in as before), a fresh copy without control, a stale copy
+    t = 10 * self.CCNC_PERIOD_US
+    for counter, stock25 in enumerate(self.ADRV_BIT5_CASES, start=3):
+      self._assert_adrv_bit5(*self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25))
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(20 * self.CCNC_PERIOD_US, raw=9)
+    for n, stock25 in enumerate(self.ADRV_BIT5_CASES, start=1):
+      self._assert_adrv_bit5(*self._adrv_frame(t + 1000 * n, 20 + n, 0x13, byte25=stock25), curvature=0x09)
+    self.safety.set_controls_allowed(False)
+    for n, stock25 in enumerate(self.ADRV_BIT5_CASES, start=12):
+      self._assert_adrv_bit5(*self._adrv_frame(t + 1000 * n, 40 + n, 0x13, byte25=stock25))
+    self.safety.set_controls_allowed(True)
+    t += self.CCNC_HOST_MAX_AGE_US
+    for n, stock25 in enumerate(self.ADRV_BIT5_CASES, start=1):
+      self._assert_adrv_bit5(*self._adrv_frame(t + 1000 * n, 60 + n, 0x13, byte25=stock25))
+
+  def test_adrv_conditions_bit5_every_value_1203(self):
+    # every byte 25 value, over the test frame and over random other bytes: with openpilot longitudinal bits 5-7 go 0 and bits
+    # 0-4 stay, the frame is still forwarded (safety_fwd_hook 0); without it the frame goes out unchanged
+    rng = np.random.default_rng(0x5203)
+    t = 10 * self.CCNC_PERIOD_US
+    for stock25 in range(256):
+      t += 1000
+      self._assert_adrv_bit5(*self._adrv_frame(t, stock25, 0x13, byte25=stock25))
+      dat = bytearray(rng.integers(0, 256, 32, dtype=np.uint8).tobytes())
+      dat[25] = stock25
+      crc = hkg_can_fd_checksum(0x1EA, None, dat)
+      dat[0], dat[1] = crc & 0xFF, (crc >> 8) & 0xFF
+      self.safety.set_timer(t + 500)
+      self.assertEqual(self.safety.safety_fwd_hook(2, 0x1EA), 0)
+      msg = libsafety_py.make_CANPacket(0x1EA, 2, bytes(dat))
+      out = libsafety_py.make_CANPacket(0x1EA, 2, bytes(dat))
+      replaced = self.safety.safety_fwd_replace(msg, out)
+      self._assert_adrv_bit5(bytes(out[0].data[0:32]), bytes(dat), replaced)
+
+  def test_adrv_conditions_bit5_follows_longitudinal_1203(self):
+    # the setting (HyundaiSafetyFlags.LONG) comes with a new session (the next start): off, on, off
+    for on in (False, True, False):
+      self._set_longitudinal(on)
+      for counter, stock25 in enumerate((self.ADRV_CONDITIONS_BIT, self.ADRV_CONDITIONS_BIT | 0x0A), start=3):
+        dat, stock, replaced = self._adrv_frame(5 * self.CCNC_PERIOD_US + 1000 * counter, counter, 0x13, byte25=stock25)
+        self.assertEqual((dat[25], bool(replaced)), (stock25 & 0x1F, True) if on else (stock25, False), (on, hex(stock25)))
+        self._assert_adrv_bit5(dat, stock, replaced)
+
+  def test_adrv_conditions_bit5_no_host_copy_1203(self):
+    # there is no host ADRV_0x1ea on this harness (not in the TX lists, never a source for the forwarded frame): a host frame
+    # with only bit 5 cleared, or with byte 25 changed otherwise, is refused on every bus, with and without control, and the
+    # next camera frame goes out as without it
+    stock = self._adrv_stock(3, 0x13, byte25=self.ADRV_CONDITIONS_BIT | 0x0A)
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      for byte25 in (0x0A, 0x2A, 0x00, 0x1F, 0xEA, 0x6A):
+        host = bytearray(stock)
+        host[25] = byte25
+        crc = hkg_can_fd_checksum(0x1EA, None, host)
+        host[0], host[1] = crc & 0xFF, (crc >> 8) & 0xFF
+        for bus in (0, 1, 2):
+          pkt = libsafety_py.make_CANPacket(0x1EA, bus, bytes(host))
+          self.assertFalse(self._tx(pkt), (allowed, hex(byte25), bus))
+          self.assertFalse(self.safety.safety_fwd_replace_source(pkt), (allowed, hex(byte25), bus))
+    self.safety.set_controls_allowed(False)
+    self._assert_adrv_bit5(*self._adrv_frame(10 * self.CCNC_PERIOD_US, 4, 0x13, byte25=self.ADRV_CONDITIONS_BIT | 0x0A))
 
   # *** kova_advmsg_1203: the stock cruise, lane change assist and HDA/LFA off texts of CCNC_0x161 (ALERTS_2 to ALERTS_5) ***
   # with openpilot longitudinal panda writes a listed value (hyundaicanfd.CCNC_ADAS_TEXTS, the host clears the same list) as 0
@@ -4428,6 +4517,19 @@ class TestKeptHooksOtherModes(common.SafetyTestBase):
         out = libsafety_py.make_CANPacket(addr, 2, bytes(prompt))
         self.assertFalse(self.safety.safety_fwd_replace(msg, out), (param, hex(addr)))
         self.assertEqual(bytes(out[0].data[0:32]), bytes(prompt), (param, hex(addr)))
+
+  def test_adrv_conditions_bit5_not_replaced_without_angle_steering(self):
+    # kova_advmsg3_1203: nor ADRV_0x1ea byte 25 bit 5 (with ALERTS_3 19), also with openpilot longitudinal
+    for param in (HyundaiSafetyFlags.CAMERA_SCC, HyundaiSafetyFlags.CAMERA_SCC | HyundaiSafetyFlags.LONG, 0):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundaiCanfd, param)
+      self.safety.set_controls_allowed(True)
+      for byte25 in (0x20, 0x2A, 0xE0, 0xFF):
+        dat = bytearray(range(32))
+        dat[25] = byte25
+        msg = libsafety_py.make_CANPacket(0x1EA, 2, bytes(dat))
+        out = libsafety_py.make_CANPacket(0x1EA, 2, bytes(dat))
+        self.assertFalse(self.safety.safety_fwd_replace(msg, out), (param, hex(byte25)))
+        self.assertEqual(bytes(out[0].data[0:32]), bytes(dat), (param, hex(byte25)))
 
 
 if __name__ == "__main__":
