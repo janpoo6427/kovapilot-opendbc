@@ -511,6 +511,7 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steering;
   bool hyundai_canfd_spas_blinker;
+  bool hyundai_canfd_lc_prompt_clear;
 
   bool nissan_alt_eps;
 

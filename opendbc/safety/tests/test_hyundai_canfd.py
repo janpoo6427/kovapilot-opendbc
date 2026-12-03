@@ -1419,9 +1419,25 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   # *** kova_safety_1203: the stock 'press OK to enable lane change assist' prompt, ADRV_0x1ea byte 25 bits 6-7 ***
   # rlog 000007cf (2026-12-03): the camera sets byte 25 from 0 to 0xC0 exactly while the cluster shows the prompt; panda
   # clears these two bits while openpilot steers (lateral control, a fresh host copy, the last LFA_ALT command active)
+  # kova_lcflag_1203: and only with the session flag CANFD_LC_PROMPT_CLEAR (steering.lane_change_mode 2 automatic)
 
   ADRV_OK_PROMPT_BITS = 0xC0
   ADRV_BYTE25_CASES = (0x00, 0xC0, 0x80, 0x40, 0xFF, 0x3F, 0xE5, 0x15)
+
+  def _lc_prompt_flag(self, on):
+    """A new session (as card at the start) with the CANFD_LC_PROMPT_CLEAR flag on or off; other flags and the
+    alternative experience as before."""
+    flag = HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR.value
+    param = self.safety.get_current_safety_param()
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, (param | flag) if on else (param & ~flag))
+    self._after_safety_reset()
+    self.assertEqual(self.safety.get_current_safety_param() & flag, flag if on else 0)
+
+  def _lc_prompt_flag_set(self):
+    offset = libsafety_py.ffi.offsetof("SafetyCopy", "setup") + libsafety_py.ffi.offsetof("SafetySetup", "hyundai_canfd_lc_prompt_clear")
+    values = [bytes(common.state_buffer(name)[offset:offset + 1]) for name in ("safety_a", "safety_b")]
+    self.assertEqual(values[0], values[1])
+    return values[0] != b"\x00"
 
   def _adrv_copy_kept(self, t, counter=1, raw=9):
     self._ccnc_frame(t, counter)
@@ -1432,6 +1448,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   def test_adrv_ok_prompt_cleared_while_steering(self):
     # steering: only byte 25 bits 6-7 are cleared (and the curvature put in as before); the rest of byte 25, every other byte
     # and the stock counter stay, the checksum is redone
+    self._lc_prompt_flag(True)
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
@@ -1446,6 +1463,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
 
   def test_adrv_ok_prompt_kept_without_steering(self):
     # control but the last LFA_ALT command not active: the curvature as before, byte 25 stock
+    self._lc_prompt_flag(True)
     self.assertTrue(self._steer_active())
     self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
@@ -1463,6 +1481,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
 
   def test_adrv_ok_prompt_stock_without_control_or_fresh_copy(self):
     # the last command was active, but without control or without a fresh host copy the stock frame goes out unchanged
+    self._lc_prompt_flag(True)
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     self.safety.set_controls_allowed(False)
@@ -1477,6 +1496,7 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
 
   def test_adrv_ok_prompt_other_frames_unchanged(self):
     # the same bits in other frames and on other buses are not touched
+    self._lc_prompt_flag(True)
     self.assertTrue(self._steer_active())
     t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
     for bus in (0, 1):
@@ -1491,6 +1511,57 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
       out = libsafety_py.make_CANPacket(addr, 2, bytes(dat))
       self.safety.safety_fwd_replace(msg, out)
       self.assertEqual(out[0].data[25], self.ADRV_OK_PROMPT_BITS, hex(addr))
+
+  def test_adrv_ok_prompt_stock_with_setting_off(self):
+    # kova_lcflag_1203: without the flag (steering.lane_change_mode 0 or 1) byte 25 stays stock while openpilot steers;
+    # the curvature is put in as before
+    self._lc_prompt_flag(False)
+    self.assertFalse(self._lc_prompt_flag_set())
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    for counter, stock25 in enumerate(self.ADRV_BYTE25_CASES, start=3):
+      dat, stock, replaced = self._adrv_frame(t + 1000 * counter, counter, 0x13, byte25=stock25)
+      self.assertTrue(replaced, hex(stock25))
+      self.assertEqual(dat[25], stock25, hex(stock25))
+      self.assertEqual(dat[26], 0x09, hex(stock25))
+      self.assertEqual(dat[2:26] + dat[27:], stock[2:26] + stock[27:], hex(stock25))
+      crc = hkg_can_fd_checksum(0x1EA, None, bytearray(dat))
+      self.assertEqual((dat[0], dat[1]), (crc & 0xFF, (crc >> 8) & 0xFF), hex(stock25))
+    # the flag comes only with a new session (the next start): on, then off again
+    self._lc_prompt_flag(True)
+    self.assertTrue(self._lc_prompt_flag_set())
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(20 * self.CCNC_PERIOD_US, raw=9)
+    dat, _, replaced = self._adrv_frame(t + 1000, 40, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertTrue(replaced)
+    self.assertEqual(dat[25], 0)
+    self._lc_prompt_flag(False)
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(30 * self.CCNC_PERIOD_US, raw=9)
+    dat, _, replaced = self._adrv_frame(t + 1000, 41, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertTrue(replaced)
+    self.assertEqual(dat[25], self.ADRV_OK_PROMPT_BITS)
+
+  def test_adrv_ok_prompt_setting_off_without_control(self):
+    # without the flag and without control: the whole stock frame, as before
+    self._lc_prompt_flag(False)
+    self.assertTrue(self._steer_active())
+    t = self._adrv_copy_kept(10 * self.CCNC_PERIOD_US, raw=9)
+    self.safety.set_controls_allowed(False)
+    dat, stock, replaced = self._adrv_frame(t + 1000, 3, 0x13, byte25=self.ADRV_OK_PROMPT_BITS)
+    self.assertFalse(replaced)
+    self.assertEqual(dat, stock)
+
+  def test_adrv_ok_prompt_flag_angle_steering_only(self):
+    # kova_lcflag_1203: CANFD_LC_PROMPT_CLEAR is read only with angle steering
+    flag = HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR.value
+    for param in (HyundaiSafetyFlags.CANFD_LKA_STEER_MSG | HyundaiSafetyFlags.EV_GAS,
+                  HyundaiSafetyFlags.EV_GAS | HyundaiSafetyFlags.CAMERA_SCC):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, int(param) | flag)
+      self.assertEqual(self.safety.get_current_safety_param() & flag, flag)
+      self.assertFalse(self._lc_prompt_flag_set(), hex(int(param)))
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM | flag)
+    self.assertTrue(self._lc_prompt_flag_set())
 
   def test_ccnc_curvature_copy_needs_control(self):
     # without control a copy may not change the lane curvature (not a display bit): refused; with control it is taken

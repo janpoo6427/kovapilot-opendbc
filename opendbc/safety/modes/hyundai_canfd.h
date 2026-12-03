@@ -784,6 +784,9 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
 // 0xC0) exactly while the cluster shows that text (rlog 000007cf 2026-12-03, 4 segments: 9 of 9 starts, its 18 changes
 // all on and off), and the host CCNC_0x161 copy already sent that text as 0 (all 28 times in 16 segments), so these bits
 // are what is left of it (expected, not checked on the car). Every other bit of byte 25 and of the frame stays stock.
+// KOVA kova_lcflag_1203 (janpoo 12/03 09:35 'only with automatic lane change on'): and only with the session flag
+// HyundaiSafetyFlags.CANFD_LC_PROMPT_CLEAR, which kovapilot sets at the start (card) when steering.lane_change_mode is 2
+// (automatic). Without the flag byte 25 always stays stock; a setting change mid-drive applies from the next start.
 static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool host_fresh = safety.hyundai_ccnc_host_seen &&
@@ -794,7 +797,7 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
                                         ((uint8_t)(safety.hyundai_ccnc_host[13] & 0x01U) << 4U));
     CANPacket_t out = *to_send;
     out.data[26] = (uint8_t)((msg->data[26] & 0xE0U) | curvature);
-    if (safety.hyundai_angle_steer_active) {
+    if (safety_setup.hyundai_canfd_lc_prompt_clear && safety.hyundai_angle_steer_active) {
       out.data[25] = (uint8_t)(msg->data[25] & 0x3FU);
     }
     const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
@@ -1353,6 +1356,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
+  const uint16_t HYUNDAI_PARAM_CANFD_LC_PROMPT_CLEAR = 4096;
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -1431,6 +1435,9 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
   safety_setup.hyundai_canfd_spas_blinker = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS_BLINKER) && safety_setup.hyundai_camera_scc &&
                                              !safety_setup.hyundai_canfd_lka_steer_msg;
+  // the OK prompt bits are cleared only in the angle steering ADRV_0x1ea copy (hyundai_canfd_adrv_fwd_replace)
+  safety_setup.hyundai_canfd_lc_prompt_clear = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LC_PROMPT_CLEAR) &&
+                                               safety_setup.hyundai_canfd_angle_steering;
 
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||

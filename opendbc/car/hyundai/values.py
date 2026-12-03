@@ -80,6 +80,10 @@ class HyundaiSafetyFlags(IntFlag):
   # KOVA steering.auto_blinker: the turn signal request in SPAS1 0x165 / SPAS2 0x16A on the car bus right after the parking
   # ECU's own frame (safety/modes/hyundai_canfd.h, opendbc/car/hyundai/spas_blinker.py). Set per session by kovapilot.
   CANFD_SPAS_BLINKER = 2048
+  # KOVA kova_lcflag_1203 (janpoo 2026-12-03 09:35): panda clears the stock 'press OK to enable lane change assist' bits
+  # (ADRV_0x1ea byte 25 bits 6-7, safety/modes/hyundai_canfd.h) only with this flag, set per session by kovapilot when
+  # steering.lane_change_mode is 2 (automatic). Without it the prompt stays stock.
+  CANFD_LC_PROMPT_CLEAR = 4096
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
