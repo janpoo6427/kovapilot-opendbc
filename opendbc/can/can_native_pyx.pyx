@@ -307,8 +307,9 @@ cdef store(object state, object vl_addr, object vl_all_addr, object ts_addr):
 cdef class MsgPlan:
   cdef object msg
   cdef dict by_name  # name -> SigPlan
-  cdef object counter_sig, checksum_sig
-  cdef SigPlan counter_plan, checksum_plan
+  cdef object counter_sig
+  cdef SigPlan counter_plan
+  cdef list checksum_plans  # every signal with a checksum function, in DBC order (packer.py computes all of them)
   cdef Py_ssize_t nsigs
 
   def __init__(self, msg):
@@ -316,9 +317,8 @@ cdef class MsgPlan:
     self.by_name = {name: SigPlan(sig) for name, sig in msg.sigs.items()}
     self.nsigs = len(msg.sigs)
     self.counter_sig = next((s for s in msg.sigs.values() if s.type == COUNTER or s.name == "COUNTER"), None)
-    self.checksum_sig = next((s for s in msg.sigs.values() if s.type > COUNTER), None)
     self.counter_plan = SigPlan(self.counter_sig) if self.counter_sig is not None else None
-    self.checksum_plan = SigPlan(self.checksum_sig) if self.checksum_sig is not None else None
+    self.checksum_plans = [SigPlan(s) for s in msg.sigs.values() if s.calc_checksum]
 
 
 cdef set_value(bytearray msg, SigPlan s, object ival):
@@ -427,10 +427,11 @@ def pack(packer, address, values):
       counters[address] = 0
     set_value(dat, plan.counter_plan, counters[address])
     counters[address] = (counters[address] + 1) % (plan.counter_sig.max_counter + 1)
-  if plan.checksum_sig is not None and plan.checksum_sig.calc_checksum:
-    if plan.checksum_plan.hkg:
+  for p in plan.checksum_plans:
+    s = <SigPlan>p
+    if s.hkg:
       checksum = hkg_crc(<const uint8_t*>PyByteArray_AS_STRING(dat), PyByteArray_GET_SIZE(dat), <uint64_t>address)
     else:
-      checksum = plan.checksum_sig.calc_checksum(address, plan.checksum_sig, dat)
-    set_value(dat, plan.checksum_plan, checksum)
+      checksum = s.calc_checksum(address, s.sig, dat)
+    set_value(dat, s, checksum)
   return dat
