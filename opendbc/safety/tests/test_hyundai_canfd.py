@@ -529,6 +529,24 @@ class TestHyundaiCanfdLKASteeringEV(TestHyundaiCanfdBase):
   GAS_MSG = ("ACCELERATOR", "ACCELERATOR_PEDAL")
 
 
+class TestHyundaiCanfdLKASteeringHybrid(TestHyundaiCanfdLKASteeringEV):
+  # KOVA kova_k8prep_1204: the K8 hybrid (KIA_K8_HEV_1ST_GEN, LKA steering) runs every LKA steering test with the param its
+  # CarParams gives (LKA steering | HYBRID_GAS = 18): the gas pedal comes from ACCELERATOR_ALT (0x105).
+  # KOVA: K8 하이브리드(LKA 조향)는 CarParams가 주는 param 18(LKA | HYBRID_GAS)로 LKA 조향 시험을 다 돈다 — 가속 페달은 0x105.
+  SAFETY_PARAM = HyundaiSafetyFlags.CANFD_LKA_STEER_MSG | HyundaiSafetyFlags.HYBRID_GAS
+  GAS_MSG = ("ACCELERATOR_ALT", "ACCELERATOR_PEDAL")
+
+  def test_gas_only_from_accelerator_alt(self):
+    # the EV (0x35) and ICE (0x100) pedal frames do not count with HYBRID_GAS
+    self._rx(self._user_gas_msg(0))
+    self.assertFalse(self.safety.get_gas_pressed_prev())
+    for name, signal in (("ACCELERATOR", "ACCELERATOR_PEDAL"), ("ACCELERATOR_BRAKE_ALT", "ACCELERATOR_PEDAL_PRESSED")):
+      self._rx(self.packer.make_can_msg_safety(name, self.PT_BUS, {signal: 1}))
+      self.assertFalse(self.safety.get_gas_pressed_prev(), name)
+    self._rx(self._user_gas_msg(1))
+    self.assertTrue(self.safety.get_gas_pressed_prev())
+
+
 # TODO: Handle ICE and HEV configurations once we see cars that use the new messages
 class TestHyundaiCanfdLKASteeringAltEV(TestHyundaiCanfdBase):
 
