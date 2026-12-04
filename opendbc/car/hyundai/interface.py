@@ -47,6 +47,32 @@ COPY_TX_CAM_ADDRS = frozenset((0xEA, 0x1CF, 0x4A3))
 REJECTED_SRC_OFFSET = 192  # pandad marks a TX frame panda rejected with src = bus + 192
 
 
+def k8_hybrid_car_params(ret: structs.CarParams, cam_fingerprint) -> None:
+  """KOVA kova_k8prep_1204 (janpoo 2026-12-04 19:54, 19:57): the Kia K8 hybrid (KIA_K8_HEV_1ST_GEN, the car carrot
+  registers) differs from the other CAN-FD cars only in its CAN; the feature computation stays the same. Only this platform
+  is changed here, after every shared CAN-FD check (the angle steering path and its panda conditions are untouched).
+  - Stock cruise only (decision 1A): openpilot longitudinal is not offered. On this LKA steering car it would disable the
+    ADAS ECU (0x730), which also turns off the stock AEB/FCW.
+  - An angle steering K8 (the camera sends LFA_ALT 0xCB) that the CAN-FD angle steering profile does not take (it needs the
+    EV accelerator 0x35, panda's angle mode takes EV cars only): no control at all, dashcam only (decision 3A), until an
+    angle path is made for it. The torque path would send a torque command to an angle steering MDPS.
+
+  KOVA: K8 하이브리드(carrot 등록 차)는 다른 CAN-FD 차와 CAN만 다르고 기능 연산은 같다. 여기서는 이 플랫폼만, 공통 CAN-FD
+  판단이 다 끝난 뒤에 바꾼다(각도 조향 길·판다 각도 조건은 그대로).
+  - 순정 크루즈만(정할 것 1A): 콤마 종방향을 내놓지 않는다. 이 차(LKA 조향)에서는 ADAS ECU(0x730)를 꺼야 해 순정 긴급제동·
+    전방 경고도 같이 꺼진다.
+  - 카메라가 LFA_ALT(0xCB)를 보내는 각도 조향 K8인데 각도 프로필이 안 맞으면(EV 가속 페달 0x35가 있어야 함, 판다 각도 모드는
+    EV만): 그 길을 만들 때까지 조향·크루즈 모두 안 함(대시캠, 정할 것 3A). 토크 길은 각도 조향 MDPS에 토크 명령을 보낸다.
+  """
+  ret.alphaLongitudinalAvailable = False
+  ret.openpilotLongitudinalControl = False
+  ret.pcmCruise = True
+  ret.safetyConfigs[-1].safetyParam &= ~HyundaiSafetyFlags.LONG.value
+  if 0xCB in cam_fingerprint and not ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    ret.dashcamOnly = True
+    ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -128,6 +154,13 @@ class CarInterface(CarInterfaceBase):
 
       # Check if the car is hybrid. Only HEV/PHEV cars have 0xFA on E-CAN.
       if 0xFA in fingerprint[CAN.ECAN]:
+        ret.flags |= HyundaiFlags.HYBRID.value
+      # KOVA kova_k8prep_1204: on the K8 hybrid only, ACCELERATOR_ALT (0x105) on the E-CAN also marks the hybrid powertrain
+      # (carrot's check), so panda reads its gas pedal from 0x105 (HYBRID_GAS). Every other car keeps the 0xFA check alone:
+      # newer ICE CAN-FD cars send 0x105 too (commaai/opendbc#1891, db8f4cff).
+      # KOVA: K8 하이브리드에서만 E-CAN 0x105도 하이브리드로 본다(carrot 방식, 판다가 가속 페달을 0x105에서 읽음). 다른 차는
+      # 지금처럼 0xFA만 본다 — 새 가솔린 CAN-FD 차도 0x105를 보내기 때문(upstream #1891).
+      elif candidate == CAR.KIA_K8_HEV_1ST_GEN and 0x105 in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HYBRID.value
 
       if lka_steering:
@@ -269,6 +302,9 @@ class CarInterface(CarInterfaceBase):
         if not lateral_staging_enabled:
           ret.dashcamOnly = True
           ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+
+      if candidate == CAR.KIA_K8_HEV_1ST_GEN:
+        k8_hybrid_car_params(ret, fingerprint[CAN.CAM])
 
     return ret
 
