@@ -30,6 +30,14 @@ segments 4-5, 2026-12-01 07:44:53.6-59.2: 112 frames). While openpilot steers an
 LFA_HANDS_OFF_MAX_AGE_NS asks for the hands-off warning (lfa_hands_off), the CCNC_0x161 copy without a text (ALERTS_2 0) also
 clears SOUNDS_2, unless a collision warning (ALERTS_1) is shown. panda checks only the CCNC_0x161 copy checksum while it
 allows controls, so this needs no panda change.
+
+Chime without a text (kova_beepfix_1204, janpoo 12/04 08:31 "A"): the copy looks at the chime after every text removal
+(hyundaicanfd.create_ccnc_hands_on_cleared), and the hands-off warning counts as going on until LFA_HANDS_OFF_HOLD_NS after
+the newest stock LFA frame that asked for it (LfaHandsOffHold, for the CCNC_0x161 copy only). rlog 000007d4 (2026-12-04):
+the chime went to the cluster without a text at 07:46:21.56-22.71 (24 frames: the camera turned its text 2 into 6 'press OK'
+with the chime on, while its LFA still asked), 07:46:28.56 (1 frame) and 07:49:05.58-.63 (2 frames): there the stock LFA
+took its request down 0.05 s and 0.12 s before the camera chime ended (the chime copies 14 ms and 27-77 ms after the last
+asking LFA frame). No panda change either.
 """
 from opendbc.car.hyundai.stock_hda_sync import stock_hda_sync_supported
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -44,6 +52,8 @@ NAV_LINK_CLASS_NONE = 7
 
 LFA_HANDS_OFF_WARNINGS = (4, 5, 6)  # DBC VAL_ 298 LKA_SysWrn: Hands-Off Warning 1-3
 LFA_HANDS_OFF_MAX_AGE_NS = 100_000_000  # the stock camera sends LFA at 100 Hz: older values no longer tell its warning
+# KOVA kova_beepfix_1204: the CCNC_0x161 copy still clears the chime this long after the newest LFA frame that asked
+LFA_HANDS_OFF_HOLD_NS = 300_000_000
 
 
 def stock_hda_road_supported(CP) -> bool:
@@ -99,6 +109,23 @@ def lfa_frames(vl_all_lfa, vl_lfa) -> list[dict]:
 def lfa_hands_off(frames) -> bool:
   """A stock LFA frame asks the cluster for the hands-off sound or warning."""
   return any(f.get("LKA_HndsoffSnd", 0) != 0 or f.get("LKA_SysWrn", 0) in LFA_HANDS_OFF_WARNINGS for f in frames)
+
+
+class LfaHandsOffHold:
+  """KOVA kova_beepfix_1204: CAN time of the newest stock LFA frame that asked for the hands-off warning (lfa_hands_off).
+  update() takes the LFA frames read in each controller frame; held() is true up to LFA_HANDS_OFF_HOLD_NS after that frame."""
+  def __init__(self):
+    self.read_nanos = 0  # the newest stock LFA frame looked at
+    self.asked_nanos = 0  # the newest stock LFA frame that asked
+
+  def update(self, lfa_nanos, frames):
+    if lfa_nanos != self.read_nanos:
+      self.read_nanos = lfa_nanos
+      if lfa_nanos > 0 and lfa_hands_off(frames):
+        self.asked_nanos = lfa_nanos
+
+  def held(self, now_nanos) -> bool:
+    return self.asked_nanos > 0 and now_nanos is not None and 0 <= now_nanos - self.asked_nanos <= LFA_HANDS_OFF_HOLD_NS
 
 
 def create_lfa_hands_off_cleared(packer, CAN, lfa):

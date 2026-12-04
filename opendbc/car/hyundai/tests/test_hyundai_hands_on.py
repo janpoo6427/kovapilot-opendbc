@@ -236,9 +236,11 @@ class TestCcncController(unittest.TestCase):
     # the setting off (no ALT_EXP_STOCK_HANDS_OFF_CLEAR): the stock hands-off warning is kept, so is its chime
     _, CI, packer = ioniq9()
     self.assertEqual(self._chime_copies(CI.CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(30)), [3] * 6)
-    # the last stock LFA frame (frame 0) is older than 100 ms from frame 14 on: it no longer tells the warning
+    # the last stock LFA frame (frame 0) asked for the warning: kova_beepfix_1204 keeps clearing the chime for
+    # LFA_HANDS_OFF_HOLD_NS (0.3 s) after it (before: until it was 100 ms old, [0, 0] + [3] * 4 in 30 frames), from frame 34 on
+    # the chime stays
     CP, CI, packer = self._hands_off_ci()
-    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(1)), [0, 0] + [3] * 4)
+    self.assertEqual(self._chime_copies(CP, CI, packer, {"LKA_HndsoffSnd": 1}, range(1), frames=40), [0] * 6 + [3] * 2)
 
   def test_ioniq9_no_copy_when_not_steering(self):
     _, CI, packer = ioniq9()

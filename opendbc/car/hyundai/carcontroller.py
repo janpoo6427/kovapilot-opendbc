@@ -14,8 +14,9 @@ from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, create_button_copy, create_stock_hda_button,
                                                 next_button_counter, stock_hda_sync_enabled)
-from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, create_lfa_hands_off_cleared, create_nav_road_highway,
-                                                lfa_hands_off, new_frame, stock_hands_off_clear_enabled, stock_hda_road_enabled)
+from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHandsOffHold, create_lfa_hands_off_cleared,
+                                                create_nav_road_highway, lfa_hands_off, new_frame, stock_hands_off_clear_enabled,
+                                                stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
@@ -462,6 +463,7 @@ class CarController(CarControllerBase):
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
     self.lfa_stock_nanos_last = 0
+    self.lfa_hands_off_hold = LfaHandsOffHold()  # kova_beepfix_1204: the CCNC_0x161 copy chime check 0.3 s after the stock LFA
     self.nav_road_nanos_last = 0
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
     # CarParams after the controller exists, so the value here is the one before card set the flags.
@@ -716,6 +718,9 @@ class CarController(CarControllerBase):
       # panda keeps the newest copy and uses it for the stock frames of the next 150 ms; without a copy the stock frame goes out.
       ccnc_161_nanos = getattr(CS, "ccnc_161_nanos", 0)
       ccnc_fresh = now_nanos is not None and 0 <= now_nanos - ccnc_161_nanos <= CCNC_COPY_MAX_AGE_NS
+      # KOVA kova_beepfix_1204: every controller frame, the newest stock LFA frame that asked for the hands-off warning
+      self.lfa_hands_off_hold.update(getattr(CS, "lfa_stock_nanos", 0),
+                                     getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)
       long_ready = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and CS.out.cruiseState.available)
       # KOVA: three cluster states from the openpilot state (janpoo 11/29 22:06 "active 상태와 enable 상태를 나누면"):
@@ -764,11 +769,14 @@ class CarController(CarControllerBase):
           ccnc_set_speed = CCNC_READY_SET_SPEED
         if cruise_icons is hyundaicanfd.CCNC_CRUISE_OFF:  # the openpilot MAIN off (kept camera): no set speed, like the stock MAIN off
           ccnc_set_speed = CCNC_SET_SPEED_UNSET
-        # KOVA kova_handsnd_fix_1201 (janpoo 12/01 08:26): the stock LFA asks for the hands-off warning (stock_hda_road.py)
+        # KOVA kova_handsnd_fix_1201 (janpoo 12/01 08:26): the stock LFA asks for the hands-off warning (stock_hda_road.py);
+        # kova_beepfix_1204 (janpoo 12/04 08:31 "A"): also up to 0.3 s after its newest frame that asked (LfaHandsOffHold): it
+        # took the request down 1-2 CCNC_0x161 frames before the chime ended (rlog 000007d4 07:46:28.56, 07:49:05.58-.63)
         lfa_nanos_now = getattr(CS, "lfa_stock_nanos", 0)
-        stock_hands_off = bool(stock_hands_off_clear_enabled(self.CP) and lfa_nanos_now > 0 and
-                               0 <= now_nanos - lfa_nanos_now <= LFA_HANDS_OFF_MAX_AGE_NS and
-                               lfa_hands_off(getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})]))
+        stock_hands_off = bool(stock_hands_off_clear_enabled(self.CP) and (
+          (lfa_nanos_now > 0 and 0 <= now_nanos - lfa_nanos_now <= LFA_HANDS_OFF_MAX_AGE_NS and
+           lfa_hands_off(getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])) or
+          self.lfa_hands_off_hold.held(now_nanos)))
         lateral_hud = CC.latActive and self.lateral_hud_enabled(CC)
         lanes = (hud_control.leftLaneLineSeen, hud_control.rightLaneLineSeen,
                  hud_control.leftLaneChangeAvailable, hud_control.rightLaneChangeAvailable)

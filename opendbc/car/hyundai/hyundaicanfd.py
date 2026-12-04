@@ -342,11 +342,6 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   if clear_hands_on and values.get("ALERTS_2") in CCNC_HANDS_ON_ALERTS:
     values["ALERTS_2"] = 0
     values["SOUNDS_2"] = 0
-  # KOVA kova_handsnd_fix_1201: stock_hands_off (the stock LFA frame asks for the hands-off warning, stock_hda_road.lfa_hands_off)
-  # also clears the chime the stock camera keeps after its text went down (ALERTS_2 0), unless a collision warning is shown
-  if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
-      values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
-    values["SOUNDS_2"] = 0
   # KOVA kova_lfapress2_1202: the 'press OK to enable lane change assist' text only (CCNC_LANE_CHANGE_OK_PROMPT)
   if (CLEAR_LANE_CHANGE_OK_PROMPT and clear_lane_change_prompt and
       values.get("ALERTS_2") == CCNC_LANE_CHANGE_OK_PROMPT):
@@ -357,6 +352,15 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
     for name, listed in CCNC_ADAS_TEXTS.items():
       if values.get(name) in listed:
         values[name] = 0
+  # KOVA kova_handsnd_fix_1201: stock_hands_off (the stock LFA frame asks for the hands-off warning, stock_hda_road.lfa_hands_off)
+  # also clears the chime the stock camera keeps after its text went down (ALERTS_2 0), unless a collision warning is shown.
+  # KOVA kova_beepfix_1204 (janpoo 12/04 08:31 "A"): looked at after every text removal above, not before them. Before, the
+  # stock camera turned its red hands-on text into 6 'press OK' with the chime still on (rlog 000007d4 2026-12-04
+  # 07:46:21.56-22.71, 24 frames): the chime check saw text 6, then only the text went, a chime without a text on the cluster.
+  # stock_hands_off now also lasts 0.3 s after the stock LFA last asked (carcontroller.py, stock_hda_road.LfaHandsOffHold).
+  if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
+      values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
+    values["SOUNDS_2"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
     values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY
