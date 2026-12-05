@@ -1154,9 +1154,11 @@ class TestHyundaiCanfdAngleSteering(HyundaiButtonBase, HyundaiAlwaysOnLateralBas
   CCNC_HOST_DELAY_US = 20000
   CCNC_HOST_MAX_AGE_US = 150000
   # the cluster fields the host draws (hyundaicanfd.py create_ccnc_hands_on_cleared, hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_BITS)
+  # kova_lcdisplay_1205: + the lane change arrows and the target lane (janpoo 12/05 15:52 '1. B')
   CCNC_HOST_SIGNALS = ("LANELINE_LEFT", "LANELINE_RIGHT", "LANELINE_CURVATURE", "ALERTS_2", "SOUNDS_2", "SETSPEED_HUD",
                        "DISTANCE_LEAD", "DISTANCE_CAR", "DISTANCE_SPACING", "DISTANCE", "SETSPEED_SPEED", "SETSPEED", "HDA_ICON",
-                       "NAV_ICON", "LFA_ICON", "LCA_LEFT_ICON", "LCA_RIGHT_ICON", "LKA_ICON")
+                       "NAV_ICON", "LFA_ICON", "LCA_LEFT_ICON", "LCA_RIGHT_ICON", "LKA_ICON", "LCA_LEFT_ARROW", "LCA_RIGHT_ARROW",
+                       "LANE_LEFT", "LANE_RIGHT")
   CCNC_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "LFA_ICON": 2, "ALERTS_2": 0, "SOUNDS_2": 0,
                   "SETSPEED_SPEED": 80}
 

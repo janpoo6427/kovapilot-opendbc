@@ -480,6 +480,15 @@ struct CarControl {
     # KOVA kova_lanemode2_1202: the lane centering acts (kovapilot/lateral/lane_centering.py CenteringIcon: more than 1 s on,
     # more than 1 s off): the cluster LKA icon green instead of gray while openpilot steers (Hyundai CAN-FD CCNC_0x161)
     laneCentering @17: Bool;
+    # KOVA kova_lcdisplay_1205 (janpoo 12/05 15:52 '1. B', 16:13): the cluster lane change display while openpilot steers
+    # (carControl.latActive), decided once in kovapilot/hud/lane_change_display.py, KovaLink gets the same values
+    # (clusterLaneChange): the arrow on the side of the driver's turn signal (carState.left/rightBlinker, both with the hazard
+    # lights) and the target lane of a started lane change (laneChangeStarting, its laneChangeDirection only); all false
+    # without openpilot steering (Hyundai CAN-FD CCNC_0x161 LCA_LEFT/RIGHT_ARROW and LANE_LEFT/RIGHT)
+    leftLaneChangeArrow @18: Bool;
+    rightLaneChangeArrow @19: Bool;
+    leftLaneChangeTarget @20: Bool;
+    rightLaneChangeTarget @21: Bool;
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

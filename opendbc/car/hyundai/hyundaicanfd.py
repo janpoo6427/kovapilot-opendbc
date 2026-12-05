@@ -166,6 +166,29 @@ def ccnc_lka_icon(lane_centering):
   """CCNC_0x161 LKA_ICON while openpilot steers, from hudControl.laneCentering."""
   return CCNC_LKA_ICON_GREEN if lane_centering else CCNC_LKA_ICON_GRAY
 
+
+# KOVA kova_lcdisplay_1205 (janpoo 12/05 15:52 '1. B', 16:13): while openpilot steers the cluster shows the lane change.
+# CCNC_0x161 LCA_LEFT_ARROW / LCA_RIGHT_ARROW (57|3 and 60|3, byte 7 bits 1-3 and 4-6) show the arrow on the side of the
+# driver's turn signal (hudControl.left/rightLaneChangeArrow, both with the hazard lights) and LANE_LEFT / LANE_RIGHT
+# (120|3 and 123|3, byte 15 bits 0-2 and 3-5, DBC VAL_ 353: 0 HIDDEN, 1 GREEN) the target lane green while the lane change
+# has started (hudControl.left/rightLaneChangeTarget: laneChangeStarting, its direction only). kovapilot decides them once
+# (kovapilot/hud/lane_change_display.py, the same values go to KovaLink); here they are only drawn. A field that is false
+# keeps the camera's value, it is never written as 0: the IONIQ 9 stock camera sent 0 in all four while openpilot steered
+# (2 h 25 min of rlogs, 98 turn signal and 65 lane change scenes, kova_ccnchud2_1205). The arrow value 2 is the one carrot-wip
+# a3f3ba9f (hyundaicanfd.py 1516-1517) and sunnypilot send (the DBC lists 0 HIDDEN and 1 VISIBLE only); whether the IONIQ 9
+# cluster draws the arrow 2 and the green target lane is not checked in the car yet. panda takes these bits of the copy only
+# with lateral control (hyundai_canfd_ccnc_host_bits, not display bits). Switch: DRAW_LANE_CHANGE_DISPLAY.
+CCNC_LANE_CHANGE_ARROW = 2
+CCNC_LANE_CHANGE_TARGET = 1  # GREEN
+DRAW_LANE_CHANGE_DISPLAY = True
+
+
+def ccnc_lane_change_display(hud_control):
+  """((left arrow, right arrow), (left target lane, right target lane)) from the hudControl fields (kova_lcdisplay_1205),
+  True to draw it; create_ccnc_hands_on_cleared keeps the camera's value where it is False."""
+  return ((bool(getattr(hud_control, "leftLaneChangeArrow", False)), bool(getattr(hud_control, "rightLaneChangeArrow", False))),
+          (bool(getattr(hud_control, "leftLaneChangeTarget", False)), bool(getattr(hud_control, "rightLaneChangeTarget", False))))
+
 # Cluster cruise icons (CCNC_0x161 SETSPEED, SETSPEED_HUD, DISTANCE_CAR) as the stock camera draws them for its
 # own cruise state (CAN-FD angle steering car, rlog 0000079b/0000079c 2026-11-27): main off 0/0/0 with set speed 255,
 # main on and not engaged 1/1/1 (gray), engaged 3/2/2. The stock camera only follows its own MAIN button, so with
@@ -325,7 +348,8 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
                                  cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
                                  stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
-                                 lane_lines=None, lane_curvature=None, lka_icon=None, clear_adas_texts=False):
+                                 lane_lines=None, lane_curvature=None, lka_icon=None, clear_adas_texts=False,
+                                 lane_change_arrows=None, lane_change_targets=None):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -399,6 +423,16 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   # lka_icon: ccnc_lka_icon (kova_lanemode2_1202), only while openpilot steers; else the camera's
   if lka_icon is not None:
     values["LKA_ICON"] = lka_icon
+  # lane_change_arrows / lane_change_targets: (left, right) from ccnc_lane_change_display (kova_lcdisplay_1205), only while
+  # openpilot steers; a side that is False keeps the camera's value
+  if lane_change_arrows is not None:
+    for name, draw in zip(("LCA_LEFT_ARROW", "LCA_RIGHT_ARROW"), lane_change_arrows, strict=True):
+      if draw:
+        values[name] = CCNC_LANE_CHANGE_ARROW
+  if lane_change_targets is not None:
+    for name, draw in zip(("LANE_LEFT", "LANE_RIGHT"), lane_change_targets, strict=True):
+      if draw:
+        values[name] = CCNC_LANE_CHANGE_TARGET
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)

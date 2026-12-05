@@ -802,6 +802,11 @@ class CarController(CarControllerBase):
         lka_icon = None
         if lateral_hud and hyundaicanfd.DRAW_LKA_ICON:
           lka_icon = hyundaicanfd.ccnc_lka_icon(bool(getattr(hud_control, "laneCentering", False)))
+        # kova_lcdisplay_1205: the lane change arrows and the target lane kovapilot decided (hudControl), only while openpilot
+        # steers (the same lateral_hud); else the camera's
+        lane_change_arrows = lane_change_targets = None
+        if lateral_hud and hyundaicanfd.DRAW_LANE_CHANGE_DISPLAY:
+          lane_change_arrows, lane_change_targets = hyundaicanfd.ccnc_lane_change_display(hud_control)
         can_sends.append(hyundaicanfd.create_ccnc_hands_on_cleared(
           self.packer, self.CAN, CS.ccnc_161, lateral_hud,
           clear_hands_on=CC.latActive, set_speed=ccnc_set_speed if cruise_icons is not None else None,
@@ -814,6 +819,7 @@ class CarController(CarControllerBase):
           hide_lead=bool(self.stock_hda_sync is not None and not long_engaged), stock_hands_off=stock_hands_off,
           lca_icons=lca_icons, clear_lane_change_prompt=CC.latActive, lane_lines=lane_lines,
           lane_curvature=lane_curvature, lka_icon=lka_icon,
+          lane_change_arrows=lane_change_arrows, lane_change_targets=lane_change_targets,
           # kova_advmsg_1203: with openpilot longitudinal the stock cruise, lane change assist and HDA/LFA off texts go (panda
           # clears the same list in every camera frame, so a copy without control authority stays display only)
           clear_adas_texts=bool(self.CP.openpilotLongitudinalControl)))

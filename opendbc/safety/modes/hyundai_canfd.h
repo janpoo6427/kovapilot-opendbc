@@ -833,14 +833,19 @@ static bool hyundai_canfd_ccnc_display_only(const CANPacket_t *msg) {
 // (other warnings and sounds, the camera's lane and lead drawing) from the stock frame forwarded now, and without control
 // authority only the display bits, rechecked against this stock frame (hyundai_canfd_ccnc_display_only); otherwise stock.
 // CCNC_0x161 cluster fields the host draws, per byte: LKA_ICON (byte 3 bits 6-7 and byte 4 bit 0, kova_lanemode2_1202),
-// LANELINE_LEFT (byte 10 bits 0-3), LANELINE_RIGHT (byte 11 bits 2-5),
-// LANELINE_CURVATURE (byte 12 bits 4-7 size and byte 13 bit 0 direction, kova_hdaset_1202),
+// LCA_LEFT_ARROW and LCA_RIGHT_ARROW (byte 7 bits 1-3 and 4-6, kova_lcdisplay_1205), LANELINE_LEFT (byte 10 bits 0-3),
+// LANELINE_RIGHT (byte 11 bits 2-5), LANELINE_CURVATURE (byte 12 bits 4-7 size and byte 13 bit 0 direction, kova_hdaset_1202),
+// LANE_LEFT and LANE_RIGHT (byte 15 bits 0-2 and 3-5, the target lane, kova_lcdisplay_1205),
 // ALERTS_2 (byte 16 bits 6-7, byte 17 bits 0-2), SOUNDS_2 (byte 20 bits 4-7), SETSPEED_HUD (byte 22 bits 5-7), DISTANCE_LEAD and
 // DISTANCE_CAR (byte 23), DISTANCE_SPACING and DISTANCE (byte 24), SETSPEED_SPEED (byte 25), SETSPEED and HDA_ICON (byte 26),
 // NAV_ICON (byte 27 bits 4-7), LFA_ICON and LCA_LEFT_ICON (byte 28), LCA_RIGHT_ICON (byte 29 bits 0-3)
+// KOVA kova_lcdisplay_1205 (janpoo 12/05 15:52 '1. B'): the lane change arrows and the target lane are host bits like the LKA
+// icon (only with lateral control, not display bits: a copy without control that changes them is refused); the IONIQ 9 stock
+// camera sent 0 in them in every rlog while openpilot steered (kova_ccnchud2_1205), and a copy keeps the stock value there
+// unless kovapilot draws it (hyundaicanfd.py ccnc_lane_change_display)
 static uint8_t hyundai_canfd_ccnc_host_bits(uint8_t i) {
   static const uint8_t HYUNDAI_CANFD_CCNC_HOST_BITS[32] = {
-    0x00U, 0x00U, 0x00U, 0xC0U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU, 0x3CU, 0xF0U, 0x01U, 0x00U, 0x00U,
+    0x00U, 0x00U, 0x00U, 0xC0U, 0x01U, 0x00U, 0x00U, 0x7EU, 0x00U, 0x00U, 0x0FU, 0x3CU, 0xF0U, 0x01U, 0x00U, 0x3FU,
     0xC0U, 0x07U, 0x00U, 0x00U, 0xF0U, 0x00U, 0xE0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xF0U, 0xFFU, 0x0FU, 0x00U, 0x00U,
   };
   return HYUNDAI_CANFD_CCNC_HOST_BITS[i];
