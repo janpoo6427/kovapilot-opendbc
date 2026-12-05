@@ -1018,6 +1018,7 @@ FW_VERSIONS = {
   },
   CAR.KIA_SORENTO: {
     (Ecu.fwdCamera, 0x7c4, None): [
+      b'\xf1\x00UM2 LKAS AT KOR LHD 1.00 1.00 95740-C5580 Z62',
       b'\xf1\x00UMP LKAS AT AUS RHD 1.00 1.00 96400-C6550 S30',
       b'\xf1\x00UMP LKAS AT KOR LHD 1.00 1.00 95740-C5550 S30',
       b'\xf1\x00UMP LKAS AT USA LHD 1.00 1.00 95740-C6550 d00',
@@ -1025,6 +1026,7 @@ FW_VERSIONS = {
     ],
     (Ecu.abs, 0x7d1, None): [
       b'\xf1\x00UM ESC \x02 12 \x18\x05\x05 58910-C6300',
+      b'\xf1\x00UM ESC \t 14 \x18\x04\x11 58910-C5360',
       b'\xf1\x00UM ESC \x0c 12 \x18\x05\x06 58910-C6330',
       b'\xf1\x00UM ESC \x13 12 \x17\x07\x05 58910-C5320',
     ],
