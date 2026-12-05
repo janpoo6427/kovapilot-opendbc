@@ -306,6 +306,16 @@ class CarInterface(CarInterfaceBase):
       if candidate == CAR.KIA_K8_HEV_1ST_GEN:
         k8_hybrid_car_params(ret, fingerprint[CAN.CAM])
 
+      # KOVA kova_ev9impl_1205 (janpoo 2026-12-05 09:29, decision 3A): carrot and sunnypilot both steer the EV9 by angle. An
+      # EV9 whose messages the CAN-FD angle steering profile does not take (an HDA2 LKAS_ALT EV9, no camera 0xCB, one length
+      # off) would get the shared torque path, a torque command to an angle steering MDPS: dashcam only. dashcamOnly alone:
+      # card then runs the car passive (noOutput, no ECU disable); the safety configs and the longitudinal fields stay what
+      # the shared code chose (test_hyundai_k8 pins them for every other platform).
+      # KOVA: 각도 프로필이 안 맞는 EV9(HDA2 LKAS_ALT 꼴·0xCB 없음·길이 하나 다름)는 대시캠만. dashcamOnly만 켜고(card가 passive·
+      # noOutput으로 돌림) safetyConfigs·종방향 칸은 공통 판단 그대로 둔다.
+      if candidate == CAR.KIA_EV9 and not ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+        ret.dashcamOnly = True
+
     return ret
 
   @staticmethod

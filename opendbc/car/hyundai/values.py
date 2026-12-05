@@ -715,6 +715,17 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.9, steerRatio=16, tireStiffnessFactor=0.65),
     flags=HyundaiFlags.EV,
   )
+  # KOVA kova_ev9impl_1205 (janpoo 2026-12-05 09:29): the Kia EV9 as carrot registers it (carrot 66a728ae values.py:828-834:
+  # mass 2625 kg, wheelbase 3.1 m, steer ratio 16.02, harness hyundai_k, flags EV | ANGLE_CONTROL). kova's CarSpecs has no
+  # mass field and no ANGLE_CONTROL flag: angle steering and longitudinal follow the messages the car sends, like the IONIQ 9.
+  # The docs name needs a model year (test_docs): 2024 from the camera firmware dates (2023-04..06) and sunnypilot's
+  # "Kia EV9 2024", docs only. No EV9 drive has been seen.
+  # KOVA: carrot 등록 EV9. 각도 조향·종방향은 아이오닉 9처럼 차가 보내는 메시지로 정함. 문서 연식 2024는 문서에만 쓰임.
+  KIA_EV9 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Kia EV9 2024", car_parts=CarParts.common([CarHarness.hyundai_k]))],
+    CarSpecs(wheelbase=3.1, steerRatio=16.02),
+    flags=HyundaiFlags.EV,
+  )
   KIA_CARNIVAL_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
       HyundaiCarDocs("Kia Carnival 2022-24", car_parts=CarParts.common([CarHarness.hyundai_a])),

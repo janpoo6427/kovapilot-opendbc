@@ -408,6 +408,11 @@ class CarState(CarStateBase):
     if blinkers["USE_ALT_LAMP"]:
       # IONIQ 9: USE_ALT_LAMP is 1 and only the ALT lamps flash (2026-11-27 drive, LEFT/RIGHT_LAMP stay 0)
       left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
+    elif self.CP.carFingerprint == CAR.KIA_EV9:
+      # KOVA kova_ev9impl_1205 (decision 5A): on the EV9 only, LAMP or LAMP_ALT even when USE_ALT_LAMP is 0, as carrot reads
+      # every car (66a728ae carstate.py:2384; sunnypilot's EV9 branch reads the ALT lamps). No EV9 drive has been seen.
+      # KOVA: EV9에서만 USE_ALT_LAMP가 0이어도 LAMP 또는 LAMP_ALT로 읽는다(carrot 방식). 다른 차는 그대로.
+      left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_lamp, right_lamp)
     if self.CP.kovaSpasBlinker:
       # KOVA: the driver's stalk (driver priority over the turn signal openpilot lights) and the stock SPAS frames
