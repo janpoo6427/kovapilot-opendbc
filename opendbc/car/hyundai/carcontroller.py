@@ -900,6 +900,8 @@ class CarController(CarControllerBase):
           can_sends.append(hyundaicanfd.create_acc_control_from_stock(
             self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping, CC.cruiseControl.override,
             set_speed_in_units, hud_control, CS.cruise_info, self.scc_counter, hold=hold,
+            # KOVA kova_stopaeb2_1206 E1: down at jerk 10 while openpilot brakes for a standing lead it may hit
+            emergency=bool(getattr(CC, "kovaStoppedLeadBrake", False)),
           ))
         else:
           can_sends.append(hyundaicanfd.create_acc_control(self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping,

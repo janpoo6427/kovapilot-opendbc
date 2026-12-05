@@ -34,6 +34,22 @@ GROUP3_REAR_OFFSET = 0.2  # m
 GROUP3_STARTUP_GRACE_S = 5.0
 GROUP3_STARTUP_IDLE_FRAMES = 6  # card loop frames (100 Hz) without a radar cycle before an empty update
 
+# KOVA kova_stopaeb2_1206 (janpoo 12/05 23:49:19 '그래 그렇게 하자', A): the stock camera SCC object, SCC_CONTROL on the camera bus
+# (ACC_ObjDist and ACC_ObjRelSpd, read with 12 bits), is one more radar point with this fixed trackId on the cars whose
+# SCC_CONTROL kovapilot builds from that camera frame (CANFD_LONGITUDINAL_CANDIDATE) with the group 3 radar. Group 3 track ids
+# count up from 0 in a drive, far below it. Ioniq 9 drive 000007df (2026-12-05 20:23:35.65): the camera SCC object had a
+# standing car 77.5 m ahead (-17.5 m/s) that group 3 did not report. radard leads with it only while it stands or is slow and
+# the driving model sees a lead near it (kovapilot/longitudinal/stopped_scc_lead.py); radard's other lead paths, the side lane
+# checks and the app objects leave it out. As carrot _update_scc (carrot-wip b32b2dc4 radar_interface.py:1349-1370): only
+# 0 < ACC_ObjDist < SCC_MAX_DIST, and the first cycle of a jump of more than SCC_MAX_DIST_JUMP or SCC_MAX_SPEED_JUMP from the last
+# cycle is left out. ObjValid and OBJ_STATUS are not used (that standing car came with both 0).
+# KOVA: 순정 카메라 SCC 물체(거리·12비트 상대속도)를 고정 trackId 레이더 점 하나로 더 낸다(카메라 SCC 프레임을 쓰는 group 3 차만).
+SCC_TRACK_ID = 0x7F0001A0
+SCC_CONTROL_ADDR = 0x1A0
+SCC_MAX_DIST = 150.0  # m
+SCC_MAX_DIST_JUMP = 3.0  # m
+SCC_MAX_SPEED_JUMP = 1.0  # m/s
+
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 
 
@@ -52,6 +68,40 @@ def get_group3_can_parser(CP):
 
 def group3_present(fingerprint_bus: dict[int, int]) -> bool:
   return all(fingerprint_bus.get(addr) == GROUP3_MSG_LEN for addr in range(GROUP3_START_ADDR, GROUP3_START_ADDR + GROUP3_MSG_COUNT))
+
+
+def get_scc_can_parser(CP):
+  return CANParser(DBC[CP.carFingerprint][Bus.pt], [("SCC_CONTROL", 50)], CanBus(CP).CAM)
+
+
+class SccObject:
+  """kova_stopaeb2_1206: the stock camera SCC object of the newest frame since the last radar cycle as a radar point
+  (SCC_TRACK_ID). No frame since the last cycle: no point."""
+
+  def __init__(self):
+    self.last = (0.0, 0.0)  # (ACC_ObjDist, ACC_ObjRelSpd) of the last cycle, as carrot's dRel_last / vRel_last
+    self.fresh: tuple[float, float] | None = None
+
+  def receive(self, vl) -> None:
+    self.fresh = (float(vl["ACC_ObjDist"]), float(vl["ACC_ObjRelSpd"]))
+
+  def point(self):
+    """structs.RadarData.RadarPoint or None"""
+    current, self.fresh = self.fresh, None
+    if current is None:
+      return None
+    d_rel, v_rel = current
+    last, self.last = self.last, current
+    if not (math.isfinite(d_rel) and math.isfinite(v_rel) and 0.0 < d_rel < SCC_MAX_DIST):
+      return None
+    if abs(d_rel - last[0]) > SCC_MAX_DIST_JUMP or abs(v_rel - last[1]) > SCC_MAX_SPEED_JUMP:
+      return None
+    pt = structs.RadarData.RadarPoint()
+    pt.trackId = SCC_TRACK_ID
+    pt.dRel = d_rel
+    pt.yRel = 0.0
+    pt.vRel = v_rel
+    return pt
 
 
 class Group3Tracker:
@@ -100,6 +150,9 @@ class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
     self.group3 = bool(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3) and not CP.radarUnavailable
+    # KOVA kova_stopaeb2_1206: the stock camera SCC object as one more group 3 point (SCC_TRACK_ID)
+    self.scc = SccObject() if self.group3 and CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE else None
+    self.rcp_scc = get_scc_can_parser(CP) if self.scc is not None else None
     if self.group3:
       self.rcp = get_group3_can_parser(CP)
       self.trigger_msg = GROUP3_START_ADDR + GROUP3_MSG_COUNT - 1
@@ -122,6 +175,8 @@ class RadarInterface(RadarInterfaceBase):
       self.last_nanos = can_strings[-1][0]
       if self.start_nanos is None:
         self.start_nanos = can_strings[0][0]
+    if self.rcp_scc is not None and len(can_strings) and SCC_CONTROL_ADDR in self.rcp_scc.update(can_strings):
+      self.scc.receive(self.rcp_scc.vl["SCC_CONTROL"])
     ret = super().update(can_strings)
 
     if self.start_nanos is not None and self.last_nanos - self.start_nanos >= GROUP3_STARTUP_GRACE_S * 1e9:
@@ -178,5 +233,8 @@ class RadarInterface(RadarInterfaceBase):
       msg = rcp.vl[addr]
       objects.append((int(msg["OBJECT_ID"]), msg["LONG_DIST"], msg["LAT_DIST"], msg["REL_SPEED"], msg["OBJECT_LENGTH"]))
 
-    ret.points = self.tracker.update(objects)
+    points = self.tracker.update(objects)
+    if self.scc is not None and (scc := self.scc.point()) is not None:
+      points.append(scc)
+    ret.points = points
     return ret

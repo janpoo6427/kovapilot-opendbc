@@ -411,6 +411,11 @@ struct CarControl {
   # cruise is off or in standby; it does not engage cruise. kovapilot decides when (kovapilot/longitudinal/standstill_hold.py),
   # panda accepts it only while the car stands or rolls slowly and never with an acceleration above 0.
   kovaStandstillHold @21: Bool;
+  # KOVA kova_stopaeb2_1206 (janpoo 12/05 23:49:19, E1): openpilot longitudinal brakes for a standing or slow lead that the stock
+  # camera SCC object and the driving model both see and that needs 2.5 m/s^2 or more to stop 2 m before it
+  # (longitudinalPlan.kovaStoppedLeadBrake with longActive, kovapilot/longitudinal/stopped_scc_lead.py). Hyundai CAN-FD sends
+  # the SCC request down at jerk 10 (0.2 m/s^2 a frame) with JerkLowerLimit 10 while it is set; nothing else changes.
+  kovaStoppedLeadBrake @22: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);

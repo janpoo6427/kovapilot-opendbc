@@ -549,20 +549,28 @@ def hold_frame_values(hold, jerk):
   }
 
 
+# KOVA kova_stopaeb2_1206 (janpoo 12/05 23:49:19, E1): the down jerk while openpilot brakes for a standing lead it may hit
+# (CarControl.kovaStoppedLeadBrake): the request goes down 0.2 m/s^2 a frame (20 ms) and JerkLowerLimit is 10 m/s^3 (DBC up to
+# 12.7); up, JerkUpperLimit, the hold frame and every other field as before. Panda checks the request values only.
+STOPPED_LEAD_JERK = 10.0  # m/s^3
+
+
 def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
-                                  stock_scc_control, counter=None, hold=None):
+                                  stock_scc_control, counter=None, hold=None, emergency=False):
   """Replace only longitudinal actuation fields in a stock camera SCC frame.
 
   Reconstructing the complete decoded template preserves every DBC-defined
   object, warning, fault, and reserved field. CANPacker regenerates checksum.
+  emergency (CarControl.kovaStoppedLeadBrake): down at STOPPED_LEAD_JERK.
   """
   jerk = 5
   jerk_step = jerk / 50
+  jerk_lower = STOPPED_LEAD_JERK if emergency else jerk
   if not enabled or gas_override:
     accel_value, accel_raw = 0, 0
   else:
     accel_raw = accel
-    accel_value = np.clip(accel, accel_last - jerk_step, accel_last + jerk_step)
+    accel_value = np.clip(accel, accel_last - jerk_lower / 50, accel_last + jerk_step)
 
   values = dict(stock_scc_control)
   values.pop("CHECKSUM", None)
@@ -576,7 +584,7 @@ def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopp
     "aReqValue": accel_value,
     "aReqRaw": accel_raw,
     "VSetDis": set_speed,
-    "JerkLowerLimit": jerk if enabled else 1,
+    "JerkLowerLimit": jerk_lower if enabled else 1,
     "JerkUpperLimit": 3.0,
     "DISTANCE_SETTING": hud_control.leadDistanceBars,
     # KOVA: the acceleration limit band is a longitudinal field too, not a camera field to keep: NEW_SIGNAL_2 (bits 168-169)
