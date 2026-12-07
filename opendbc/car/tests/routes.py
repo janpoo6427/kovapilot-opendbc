@@ -28,6 +28,12 @@ non_tested_cars = [
   HYUNDAI.GENESIS_G90,
   HYUNDAI.HYUNDAI_IONIQ_9,  # passive route pending
   HYUNDAI.KIA_EV9,  # KOVA kova_ev9impl_1205: carrot registered car, no EV9 route yet
+  # KOVA kova_carrotcarsimpl_1207: carrot registered cars, no route yet
+  HYUNDAI.HYUNDAI_AZERA_7TH_GEN,
+  HYUNDAI.HYUNDAI_IONIQ_5_N,
+  HYUNDAI.HYUNDAI_SONATA_2024,
+  HYUNDAI.HYUNDAI_KONA_HEV_2ND_GEN,
+  HYUNDAI.KIA_K5_DL3_24_HEV,
   VOLKSWAGEN.VOLKSWAGEN_CRAFTER_MK2,  # need a route from an ACC-equipped Crafter
   SUBARU.SUBARU_FORESTER_HYBRID,
   VOLKSWAGEN.PORSCHE_MACAN_MK1,

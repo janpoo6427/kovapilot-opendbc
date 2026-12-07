@@ -114,6 +114,12 @@ legend = ["LAT_ACCEL_FACTOR", "MAX_LAT_ACCEL_MEASURED", "FRICTION"]
 "ACURA_RDX_3G_MMR" = [1.5, 1.5, 0.16]
 "ACURA_ADX" = [1.5, 1.5, 0.22]
 "HONDA_PILOT_4G_MMR" = [2.0, 2.0, 0.13]
+# KOVA kova_carrotcarsimpl_1207: carrot abbe9fa5 override.toml:75, 116, 72; the Kia K5 Hybrid 2024 takes carrot's K5 2024 value
+# (params.toml:48): carrot's own K5 Hybrid 2024 row (params.toml:49 "KIA_K5_DL3_HEV_24") names no platform
+"HYUNDAI_AZERA_7TH_GEN" = [1.8, 1.8, 0.1]
+"HYUNDAI_IONIQ_5_N" = [3.17, 2.71, 0.097]
+"HYUNDAI_KONA_HEV_2ND_GEN" = [2.5, 2.5, 0.1]
+"KIA_K5_DL3_24_HEV" = [2.5, 2.5, 0.1]
 
 # Dashcam or fallback configured as ideal car
 "MOCK" = [10.0, 10, 0.0]

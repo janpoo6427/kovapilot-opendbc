@@ -794,6 +794,38 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.95, steerRatio=14.14),
     flags=HyundaiFlags.CANFD_RADAR_SCC,
   )
+  # KOVA kova_carrotcarsimpl_1207 (janpoo 2026-12-07 12:08, 12:59): Hyundai/Kia platforms carrot (ajouatom/openpilot carrot-wip
+  # abbe9fa5, opendbc_repo/opendbc/car/hyundai/values.py:209, 428, 368, 324, 520) has with firmware rows and kova did not.
+  # Docs, specs and flags as carrot has them, except: no mass (kova's CarSpecs has no such field), no static HYBRID on the
+  # Kona Hybrid (kova sets HYBRID from 0xFA on the E-CAN; test_hybrid_ev_flags), no static CAMERA_SCC on the Sonata 2024
+  # (carrot's CAMERA_SCC is its CAN-FD camera SCC bit; kova sets CANFD_CAMERA_SCC from the messages; test_can_features),
+  # Azera docs years "2023-24" (test_docs year format). Steering and longitudinal follow the messages, as on every CAN-FD
+  # car. No drive of these cars has been seen.
+  # KOVA: carrot에만 있던 현대·기아 차(FW 있는 토크 조향 5종). 문서·제원·flags는 carrot 그대로 — 질량 칸 없음, 정적 HYBRID·
+  # CAMERA_SCC는 빼고 메시지로 정함, 그랜저 문서 연식 '2023-24'. 조향·종방향은 다른 CAN-FD 차처럼 메시지로. 주행 기록 없음.
+  HYUNDAI_AZERA_7TH_GEN = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Azera 2023-24", "All", car_parts=CarParts.common([CarHarness.hyundai_a]))],
+    CarSpecs(wheelbase=2.895, steerRatio=16.5),
+  )
+  HYUNDAI_IONIQ_5_N = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Ioniq 5 N (with HDA II) 2024", "Highway Driving Assist II", car_parts=CarParts.common([CarHarness.hyundai_m]))],
+    CarSpecs(wheelbase=3.00, steerRatio=12.54),
+    flags=HyundaiFlags.EV,
+  )
+  HYUNDAI_SONATA_2024 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Sonata 2024-25", "All", car_parts=CarParts.common([CarHarness.hyundai_a]))],
+    CarSpecs(wheelbase=2.84, steerRatio=12.81),
+  )
+  HYUNDAI_KONA_HEV_2ND_GEN = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Kona Hybrid 2024", car_parts=CarParts.common([CarHarness.hyundai_l]))],
+    CarSpecs(wheelbase=2.66, steerRatio=13.6, tireStiffnessFactor=0.385),
+  )
+  KIA_K5_DL3_24_HEV = HyundaiCanFDPlatformConfig(
+    [
+      HyundaiCarDocs("Kia K5 Hybrid 2024", "Highway Driving Assist II", car_parts=CarParts.common([CarHarness.hyundai_k])),
+    ],
+    CarSpecs(wheelbase=2.85, steerRatio=13.27, tireStiffnessFactor=0.5),
+  )
 
 
 class Buttons:
