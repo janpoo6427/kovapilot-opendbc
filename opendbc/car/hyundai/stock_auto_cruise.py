@@ -19,6 +19,14 @@ stock cruise the next accelerator press starts again. The driver turning cruise 
 camera MAIN is on) locks the start until the driver presses SET or RES, the cruise turns on again (also with MAIN), or the
 car is in Park (carrot cancel state).
 
+Like carrot (selfdrive/car/cruise.py autoCruiseControl_cancel_timer) no start is made in the first DRIVE_START_WAIT_S
+(20 s) in Drive (janpoo 12/07 19:33 3 = A, kova_drive20s_1207: cruise came on too early in parking lots, the same wait as
+kovapilot engagement/pedal_resume.py DRIVE_AUTO_START_WAIT_NS): any gear other than Drive fills the wait again, also
+right after ignition, so every shift P/R/N to D waits 20 s again. The end of the wait is no start moment: the next
+accelerator press or release after it starts as before (a pedal held over the end starts at its release). The driver
+buttons and the standby presses in Park are not held back.
+KOVA: D 넣고 20초 동안은 자동 SET 안 누름(P·R·N 거치면 다시 20초), 버튼·주차 대기 누름은 그대로 — kovapilot 쪽과 같은 20초.
+
 Standby (janpoo 11/29, option (a), STANDBY_IN_PARK): after ignition and at every stop in Park the camera MAIN and LFA are
 turned on in advance (MAIN while the camera MAIN is off, LFA while the camera LFA_ICON is 0), once each per Park stop and
 never against a driver press there, so a start in Drive needs only SET. STANDBY_IN_PARK False is option (b): MAIN and SET
@@ -42,6 +50,9 @@ DRIVER_HOLDOFF_S = 1.0      # after the last driver cruise button frame
 MIN_SPEED_KPH = 10.0        # carrot make_spam_button: hud_control.leadVisible or v_ego_kph > 10
 MAX_STEERING_ANGLE_DEG = 70.0  # carrot AUTO_CRUISE_MAX_STEERING_ANGLE
 STANDBY_IN_PARK = True      # janpoo 11/29 (a): MAIN and LFA standby in Park; False: (b) MAIN and SET at the start
+# carrot autoCruiseControl_cancel_timer = 20 * 100 frames (selfdrive/car/cruise.py, 2c380c9be): no start in the first 20 s
+# in Drive (janpoo 12/07 19:33 3 = A); the same value as kovapilot engagement/pedal_resume.py DRIVE_AUTO_START_WAIT_NS
+DRIVE_START_WAIT_S = 20.0
 
 GearShifter = structs.CarState.GearShifter
 
@@ -77,6 +88,7 @@ class StockAutoCruise:
     self.standby = STANDBY_IN_PARK
     self.standby_done = {MAIN: False, LFA: False}  # pressed (or pressed by the driver) in this Park stop
     self.presses = []          # (frame, button) for tests and replay
+    self.drive_frame = None    # first frame of this time in Drive (carrot cancel timer: full out of Drive)
 
   @staticmethod
   def _driver_pressed(CS):
@@ -122,6 +134,12 @@ class StockAutoCruise:
     if cruise_on and not self.cruise_prev:
       self.locked = False  # cruise on again (by the driver, also with MAIN, or by a press)
     self.cruise_prev = cruise_on
+    # every frame, before anything can return: the gear alone (carrot: CS.gearShifter != drive fills the timer)
+    if out.gearShifter != GearShifter.drive:
+      self.drive_frame = None
+    elif self.drive_frame is None:
+      self.drive_frame = frame
+    drive_wait = self.drive_frame is None or frame - self.drive_frame < _frames(DRIVE_START_WAIT_S)
     if self._driver_pressed(CS):
       if CS.cruise_buttons[-1] == Buttons.CANCEL or (CS.main_buttons[-1] and self._camera_main(CS)):
         self.locked = True
@@ -152,7 +170,7 @@ class StockAutoCruise:
     if self.standby and parked and self.allowed and not cruise_on and out.canValid and abs(out.vEgo) < 0.1 and not out.brakePressed:
       self._end()
       return self._standby_press(frame, CS)
-    if (not self.allowed or self.locked or cruise_on or out.gearShifter != GearShifter.drive or
+    if (not self.allowed or self.locked or cruise_on or out.gearShifter != GearShifter.drive or drive_wait or
         out.brakePressed or out.brakeHoldActive or out.parkingBrake or not out.canValid):
       self._end()
       return None
