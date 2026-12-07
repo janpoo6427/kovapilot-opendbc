@@ -249,6 +249,15 @@ struct CarState {
   # (the old gas field is deprecated upstream and stays unused).
   kovaGasDepth @70 :Float32;
 
+  trailerState @71 :TrailerState;
+
+  enum TrailerState {
+    unknown @0;
+    disconnected @1;
+    connected @2;
+    staleConnected @3; # attachment was observed and disconnection has not been confirmed
+  }
+
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
 

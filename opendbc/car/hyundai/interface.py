@@ -10,6 +10,7 @@ from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.radar_interface import RadarInterface
+from opendbc.car.hyundai.trailer import TrailerStateObserver
 
 ButtonType = structs.CarState.ButtonEvent.Type
 Ecu = structs.CarParams.Ecu
@@ -83,6 +84,7 @@ class CarInterface(CarInterfaceBase):
     super().__init__(CP)
     flags = CP.flags
     angle_canfd = bool(flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.trailer_observer = TrailerStateObserver(CanBus(CP).ECAN) if angle_canfd else None
     self.copy_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if angle_canfd else None
     self.copy_rejected_cam_src = CanBus(CP).CAM + REJECTED_SRC_OFFSET if angle_canfd else None
     # KOVA: a turn signal frame later than panda allows after its stock frame is dropped by design (spas_blinker.py)
@@ -91,6 +93,8 @@ class CarInterface(CarInterfaceBase):
 
   def update(self, can_packets):
     ret = super().update(can_packets)
+    if self.trailer_observer is not None:
+      ret.trailerState = self.trailer_observer.update(can_packets)
     # KOVA: count the rejected stock-frame copies, so the host can tell them from panda refusing the steering frames
     if self.copy_rejected_src is not None or self.spas_rejected_src is not None:
       src = self.copy_rejected_src

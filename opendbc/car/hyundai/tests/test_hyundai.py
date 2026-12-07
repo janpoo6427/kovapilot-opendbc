@@ -1152,6 +1152,39 @@ class TestHyundaiFingerprint(unittest.TestCase):
     pt_parser = CarState(CP).get_can_parsers(CP)[Bus.pt]
     assert pt_parser.message_states[0x1BA].ignore_alive
 
+  def test_trailer_observation_preserves_can_health_and_other_car_state(self):
+    CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, self._ioniq9_fingerprint(), self._ioniq9_fw(), False, False, False)
+    observed = CarInterface(CP)
+    reference = CarInterface(CP)
+    reference.trailer_observer = None
+    packer = CANPacker("hyundai_canfd_generated")
+    bus = CanBus(CP).ECAN
+    reference.update([])
+    observed.update([])
+    assert 0x437 not in observed.can_parsers[Bus.pt].addresses
+
+    for step, (signal, expected) in enumerate(((None, "unknown"), (0, "disconnected"), (1, "connected")), 1):
+      frames = [packer.make_can_msg(message.name, parser.bus, {})
+                for parser in observed.can_parsers.values() for message in parser.message_states.values()]
+      if signal is not None:
+        frames.append((0x437, bytes([signal]) + bytes(7), bus))
+      packets = [(step * 10_000_000, frames)]
+      baseline = reference.update(packets).to_dict()
+      state = observed.update(packets)
+      assert state.canValid and not state.canTimeout
+      with CarStateStruct.from_bytes(state.to_bytes()) as decoded:
+        assert decoded.trailerState == expected
+      actual = state.to_dict()
+      actual.pop("trailerState")
+      baseline.pop("trailerState", None)
+      assert actual == baseline
+
+  def test_trailer_frame_ignored_without_angle_capability(self):
+    CP = CarInterface.get_non_essential_params(CAR.HYUNDAI_IONIQ_9)
+    interface = CarInterface(CP)
+    frame = (0x437, bytes([1]) + bytes(7), CanBus(CP).ECAN)
+    assert interface.update([(1, [frame])]).trailerState == "unknown"
+
   def test_angle_steering_config_is_complete_and_passive(self):
     steering_config = CANFD_ANGLE_STEERING_PROFILE
     assert steering_config.api == HyundaiCanFDSteeringApi.ANGLE_LFA_ALT
