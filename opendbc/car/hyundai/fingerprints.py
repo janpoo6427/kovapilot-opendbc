@@ -1105,6 +1105,8 @@ FW_VERSIONS = {
     ],
     (Ecu.fwdCamera, 0x7c4, None): [
       b'\xf1\x00ME  MFC  AT KOR LHD 1.00 1.01 99211-GO000 250103',
+      # KOVA kova_carrotcarsimpl_1207: carrot abbe9fa5 opendbc_repo/opendbc/car/hyundai/fingerprints.py:1113
+      b'\xf1\x00ME  MFC  AT KOR LHD 1.00 1.00 99211-GO000 241007',
     ],
     (Ecu.adas, 0x730, None): [
       b'\xf1\x00ME  FBL5 1.00 1.01 250122',
@@ -1313,9 +1315,13 @@ FW_VERSIONS = {
     ],
     (Ecu.fwdCamera, 0x7c4, None): [
       b'\xf1\x00FE  MFC  AT KOR LHD 1.00 1.00 99211-M5100 201218',
+      # KOVA kova_carrotcarsimpl_1207: carrot abbe9fa5 opendbc_repo/opendbc/car/hyundai/fingerprints.py:1197
+      b'\xf1\x00FE  MFC  AT KOR LHD 1.00 1.02 99211-M5100 220405',
     ],
     (Ecu.eps, 0x7d4, None): [
       b'\xf1\x00FE  MDPS C 1.00 1.05 56340-M5000 9903',
+      # KOVA kova_carrotcarsimpl_1207: carrot abbe9fa5 opendbc_repo/opendbc/car/hyundai/fingerprints.py:1201
+      b'\xf1\x00FE  MDPS C 1.00 1.06 56340-M5000 1625',
     ],
     (Ecu.fwdRadar, 0x7d0, None): [
       b'\xf1\x00FE__ SCC FHCUP      1.00 1.05 99110-M5000         ',
