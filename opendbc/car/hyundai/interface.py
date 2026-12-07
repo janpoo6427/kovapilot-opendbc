@@ -3,6 +3,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (CANFD_ANGLE_LONGITUDINAL_PROFILE, CANFD_ANGLE_STEERING_PROFILE, CAR, DBC,
                                        HyundaiCanFDEcuDisableStrategy, HyundaiFlags, HyundaiSafetyFlags)
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
+from opendbc.car.hyundai.radar_scc_moved import apply_radar_scc_moved
 from opendbc.car.hyundai.spas_blinker import SPAS_MSGS, spas_blinker_present
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
@@ -105,9 +106,11 @@ class CarInterface(CarInterfaceBase):
     return ret
 
   DRIVABLE_GEARS = (structs.CarState.GearShifter.sport, structs.CarState.GearShifter.manumatic)
+  KOVA_RADAR_SCC_MOVED = True  # KOVA kova_sorentolongimpl_1207: _get_params takes kova_radar_scc_moved
 
   @staticmethod
-  def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
+  def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs,
+                  kova_radar_scc_moved: bool = False) -> structs.CarParams:
     ret.brand = "hyundai"
 
     if ret.flags & HyundaiFlags.CANFD:
@@ -216,6 +219,13 @@ class CarInterface(CarInterfaceBase):
       # These cars use the FCA11 message for the AEB and FCW signals, all others use SCC12
       if 0x38d in fingerprint[0] or 0x38d in fingerprint[2]:
         ret.flags |= HyundaiFlags.USE_FCA.value
+
+      # KOVA kova_sorentolongimpl_1207 (janpoo 12/07 14:04:50 decision 1 A, radar_scc_moved.py): a radar rewired to bus 2,
+      # as kovapilot's check found it at an earlier start, on a car comma keeps from longitudinal with FCA11: the camera SCC
+      # path below (safety param 8, cruise on bus 2, stock FCA11/FCA12 forwarded, no radar disable) and openpilot
+      # longitudinal offered (LEGACY stays out). Without the check result every car is as before.
+      # KOVA: 레이더를 버스 2로 옮긴 차(kovapilot 확인값·범위 A·FCA11)만 아래 카메라 SCC 길 + 종방향 내놓음. 확인값 없으면 그대로.
+      apply_radar_scc_moved(ret, kova_radar_scc_moved)
 
       if ret.flags & HyundaiFlags.LEGACY:
         # these cars require a special panda safety mode due to missing counters and checksums in the messages

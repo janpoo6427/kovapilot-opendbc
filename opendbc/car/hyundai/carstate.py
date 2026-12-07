@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.radar_scc_moved import RadarSignalWatch, radar_scc_moved
 from opendbc.car.hyundai.spas_blinker import SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR, SpasStock, stalk_state
 from opendbc.car.hyundai.stock_hda_road import lfa_frames
 from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
@@ -116,6 +117,8 @@ class CarState(CarStateBase):
     self.canfd_cluster_speed_frames = 0
 
     self.params = CarControllerParams(CP)
+    # KOVA kova_sorentolongimpl_1207 (decision 2 A): the moved radar's SCC11 / FCA11 watch, with openpilot longitudinal only
+    self.radar_signal_watch = RadarSignalWatch() if CP.openpilotLongitudinalControl and radar_scc_moved(CP.flags) else None
 
     # KOVA kova_cpu50_1202: the flags update() and update_canfd() test in every 100 Hz step are tested once and again only
     # when CP.flags changed (card never changes them after the interface is made; some tests do). An IntFlag & costs an
@@ -278,6 +281,11 @@ class CarState(CarStateBase):
     ret.espDisabled = cp.vl["TCS11"]["TCS_PAS"] == 1
     ret.espActive = cp.vl["TCS11"]["ABS_ACT"] == 1
     ret.accFaulted = cp.vl["TCS13"]["ACCEnable"] != 0  # 0 ACC CONTROL ENABLED, 1-3 ACC CONTROL DISABLED
+    # KOVA kova_sorentolongimpl_1207 (janpoo 12/07 14:04:50 decision 2 A, radar_scc_moved.py): on a moved-radar car with
+    # openpilot longitudinal, SCC11 or FCA11 on bus 2 gone for more than 0.5 s is a cruise fault: openpilot longitudinal ends
+    # with a warning. KOVA: 옮긴 레이더의 SCC11·FCA11이 0.5초 넘게 없으면 크루즈 고장(종방향 내려놓고 경고).
+    if self.radar_signal_watch is not None and self.radar_signal_watch.lost(cp_cam):
+      ret.accFaulted = True
 
     if self.CP.flags & (HyundaiFlags.HYBRID | HyundaiFlags.EV | HyundaiFlags.FCEV):
       if self.CP.flags & HyundaiFlags.FCEV:

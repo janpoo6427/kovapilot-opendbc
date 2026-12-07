@@ -113,6 +113,8 @@ class CarInterfaceBase(ABC):
   RadarInterface: type['RadarInterfaceBase'] = RadarInterfaceBase
 
   DRIVABLE_GEARS: tuple[structs.CarState.GearShifter, ...] = ()
+  # KOVA kova_sorentolongimpl_1207: _get_params takes kova_radar_scc_moved (Hyundai, hyundai/radar_scc_moved.py)
+  KOVA_RADAR_SCC_MOVED: bool = False
 
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
@@ -150,7 +152,7 @@ class CarInterfaceBase(ABC):
 
   @classmethod
   def get_params(cls, candidate: str, fingerprint: dict[int, dict[int, int]], car_fw: list[structs.CarParams.CarFw],
-                 alpha_long: bool, is_release: bool, docs: bool) -> structs.CarParams:
+                 alpha_long: bool, is_release: bool, docs: bool, kova_radar_scc_moved: bool = False) -> structs.CarParams:
     ret = CarInterfaceBase.get_std_params(candidate)
 
     platform = PLATFORMS[candidate]
@@ -162,7 +164,12 @@ class CarInterfaceBase(ABC):
     ret.tireStiffnessFactor = platform.config.specs.tireStiffnessFactor
     ret.flags |= int(platform.config.flags)
 
-    ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs)
+    # KOVA kova_sorentolongimpl_1207: the radar rewiring kovapilot found goes only to the interfaces that take it; every
+    # other call is the one before. KOVA: 레이더 개조 확인값은 받는 인터페이스(현대)에만, 나머지 부름은 그대로.
+    if kova_radar_scc_moved and cls.KOVA_RADAR_SCC_MOVED:
+      ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs, kova_radar_scc_moved=True)  # type: ignore[call-arg]
+    else:
+      ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs)
 
     # Set params dependent on values set by the car interface
     ret.rotationalInertiaPerMass = scale_rot_inertia_per_mass(ret.wheelbase)
