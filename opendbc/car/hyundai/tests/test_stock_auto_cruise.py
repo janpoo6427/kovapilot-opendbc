@@ -42,6 +42,9 @@ class Car:
     self.frame = 0
     self.camera_reacts = True
     self.lfa_on = False
+    # KOVA kova_drive20s_1207: the car has stood in Drive for the 20 s wait before frame 0 (janpoo 12/07 19:33 1 = A)
+    for frame in range(-sac._frames(sac.DRIVE_START_WAIT_S), 0):
+      self.sac.update(frame, SimpleNamespace(hudControl=SimpleNamespace(leadVisible=self.lead)), self.cs())
 
   def cs(self):
     return SimpleNamespace(
@@ -238,6 +241,7 @@ class TestStockAutoCruise(unittest.TestCase):
     car.step(5)
     car.gear = GearShifter.drive
     car.step(5)
+    car.step(sac._frames(sac.DRIVE_START_WAIT_S))  # KOVA: the 20 s wait in Drive (janpoo 12/07 19:33 1 = A)
     car.gas = True
     car.step(10)
     self.assertEqual(car.starts(), [hs.MAIN])
@@ -299,6 +303,7 @@ class TestStockAutoCruiseStandby(unittest.TestCase):
     self.assertTrue(car.main_on and car.lfa_on)
     car.gear = GearShifter.drive
     car.v_ego = 20.0
+    car.step(sac._frames(sac.DRIVE_START_WAIT_S))  # KOVA: the 20 s wait in Drive (janpoo 12/07 19:33 1 = A)
     car.gas = True
     car.step(30)
     self.assertEqual(car.starts(), [hs.MAIN, hs.LFA, hs.SET])  # in Drive only SET
@@ -375,12 +380,13 @@ class TestStockAutoCruiseCarController(unittest.TestCase):
                                   rightLaneChangeAvailable=False)
     CC = SimpleNamespace(enabled=False, latActive=False, cruiseControl=SimpleNamespace(override=False), hudControl=hud_control)
     sent = []
-    for frame in range(frames):
+    wait = sac._frames(sac.DRIVE_START_WAIT_S)  # KOVA: the 20 s wait in Drive first (janpoo 12/07 19:33 1 = A); frames counted after it
+    for frame in range(wait + frames):
       controller.frame = frame
-      CS.out.gasPressed = frame >= 20
+      CS.out.gasPressed = frame - wait >= 20
       for address, dat, bus in controller.create_canfd_msgs(True, 0, 80, 0.1, False, hud_control, CS, CC, CS.ccnc_161_nanos):
         if address == 0x1CF:
-          sent.append((frame, bus, bytes(dat)))
+          sent.append((frame - wait, bus, bytes(dat)))
     return controller, sent
 
   def test_carcontroller_sets_only_with_flag(self):
