@@ -263,6 +263,11 @@ typedef struct {
   // KOVA kova_hdaset_1202: a third received id (0 none), without a host frame (the mode takes the bytes from another kept frame)
   uint32_t fwd_replace_addr3;
   uint8_t fwd_replace_rx_bus3;
+  // KOVA kova_lfagreen3_1208: a fourth id the same way as the second, with a kept host frame (0 none)
+  // KOVA kova_lfagreen3_1208: 네 번째 이름(둘째와 같은 꼴, 호스트 사본 있음, 0 = 없음)
+  uint32_t fwd_replace_addr4;
+  uint8_t fwd_replace_rx_bus4;
+  uint8_t fwd_replace_host_bus4;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -323,6 +328,15 @@ void safety_alternative_experience(int alt_exp);
 // only when the camera cruise state turns on: an accepted SET or MAIN copy counts as the recent cruise button for that rising
 // edge, like the driver SET or MAIN.
 #define ALT_EXP_STOCK_AUTO_CRUISE 512U
+
+// KOVA kova_lfagreen3_1208 (janpoo 12/08 13:21, 13:33, 13:37, 14:27): stock LFA green (Hyundai CAN FD angle steering, the carrot
+// form). The camera MDPS mirror (0xEA on bus 2) may carry the stock fault and LKA torque fields (byte 6 bits 0-3) unchanged,
+// the no-fault value 0 in place of a short external-only fault, and the driver torque + 220; the host may send a copy of the
+// car's hands-on frame 0x2AF towards the camera (bus 2, the car frame is then not forwarded) and keeps the cluster LFA icons
+// (CCNC_0x161 LFA_ICON, LFAHDA_CLUSTER 0x1E0 LFA_ICON) green only with lateral control. Off: as before.
+// KOVA kova_lfagreen3_1208: 순정 LFA 초록(carrot 꼴). 카메라 쪽 MDPS 사본에 차 고장·LKA 토크 칸 그대로·짧은 밖 고장 0·운전자 토크 +220,
+// 손 닿음 0x2AF 사본(차 것은 안 넘김), 계기판 LFA 두 아이콘은 조향 허락 중에만 초록. 꺼짐이면 지금과 같음.
+#define ALT_EXP_STOCK_LFA_GREEN 256U
 
 typedef enum {
   CHRYSLER_RAM_DT,
@@ -464,6 +478,18 @@ typedef struct {
   uint32_t hyundai_4b9_host_ts;        // the last accepted one
   uint32_t hyundai_4b9_window_ts;      // start of the current host 0x4B9 window
   uint8_t hyundai_4b9_window_cnt;      // host 0x4B9 frames accepted in it
+  // KOVA kova_lfagreen3_1208 (ALT_EXP_STOCK_LFA_GREEN): the car's hands-on frame 0x2AF (bus 0) and the host copies of it towards
+  // the camera (bus 2), and the host LFAHDA_CLUSTER 0x1E0 copy (bus 0, kept) whose LFA_ICON goes into the camera frames
+  // KOVA kova_lfagreen3_1208: 차 손 닿음 0x2AF(최신·바로 앞)·카메라로 가는 사본, 계기판 0x1E0 사본(들고 있다 LFA 칸만)
+  uint8_t hyundai_touch_stock[8];      // the newest car 0x2AF frame
+  bool hyundai_touch_stock_valid;
+  uint8_t hyundai_touch_stock_prev[8]; // the one before
+  bool hyundai_touch_stock_prev_valid;
+  bool hyundai_touch_host_seen;        // a valid host 0x2AF copy was accepted
+  uint32_t hyundai_touch_host_ts;      // the last one
+  bool hyundai_lfahda_host_seen;       // a valid host LFAHDA_CLUSTER copy was kept
+  uint32_t hyundai_lfahda_host_ts;     // the last one
+  uint8_t hyundai_lfahda_host_icon;    // its LFA_ICON (bits 47-48)
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

@@ -317,7 +317,10 @@ static bool fwd_replace_wanted(const CANPacket_t *msg) {
                       (msg->bus == hooks->fwd_replace_rx_bus2);
   const bool third = (hooks->fwd_replace_addr3 != 0U) && (msg->addr == hooks->fwd_replace_addr3) &&
                      (msg->bus == hooks->fwd_replace_rx_bus3);
-  return (hooks->fwd_replace != NULL) && (first || second || third);
+  // KOVA kova_lfagreen3_1208: or a fourth (fwd_replace_addr4 0 = none). KOVA kova_lfagreen3_1208: 네 번째 이름도(0 = 없음).
+  const bool fourth = (hooks->fwd_replace_addr4 != 0U) && (msg->addr == hooks->fwd_replace_addr4) &&
+                      (msg->bus == hooks->fwd_replace_rx_bus4);
+  return (hooks->fwd_replace != NULL) && (first || second || third || fourth);
 }
 
 // KOVA (SAFETY_FWD_REPLACE_HOOKS): the firmware asks safety_fwd_replace only when this is true; it only reads the setup
@@ -546,7 +549,10 @@ bool safety_fwd_replace_source(const CANPacket_t *msg) {
   const bool first = (msg->addr == hooks->fwd_replace_addr) && (msg->bus == hooks->fwd_replace_host_bus);
   const bool second = (hooks->fwd_replace_addr2 != 0U) && (msg->addr == hooks->fwd_replace_addr2) &&
                       (msg->bus == hooks->fwd_replace_host_bus2);
-  return (hooks->fwd_replace != NULL) && (first || second);
+  // KOVA kova_lfagreen3_1208: the fourth id's kept host frame too. KOVA kova_lfagreen3_1208: 네 번째 이름의 호스트 사본도.
+  const bool fourth = (hooks->fwd_replace_addr4 != 0U) && (msg->addr == hooks->fwd_replace_addr4) &&
+                      (msg->bus == hooks->fwd_replace_host_bus4);
+  return (hooks->fwd_replace != NULL) && (first || second || fourth);
 }
 
 // 1Hz safety function called by main

@@ -125,6 +125,158 @@ static bool hyundai_canfd_camera_mdps_fault_ok(uint8_t requested_fault, uint8_t 
   return (requested_fault == expected_fault) || hidden_fault;
 }
 
+// KOVA kova_lfagreen3_1208 (janpoo 12/08 13:21 'carrot way', 13:33 'we keep sending it', 13:37 'while openpilot steers', 14:27):
+// stock LFA green while openpilot steers (ALT_EXP_STOCK_LFA_GREEN), the carrot form (carrot 2c380c9be hyundaicanfd.py 156-191:
+// the camera MDPS mirror keeps the stock fault, driver torque + 220 and a hands-on copy 0x2AF in frame % 1000 < 40; carrot
+// safety_hyundai_canfd.h 263-291: the host 0xEA and 0x2AF replace the car frames towards the camera). Angle steering only; without
+// the flag every check below is the one before, byte for byte.
+// KOVA kova_lfagreen3_1208: 순정 LFA 초록(carrot 꼴). 각도 조향 + 비트일 때만, 비트가 꺼지면 아래 검사는 모두 지금 그대로.
+static bool hyundai_canfd_stock_lfa_green_enabled(void) {
+  return safety_setup.hyundai_canfd_angle_steering &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_LFA_GREEN) != 0U);
+}
+
+// The driver torque in the mirror (MDPS_StrTqSnsrVal 80|13 raw, byte 10 and byte 11 bits 0-4) is the stock one or the stock one
+// + 220 (carrot STEERING_COL_TORQUE += 220, the same field), only while that stays in the valid range (0x1FFD); the other bits
+// of byte 11 stay stock. KOVA kova_lfagreen3_1208: 운전자 토크는 차 값 또는 차 값 + 220(유효 범위 안일 때만).
+#define HYUNDAI_CANFD_TORQUE_SPOOF 220U
+#define HYUNDAI_CANFD_TORQUE_VALID_MAX 0x1FFDU
+static uint32_t hyundai_canfd_mdps_driver_torque(const uint8_t *data) {
+  return ((uint32_t)data[10]) | (((uint32_t)data[11] & 0x1FU) << 8U);
+}
+
+static bool hyundai_canfd_camera_mdps_torque_ok(const uint8_t *sent_data, const uint8_t *stock_data) {
+  const uint32_t sent = hyundai_canfd_mdps_driver_torque(sent_data);
+  const uint32_t stock = hyundai_canfd_mdps_driver_torque(stock_data);
+  const bool other_bits = (sent_data[11] & 0xE0U) == (stock_data[11] & 0xE0U);
+  const bool spoof = ((stock + HYUNDAI_CANFD_TORQUE_SPOOF) <= HYUNDAI_CANFD_TORQUE_VALID_MAX) &&
+                     (sent == (stock + HYUNDAI_CANFD_TORQUE_SPOOF));
+  return other_bits && ((sent == stock) || spoof);
+}
+
+// With the flag the stock fault goes unchanged (0 stays 0), and a short external-only fault that began while openpilot steered
+// may go as 0 (no fault) for its first HYUNDAI_CANFD_EXT_FAULT_HIDE_US (janpoo 14:27, decision 3 A).
+// KOVA kova_lfagreen3_1208: 고장은 차 값 그대로, 짧은 밖 고장(2)의 처음 0.5초는 0(고장 없음)도 허락.
+static bool hyundai_canfd_camera_mdps_fault_green_ok(uint8_t requested_fault, uint8_t stock_fault, bool ext_fault_hide) {
+  const bool hidden_fault = ext_fault_hide && (stock_fault == 2U) && (requested_fault == 0U);
+  return (requested_fault == stock_fault) || hidden_fault;
+}
+
+// The car's hands-on frame 0x2AF (HOD_FD_01_100ms, 8 bytes, 10 Hz, bus 0; carrot DBC STEER_TOUCH_2AF): a host copy towards the
+// camera (bus 2) is the newest or the one before car frame unchanged, or that frame with only TOUCH_DETECT (byte 2) 3, TOUCH1
+// (byte 4) 50, TOUCH2 (byte 5) 50 and CHECKSUM_ (byte 0) the carrot crc8 of bytes 1-7 (poly 0x2F, init 0xFF, out xor 0xFF).
+// While a host copy came within HYUNDAI_CANFD_TOUCH_HOST_MAX_AGE_US (2.5 car frames) the car frame does not go to the camera
+// (hyundai_canfd_fwd_hook), always, not only while openpilot steers (janpoo 13:33); without host copies it goes again.
+// KOVA kova_lfagreen3_1208: 손 닿음 0x2AF 사본 = 차 최신(또는 바로 앞) 그대로, 또는 창에서 바이트 2·4·5·0 만 carrot 값. 사본이 새 것이면 차 것은 안 넘김.
+#define HYUNDAI_CANFD_TOUCH_HOST_MAX_AGE_US 250000U
+static uint8_t hyundai_canfd_touch_crc8(const uint8_t *data) {
+  uint8_t crc = 0xFFU;
+  for (uint8_t i = 1U; i < 8U; i++) {
+    crc ^= data[i];
+    for (uint8_t j = 0U; j < 8U; j++) {
+      if ((crc & 0x80U) != 0U) {
+        crc = (uint8_t)(((uint32_t)crc << 1U) ^ 0x2FU);
+      } else {
+        crc = (uint8_t)((uint32_t)crc << 1U);
+      }
+    }
+  }
+  return (uint8_t)(crc ^ 0xFFU);
+}
+
+static bool hyundai_canfd_touch_copy_of(const uint8_t *sent_data, const uint8_t *stock_data) {
+  bool same = true;
+  bool window = true;
+  for (uint8_t i = 0U; i < 8U; i++) {
+    same = same && (sent_data[i] == stock_data[i]);
+    if ((i == 1U) || (i == 3U) || (i == 6U) || (i == 7U)) {
+      window = window && (sent_data[i] == stock_data[i]);
+    }
+  }
+  window = window && (sent_data[2] == 3U) && (sent_data[4] == 50U) && (sent_data[5] == 50U) &&
+           (sent_data[0] == hyundai_canfd_touch_crc8(sent_data));
+  return same || window;
+}
+
+static bool hyundai_canfd_touch_copy_ok(const CANPacket_t *msg) {
+  const bool current = safety.hyundai_touch_stock_valid && hyundai_canfd_touch_copy_of(msg->data, safety.hyundai_touch_stock);
+  const bool previous = safety.hyundai_touch_stock_prev_valid &&
+                        hyundai_canfd_touch_copy_of(msg->data, safety.hyundai_touch_stock_prev);
+  return hyundai_canfd_stock_lfa_green_enabled() && (current || previous);
+}
+
+static bool hyundai_canfd_touch_host_fresh(void) {
+  return safety.hyundai_touch_host_seen &&
+         (safety_get_ts_elapsed(safety_ts, safety.hyundai_touch_host_ts) < HYUNDAI_CANFD_TOUCH_HOST_MAX_AGE_US);
+}
+
+// The cluster LFA icons: CCNC_0x161 LFA_ICON (byte 28 bits 0-3) and LFAHDA_CLUSTER 0x1E0 LFA_ICON (47|2, carrot DBC
+// HDA_LFA_SymSta: byte 5 bit 7 and byte 6 bit 0), 1 gray, 2 green. With the flag green only from a kept host copy with lateral
+// control (the host draws it while openpilot steers); otherwise the camera's value with green (2) shown gray (1).
+// The host LFAHDA_CLUSTER copy (bus 0) never goes out itself: panda keeps its LFA_ICON for HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US
+// and puts it into the camera frames it forwards to the cluster, with the camera counter and the checksum redone; every other
+// field (HDA_CntrlModSta, the sound HDA_LFA_WrnSnd, ...) stays the camera's.
+// KOVA kova_lfagreen3_1208: 계기판 LFA 두 아이콘은 조향 허락 + 호스트 사본이 초록일 때만 초록, 아니면 카메라 값에서 초록만 회색.
+#define HYUNDAI_CANFD_LFA_ICON_GREEN 2U
+#define HYUNDAI_CANFD_LFA_ICON_GRAY 1U
+static uint8_t hyundai_canfd_lfahda_icon(const uint8_t *data) {
+  return (uint8_t)((((uint32_t)data[5] >> 7U) & 0x1U) | (((uint32_t)data[6] & 0x1U) << 1U));
+}
+
+static uint8_t hyundai_canfd_lfa_icon_shown(uint8_t camera_icon, bool host_green) {
+  uint8_t icon = camera_icon;
+  if (host_green && lateral_controls_allowed()) {
+    icon = HYUNDAI_CANFD_LFA_ICON_GREEN;
+  } else if (camera_icon == HYUNDAI_CANFD_LFA_ICON_GREEN) {
+    icon = HYUNDAI_CANFD_LFA_ICON_GRAY;
+  } else {
+    // the camera's value
+  }
+  return icon;
+}
+
+static bool hyundai_canfd_lfahda_host_valid(const CANPacket_t *msg) {
+  const bool green = hyundai_canfd_lfahda_icon(msg->data) == HYUNDAI_CANFD_LFA_ICON_GREEN;
+  return hyundai_canfd_stock_lfa_green_enabled() && (!green || lateral_controls_allowed()) &&
+         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+}
+
+// safety_tx_kept (LFAHDA_CLUSTER part): keeps an accepted host copy (the check runs again here)
+static bool hyundai_canfd_lfahda_tx_kept(const CANPacket_t *msg) {
+  const bool lfahda = safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1E0U, 0U, 16U);
+  if (lfahda && hyundai_canfd_lfahda_host_valid(msg)) {
+    safety.hyundai_lfahda_host_icon = hyundai_canfd_lfahda_icon(msg->data);
+    safety.hyundai_lfahda_host_seen = true;
+    safety.hyundai_lfahda_host_ts = safety_ts;
+  }
+  return lfahda;
+}
+
+// safety_fwd_replace (LFAHDA_CLUSTER part): the camera frame on its way to the cluster, only with the flag
+static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  if (hyundai_canfd_stock_lfa_green_enabled() && msg_matches(msg, 0x1E0U, 2U, 16U)) {
+    const bool host_fresh = safety.hyundai_lfahda_host_seen &&
+                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfahda_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
+    const uint8_t camera_icon = hyundai_canfd_lfahda_icon(msg->data);
+    const uint8_t icon = hyundai_canfd_lfa_icon_shown(camera_icon,
+                                                      host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN));
+    if (icon != camera_icon) {
+      CANPacket_t out = *to_send;
+      out.data[5] = (uint8_t)((out.data[5] & 0x7FU) | (uint8_t)((icon & 0x1U) << 7U));
+      out.data[6] = (uint8_t)((out.data[6] & 0xFEU) | (uint8_t)((icon >> 1U) & 0x1U));
+      const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+      out.data[0] = (uint8_t)(chksum & 0xFFU);
+      out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+      for (uint8_t i = 0U; i < 16U; i++) {
+        to_send->data[i] = out.data[i];
+      }
+      replaced = true;
+    }
+  }
+  return replaced;
+}
+
 // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
 // BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus, so a second sender
 // with the same id must not start together with it. A host frame therefore never goes out when it arrives: panda keeps it
@@ -181,6 +333,15 @@ static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
     } else if ((addr == 0x4B9U) && (msg->bus == 0U)) {
       safety.hyundai_4b9_car_seen = true;
       safety.hyundai_4b9_car_ts = safety_ts;
+    } else if ((addr == 0x2AFU) && msg_matches(msg, 0x2AFU, 0U, 8U) && hyundai_canfd_stock_lfa_green_enabled()) {
+      // KOVA kova_lfagreen3_1208: the car's hands-on frame, only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok)
+      // KOVA kova_lfagreen3_1208: 차 손 닿음 0x2AF 최신·바로 앞 장(비트 켬 때만)
+      for (uint8_t i = 0U; i < 8U; i++) {
+        safety.hyundai_touch_stock_prev[i] = safety.hyundai_touch_stock[i];
+        safety.hyundai_touch_stock[i] = msg->data[i];
+      }
+      safety.hyundai_touch_stock_prev_valid = safety.hyundai_touch_stock_valid;
+      safety.hyundai_touch_stock_valid = true;
     } else {
       // not read here
     }
@@ -879,6 +1040,7 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_ccnc_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x161U, 2U, 32U)) {
     CANPacket_t out = *to_send;
+    bool host_applied = false;  // KOVA kova_lfagreen3_1208
     if (host_fresh) {
       const bool control = lateral_controls_allowed();
       for (uint8_t i = 2U; i < 32U; i++) {
@@ -887,6 +1049,7 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
       }
       if (control || hyundai_canfd_ccnc_display_only(&out)) {
         replaced = true;
+        host_applied = control;
       } else {
         out = *to_send;
       }
@@ -894,6 +1057,17 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
     if (hyundai_canfd_adas_texts_clear_enabled()) {
       const bool cleared = hyundai_canfd_ccnc_texts_clear(&out);
       replaced = replaced || cleared;
+    }
+    // KOVA kova_lfagreen3_1208: with ALT_EXP_STOCK_LFA_GREEN the LFA_ICON (byte 28 bits 0-3) is green only from the kept host
+    // copy with lateral control (hyundai_canfd_lfa_icon_shown); a camera green otherwise goes gray.
+    // KOVA kova_lfagreen3_1208: 비트 켬이면 LFA_ICON 초록은 조향 허락 + 호스트 사본일 때만, 카메라 초록은 회색으로.
+    if (hyundai_canfd_stock_lfa_green_enabled()) {
+      const uint8_t lfa_icon = out.data[28] & 0xFU;
+      const uint8_t shown = host_applied ? lfa_icon : hyundai_canfd_lfa_icon_shown(lfa_icon, false);
+      if (shown != lfa_icon) {
+        out.data[28] = (uint8_t)((out.data[28] & 0xF0U) | shown);
+        replaced = true;
+      }
     }
     if (replaced) {
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
@@ -910,7 +1084,8 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
 static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
   const bool kept = hyundai_canfd_tx_kept_hda_spas(msg);
   const bool ccnc = hyundai_canfd_ccnc_tx_kept(msg);
-  return kept || ccnc;
+  const bool lfahda = hyundai_canfd_lfahda_tx_kept(msg);  // KOVA kova_lfagreen3_1208 (ALT_EXP_STOCK_LFA_GREEN)
+  return kept || ccnc || lfahda;
 }
 
 // KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): the stock camera ADRV_0x1ea on its way to the cluster carries the same
@@ -962,13 +1137,17 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
   return replaced;
 }
 
-// safety_fwd_replace: the three named frames (hyundai_canfd_hooks fwd_replace_addr, fwd_replace_addr2 and fwd_replace_addr3)
+// safety_fwd_replace: the four named frames (hyundai_canfd_hooks fwd_replace_addr, fwd_replace_addr2, fwd_replace_addr3 and,
+// KOVA kova_lfagreen3_1208, fwd_replace_addr4)
 static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced;
   if (msg->addr == 0x161U) {
     replaced = hyundai_canfd_ccnc_fwd_replace(msg, to_send);
   } else if (msg->addr == 0x1EAU) {
     replaced = hyundai_canfd_adrv_fwd_replace(msg, to_send);
+  } else if (msg->addr == 0x1E0U) {
+    // KOVA kova_lfagreen3_1208: the fourth named frame (fwd_replace_addr4), LFAHDA_CLUSTER towards the cluster
+    replaced = hyundai_canfd_lfahda_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
   }
@@ -1279,8 +1458,13 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
     bool current_payload_matches = safety.hyundai_angle_stock_mdps_valid;
     bool previous_payload_matches = safety.hyundai_angle_stock_mdps_prev_valid;
+    // KOVA kova_lfagreen3_1208: with ALT_EXP_STOCK_LFA_GREEN the driver torque bytes 10-11 are checked on their own
+    // (hyundai_canfd_camera_mdps_torque_ok), byte 6 whole and the fault as stock. KOVA kova_lfagreen3_1208: 비트 켬이면
+    // 바이트 10·11(운전자 토크)은 따로, 바이트 6 전부·고장은 차 값과 같아야 함.
+    const bool stock_lfa_green = hyundai_canfd_stock_lfa_green_enabled();
     for (uint8_t i = 3U; i < 24U; i++) {
-      if ((i != 6U) && (i != 18U)) {
+      const bool torque_byte = stock_lfa_green && ((i == 10U) || (i == 11U));
+      if ((i != 6U) && (i != 18U) && !torque_byte) {
         current_payload_matches = current_payload_matches && (msg->data[i] == safety.hyundai_angle_stock_mdps[i]);
         previous_payload_matches = previous_payload_matches && (msg->data[i] == safety.hyundai_angle_stock_mdps_prev[i]);
       }
@@ -1296,17 +1480,29 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     const uint8_t expected_current_state = hyundai_canfd_camera_mdps_state(camera_state, safety.hyundai_angle_stock_mdps[18] & 0xFU);
     const uint8_t expected_previous_state = hyundai_canfd_camera_mdps_state(camera_state, safety.hyundai_angle_stock_mdps_prev[18] & 0xFU);
     const uint8_t sent_mdps_state = msg->data[18] & 0xFU;
+    const uint8_t byte6_mask = stock_lfa_green ? 0xFFU : 0xF0U;
+    const bool current_fault_ok = stock_lfa_green ?
+      hyundai_canfd_camera_mdps_fault_green_ok(requested_fault, current_stock_fault, ext_fault_hide) :
+      hyundai_canfd_camera_mdps_fault_ok(requested_fault, current_stock_fault, ext_fault_hide);
+    const bool previous_fault_ok = stock_lfa_green ?
+      hyundai_canfd_camera_mdps_fault_green_ok(requested_fault, previous_stock_fault, ext_fault_hide) :
+      hyundai_canfd_camera_mdps_fault_ok(requested_fault, previous_stock_fault, ext_fault_hide);
     current_payload_matches = current_payload_matches &&
                               (sent_mdps_state == expected_current_state) &&
-                              ((msg->data[6] & 0xF0U) == (safety.hyundai_angle_stock_mdps[6] & 0xF0U)) &&
-                              hyundai_canfd_camera_mdps_fault_ok(requested_fault, current_stock_fault, ext_fault_hide) &&
-                              ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps[18] & 0x80U));
+                              ((msg->data[6] & byte6_mask) == (safety.hyundai_angle_stock_mdps[6] & byte6_mask)) &&
+                              current_fault_ok &&
+                              ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps[18] & 0x80U)) &&
+                              (!stock_lfa_green || hyundai_canfd_camera_mdps_torque_ok(msg->data, safety.hyundai_angle_stock_mdps));
     previous_payload_matches = previous_payload_matches &&
                                (sent_mdps_state == expected_previous_state) &&
-                               ((msg->data[6] & 0xF0U) == (safety.hyundai_angle_stock_mdps_prev[6] & 0xF0U)) &&
-                               hyundai_canfd_camera_mdps_fault_ok(requested_fault, previous_stock_fault, ext_fault_hide) &&
-                               ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps_prev[18] & 0x80U));
-    const bool payload_violation = ((msg->data[6] & 0xFU) != 0x4U) ||
+                               ((msg->data[6] & byte6_mask) == (safety.hyundai_angle_stock_mdps_prev[6] & byte6_mask)) &&
+                               previous_fault_ok &&
+                               ((msg->data[18] & 0x80U) == (safety.hyundai_angle_stock_mdps_prev[18] & 0x80U)) &&
+                               (!stock_lfa_green ||
+                                hyundai_canfd_camera_mdps_torque_ok(msg->data, safety.hyundai_angle_stock_mdps_prev));
+    // without the flag LkaToiActvSta 0 and LkaToiUnblSta 1 (byte 6 bits 0-3 = 4), with it the stock bits (above)
+    const bool lka_toi_violation = !stock_lfa_green && ((msg->data[6] & 0xFU) != 0x4U);
+    const bool payload_violation = lka_toi_violation ||
                                    !safety.hyundai_angle_stock_lfa_valid ||
                                    (!current_payload_matches && !previous_payload_matches);
 
@@ -1454,6 +1650,24 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     tx = false;
   }
 
+  // KOVA kova_lfagreen3_1208: the hands-on copy towards the camera (hyundai_canfd_touch_copy_ok) and the kept LFAHDA_CLUSTER
+  // copy (hyundai_canfd_lfahda_host_valid), only with ALT_EXP_STOCK_LFA_GREEN; an invalid LFAHDA_CLUSTER copy also ends the
+  // kept one. KOVA kova_lfagreen3_1208: 손 닿음 사본·계기판 0x1E0 사본은 비트 켬일 때만, 검사를 못 넘으면 거절.
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x2AFU, 2U)) {
+    if (hyundai_canfd_touch_copy_ok(msg)) {
+      safety.hyundai_touch_host_seen = true;
+      safety.hyundai_touch_host_ts = safety_ts;
+    } else {
+      tx = false;
+    }
+  }
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1E0U, 0U)) {
+    if (!hyundai_canfd_lfahda_host_valid(msg)) {
+      safety.hyundai_lfahda_host_seen = false;
+      tx = false;
+    }
+  }
+
   return tx;
 }
 
@@ -1499,6 +1713,12 @@ static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
       safety.hyundai_lfa_stock_held = 0U;
     }
   }
+  // KOVA kova_lfagreen3_1208: the car's hands-on frame 0x2AF does not go to the camera while a host copy is fresh
+  // (ALT_EXP_STOCK_LFA_GREEN, hyundai_canfd_touch_host_fresh), like 0x12A above but always, also without steering (janpoo 13:33)
+  // KOVA kova_lfagreen3_1208: 호스트 손 닿음 사본이 새 것이면 차 0x2AF 는 카메라로 안 넘김(조향 조건 없음), 끊기면 다시 넘김.
+  if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x2AF)) {
+    block_msg = hyundai_canfd_stock_lfa_green_enabled() && hyundai_canfd_touch_host_fresh();
+  }
   return block_msg;
 }
 
@@ -1543,6 +1763,9 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1CF, 2,  8, .check_relay = false},  // CRUISE_BUTTONS SET/MAIN/LFA press, only with ALT_EXP_STOCK_AUTO_CRUISE
     {0x165, 0, 24, .check_relay = false},  // SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER (hyundai_canfd_spas_host_allowed)
     {0x16A, 0, 32, .check_relay = false},  // SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER
+    // KOVA kova_lfagreen3_1208: only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok, hyundai_canfd_lfahda_tx_kept)
+    {0x2AF, 2,  8, .check_relay = false},  // hands-on copy towards the camera
+    {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
@@ -1557,6 +1780,9 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x4B9, 2,  8, .check_relay = false},  // carrot 0x4B9 wake up frames, only with ALT_EXP_STOCK_HDA_SYNC (hyundai_canfd_4b9_allowed)
     {0x165, 0, 24, .check_relay = false},  // SPAS1 turn signal frame, only with CANFD_SPAS_BLINKER (hyundai_canfd_spas_host_allowed)
     {0x16A, 0, 32, .check_relay = false},  // SPAS2 turn signal frame, only with CANFD_SPAS_BLINKER
+    // KOVA kova_lfagreen3_1208: only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok, hyundai_canfd_lfahda_tx_kept)
+    {0x2AF, 2,  8, .check_relay = false},  // hands-on copy towards the camera
+    {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
   };
 
   // ADRV_0x160 is checked for radar liveness
@@ -1748,6 +1974,10 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_host_bus2 = 0U,
   .fwd_replace_addr3 = 0x1EAU,  // kova_hdaset_1202: the camera ADRV_0x1ea towards the cluster (hyundai_canfd_adrv_fwd_replace)
   .fwd_replace_rx_bus3 = 2U,
+  // KOVA kova_lfagreen3_1208: the camera LFAHDA_CLUSTER towards the cluster with the kept host LFA_ICON (ALT_EXP_STOCK_LFA_GREEN)
+  .fwd_replace_addr4 = 0x1E0U,
+  .fwd_replace_rx_bus4 = 2U,
+  .fwd_replace_host_bus4 = 0U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,
