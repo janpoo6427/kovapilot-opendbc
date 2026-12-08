@@ -1031,6 +1031,29 @@ static bool hyundai_canfd_ccnc_tx_kept(const CANPacket_t *msg) {
   return ccnc;
 }
 
+// KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39, 01:26 'A'): CCNC_0x161 SOUNDS_4 (172|3, byte 21 bits 4-6) and its DOUBLE
+// CHIME value (DBC VAL_ 353 SOUNDS_4 2)
+// KOVA kova_stocklfachime_1209: 카메라 '두 번 울림' 칸(바이트 21 비트 4-6)과 그 값 2.
+#define HYUNDAI_CANFD_CCNC_SOUNDS_4_MASK 0x70U
+#define HYUNDAI_CANFD_CCNC_DOUBLE_CHIME 2U
+
+// KOVA kova_stocklfachime_1209: no text in the frame the cluster gets: ALERTS_1 (128|6) and ALERTS_2 (134|5) in byte 16, ALERTS_2
+// and ALERTS_3 (139|5) in byte 17, ALERTS_4 (144|8) in byte 18, ALERTS_5 (152|5) in byte 19 bits 0-4 (bits 5-7 are MUTE)
+// KOVA kova_stocklfachime_1209: 계기판으로 갈 장에 글 칸 다섯이 모두 0.
+static bool hyundai_canfd_ccnc_alerts_hidden(const CANPacket_t *out) {
+  return (out->data[16] == 0U) && (out->data[17] == 0U) && (out->data[18] == 0U) && ((out->data[19] & 0x1FU) == 0U);
+}
+
+// KOVA kova_stocklfachime_1209: the camera frame chimes twice, the kept host copy took that chime down to 0 and the cluster gets
+// no text. Only this 2 to 0: a copy with any other value, or a camera frame without the double chime, keeps the camera value
+// (the host can never make a sound or change another one).
+// KOVA kova_stocklfachime_1209: 카메라 2 ∧ 사본 0 ∧ 글 없음일 때만(사본이 소리를 만들거나 다른 값을 못 바꿈).
+static bool hyundai_canfd_ccnc_double_chime_cleared(const CANPacket_t *msg, const CANPacket_t *out) {
+  const uint8_t camera_sound = (uint8_t)((msg->data[21] & HYUNDAI_CANFD_CCNC_SOUNDS_4_MASK) >> 4U);
+  const uint8_t host_sound = (uint8_t)((safety.hyundai_ccnc_host[21] & HYUNDAI_CANFD_CCNC_SOUNDS_4_MASK) >> 4U);
+  return (camera_sound == HYUNDAI_CANFD_CCNC_DOUBLE_CHIME) && (host_sound == 0U) && hyundai_canfd_ccnc_alerts_hidden(out);
+}
+
 // safety_fwd_replace (CCNC part): the stock camera frame on its way to the cluster gets the kept host bits (see above)
 // KOVA kova_advmsg_1203: and with openpilot longitudinal never a listed stock text (hyundai_canfd_ccnc_texts_clear), also
 // without control or a host copy; the counter stays stock, the checksum is redone
@@ -1068,6 +1091,16 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
         out.data[28] = (uint8_t)((out.data[28] & 0xF0U) | shown);
         replaced = true;
       }
+    }
+    // KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39, 01:26 'A'): with ALT_EXP_STOCK_LFA_GREEN the stock camera believes it
+    // steers and sometimes chimes twice with no text (kova_chime2_1209: all 8 chimes of 14 IONIQ 9 segments with the flag on,
+    // none in 16 with it off; why is not known). With lateral control and a fresh kept host copy (host_applied) that took the
+    // chime down to 0, and no text in this frame after hyundai_canfd_ccnc_texts_clear, SOUNDS_4 goes 0; nothing else changes and
+    // HYUNDAI_CANFD_CCNC_HOST_BITS stays (byte 21 0x00), so without the flag every frame is as before.
+    // KOVA kova_stocklfachime_1209: 초록 켬 + 조향 허락 + 새 사본, 카메라 2 ∧ 사본 0 ∧ 계기판에 보일 글 없음이면 SOUNDS_4 2→0 만.
+    if (hyundai_canfd_stock_lfa_green_enabled() && host_applied && hyundai_canfd_ccnc_double_chime_cleared(msg, &out)) {
+      out.data[21] = (uint8_t)(out.data[21] & (uint8_t)(~HYUNDAI_CANFD_CCNC_SOUNDS_4_MASK));
+      replaced = true;
     }
     if (replaced) {
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);

@@ -181,6 +181,17 @@ def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active):
 # 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
 # hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).
 CCNC_HANDS_ON_ALERTS = (1, 2)
+# KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39·01:26 'A'): CCNC_0x161 SOUNDS_4 2 DOUBLE CHIME (DBC VAL_ 353 SOUNDS_4). With
+# the stock LFA green flag (ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN) the stock camera believes it steers itself and sometimes
+# chimes twice with no text on the cluster (IONIQ 9 rlogs 2026-12-08: all 8 double chimes of 14 segments with the flag on;
+# 2026-12-07 with the flag off: none in 16 segments; kova_chime2_1209). Why the camera chimes is not known, so only that chime
+# goes, while openpilot steers and no text is shown (create_ccnc_hands_on_cleared; panda hyundai_canfd_ccnc_fwd_replace).
+# KOVA kova_stocklfachime_1209: 순정 LFA 초록 때 카메라가 자기가 조향한다고 믿고 글 없이 내는 '두 번 울림'(12/08 rlog 14조각 8번
+# 모두 초록 켬 때·12/07 초록 꺼짐 16조각 0번, 까닭 미확인) — 콤마 조향 중·계기판에 글이 없을 때 그 소리만 0.
+CCNC_DOUBLE_CHIME = 2
+# KOVA kova_stocklfachime_1209: the CCNC_0x161 text fields (DBC 128|6, 134|5, 139|5, 144|8, 152|5); all 0 = no text on the cluster
+# KOVA kova_stocklfachime_1209: 계기판 글 칸 다섯(모두 0 = 계기판에 글 없음).
+CCNC_ALERT_FIELDS = ("ALERTS_1", "ALERTS_2", "ALERTS_3", "ALERTS_4", "ALERTS_5")
 # CCNC_0x161 ALERTS_1 0 HIDDEN: no forward collision or emergency steering warning (DBC VAL_ 353 ALERTS_1)
 CCNC_NO_COLLISION_ALERT = 0
 # KOVA kova_lfapress2_1202 (janpoo 12/02 08:01 "ok를 누르면 차로 변경 기능이 켜진다는 알림은 나오지 않게 제거했으면해"): CCNC_0x161
@@ -463,6 +474,14 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
       values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
     values["SOUNDS_2"] = 0
+  # KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39·01:26 'A'): with stock_lfa_green, while openpilot steers (clear_hands_on)
+  # and with no text left on the cluster after every removal above (CCNC_ALERT_FIELDS all 0), the camera's double chime
+  # (SOUNDS_4 2) goes 0. Every other sound, every other SOUNDS_4 value and a chime with a text stay stock; panda takes only
+  # this 2 to 0 (hyundai_canfd_ccnc_fwd_replace).
+  # KOVA kova_stocklfachime_1209: 초록 켬 ∧ 콤마 조향 ∧ 위 글 지우기 뒤 계기판에 남는 글 없음이면 카메라 '두 번 울림'(SOUNDS_4 2)만 0.
+  if (stock_lfa_green and clear_hands_on and values.get("SOUNDS_4") == CCNC_DOUBLE_CHIME and
+      all(values.get(name, 0) == 0 for name in CCNC_ALERT_FIELDS)):
+    values["SOUNDS_4"] = 0
   if cruise_icons is not None:
     values.update(cruise_icons)
     values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY
