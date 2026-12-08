@@ -420,8 +420,12 @@ class CameraSetSpeedSync:
 
 
 class StockHdaSync:
-  def __init__(self, CP, always_on_lateral: bool):
+  def __init__(self, CP, always_on_lateral: bool, lfa_only: bool = False):
     self.always_on_lateral = always_on_lateral
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD): the flag is the panda permission
+    # only, always-on lateral holds the target only while CarControl.kovaAlwaysOnLateralEngaged (the LFA button turned it on).
+    # KOVA kova_lfabtn_1208: LFA 로만 켜는 차는 LFA 로 켠 항시 조향 동안만 항시 조향으로 봄(아니면 비트 그대로 = 지금과 같음).
+    self.always_on_lateral_lfa_only = lfa_only
     self.buttons = {MAIN: _Button(), LFA: _Button(), SET: _Button()}
     self.lat_target = False
     self.keep_camera = False  # KEEP_CAMERA_HDA: the camera MAIN and LFA are kept on now
@@ -470,15 +474,19 @@ class StockHdaSync:
     # KOVA: steering turned off with the LFA button (hudControl.lateralOff, janpoo 11/29 22:06): openpilot cruise drives
     # without steering, so the camera LFA stays off with it (the driver press already turned it off)
     lateral_off = bool(getattr(getattr(CC, "hudControl", None), "lateralOff", False))
-    lat_on = bool((CC.enabled and not lateral_off) or (self.always_on_lateral and CC.latActive))
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral now (the flag, or the LFA-only car while engaged)
+    # KOVA kova_lfabtn_1208: 항시 조향이 지금 켜짐 = 비트(LFA 로만 켜는 차는 CarControl 새 칸까지)
+    always_on = self.always_on_lateral and (not self.always_on_lateral_lfa_only or
+                                            bool(getattr(CC, "kovaAlwaysOnLateralEngaged", False)))
+    lat_on = bool((CC.enabled and not lateral_off) or (always_on and CC.latActive))
     # always-on lateral pauses while braking, while the driver steers and at standstill: keep the target over the pause,
     # and turn it off only after LAT_OFF_HOLD_S without lateral and without a pause reason. A driver button (LFA off, cancel)
     # within LAT_OFF_HOLD_S ends the hold: the real press already went to the camera.
-    paused = self.always_on_lateral and bool(CS.out.standstill or getattr(CS.out, "brakePressed", False) or
-                                             getattr(CS.out, "steeringPressed", False))
+    paused = always_on and bool(CS.out.standstill or getattr(CS.out, "brakePressed", False) or
+                                getattr(CS.out, "steeringPressed", False))
     if lat_on or paused:
       self.lat_off_frame = None
-    if not lat_on and self.lat_target and self.always_on_lateral and not driver_recent and not lateral_off:
+    if not lat_on and self.lat_target and always_on and not driver_recent and not lateral_off:
       if paused:
         lat_on = True
       else:

@@ -473,6 +473,10 @@ class CarController(CarControllerBase):
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
     # CarParams after the controller exists, so the value here is the one before card set the flags.
     self.always_on_lateral = bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): with CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD) the flag is the panda permission
+    # only, always-on lateral is on while CarControl.kovaAlwaysOnLateralEngaged (always_on_lateral_now), read at the first frame too.
+    # KOVA kova_lfabtn_1208: LFA 로만 켜는 차면 비트 = 판다 허락뿐, 항시 조향은 CarControl 새 칸일 때만(첫 장에서 다시 읽음).
+    self.always_on_lateral_lfa_only = bool(getattr(CP, "kovaAlwaysOnLateralLfaOnly", False))
     self.always_on_lateral_checked = False
     # KOVA: stock camera MAIN/LFA follow openpilot (stock_hda_sync.py), only with ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC.
     # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
@@ -555,6 +559,7 @@ class CarController(CarControllerBase):
     if not self.always_on_lateral_checked:
       self.always_on_lateral_checked = True
       self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
+      self.always_on_lateral_lfa_only = bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False))  # KOVA kova_lfabtn_1208
     actuators = CC.actuators
     hud_control = CC.hudControl
     self.read_flags()
@@ -577,7 +582,7 @@ class CarController(CarControllerBase):
     apply_angle = actuators.steeringAngleDeg
     if angle_steering:
       lateral_authorized = hyundai_angle_lateral_authorized(CC.latActive, self.CP.openpilotLongitudinalControl,
-                                                            CS.out.cruiseState.enabled, self.always_on_lateral)
+                                                            CS.out.cruiseState.enabled, self.always_on_lateral_now(CC))
       # KOVA kova_mdpsrel_1130: a fast low speed driver turn or an MDPS fault lets go of the wheel, and holding comes back
       # through the same engage grace (HyundaiAngleRelease)
       angle_release = self.angle_release.update(CS.out.vEgoRaw, CS.out.steeringRateDeg, CS.out.steeringTorque,
@@ -665,8 +670,14 @@ class CarController(CarControllerBase):
     self.frame += 1
     return new_actuators, can_sends
 
+  def always_on_lateral_now(self, CC):
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral steers or pauses now: the panda flag (the setting on), or with
+    # CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD) only while the LFA button has it engaged.
+    # KOVA kova_lfabtn_1208: 항시 조향이 지금 돌거나 쉬는 중 = 비트(설정 켬), LFA 로만 켜는 차는 LFA 로 켠 동안만.
+    return self.always_on_lateral and (not self.always_on_lateral_lfa_only or bool(getattr(CC, "kovaAlwaysOnLateralEngaged", False)))
+
   def lateral_hud_enabled(self, CC):
-    return CC.enabled or (self.always_on_lateral and CC.latActive)
+    return CC.enabled or (self.always_on_lateral_now(CC) and CC.latActive)
 
   def create_can_msgs(self, apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel, stopping, hud_control, actuators, CS, CC):
     can_sends = []
@@ -883,7 +894,11 @@ class CarController(CarControllerBase):
       if not self.stock_hda_sync_checked:
         self.stock_hda_sync_checked = True
         if stock_hda_sync_enabled(self.CP):
-          self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL))
+          # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): the LFA-only car (setting off) holds the target over always-on pauses
+          # only while the LFA button has it engaged (stock_hda_sync.py)
+          # KOVA kova_lfabtn_1208: LFA 로만 켜는 차(설정 끔)는 LFA 로 켠 항시 조향 동안만 쉼 붙잡기(stock_hda_sync.py)
+          self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL),
+                                             lfa_only=bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False)))
       if self.stock_hda_sync is not None:
         self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
         hda_button = self.stock_hda_sync.press_copy(self.frame, CS)

@@ -425,6 +425,11 @@ struct CarControl {
   # (longitudinalPlan.kovaStoppedLeadBrake with longActive, kovapilot/longitudinal/stopped_scc_lead.py). Hyundai CAN-FD sends
   # the SCC request down at jerk 10 (0.2 m/s^2 a frame) with JerkLowerLimit 10 while it is set; nothing else changes.
   kovaStoppedLeadBrake @22: Bool;
+  # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral is engaged now (selfdriveState.alwaysOnLateralEngaged, also while it pauses).
+  # With CarParams.kovaAlwaysOnLateralLfaOnly the car controller treats the panda flag ALWAYS_ON_LATERAL as always-on lateral
+  # only while this is set (the LFA button turned it on); otherwise the flag alone means it, as before.
+  # KOVA kova_lfabtn_1208: 항시 조향이 지금 켜져 있음(쉼 포함). LFA 로만 켜는 차(설정 끔)는 판다 비트가 있어도 이 칸일 때만 항시 조향으로 봄.
+  kovaAlwaysOnLateralEngaged @23: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);
@@ -576,6 +581,12 @@ struct CarParams {
   # camera SCC, the frames with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint,
   # opendbc/car/hyundai/spas_blinker.py). Read only until the session sets the panda flag (steering.auto_blinker).
   kovaSpasBlinker @78 :Bool;
+  # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): the always-on lateral setting (steering.always_on) is off on a car whose panda reads the LFA
+  # button (Hyundai CAN FD): ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL is still set (the panda permission, as with the setting on)
+  # so the LFA button turns comma steering on and off, but a cruise engagement does not engage always-on lateral (its steering
+  # ends with cruise). False (the default, every other car and the setting on): the flag means always-on lateral, as before.
+  # KOVA kova_lfabtn_1208: 항시 조향 설정 끔인 CAN FD 차 = 판다 비트는 켬(켬 차와 같은 허락, LFA 버튼으로 켜고 끔), 크루즈로 켠 조향은 크루즈와 같이 꺼짐.
+  kovaAlwaysOnLateralLfaOnly @79 :Bool;
 
   # Car docs fields, not used for control
   maxLateralAccel @68 :Float32;
