@@ -13,3 +13,7 @@ class ALTERNATIVE_EXPERIENCE:
   STOCK_HDA_ROAD = 8192
   STOCK_HANDS_OFF_CLEAR = 16384
   STOCK_AUTO_CRUISE = 512
+  # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:21·13:33·13:37·14:27): stock LFA green while openpilot steers (Hyundai CAN FD angle
+  # steering, carrot form); 256 = the highest bit below the kova bits (512+), CarParams.alternativeExperience is Int16.
+  # KOVA kova_lfagreen3_1208: 콤마가 조향하는 동안 순정 LFA 초록(carrot 꼴). 256 = kova 비트(512 위) 바로 아래 빈 자리(칸은 Int16).
+  STOCK_LFA_GREEN = 256

@@ -1,5 +1,6 @@
 import numpy as np
 from opendbc.car import CanBusBase
+from opendbc.car.can_definitions import CanData  # KOVA kova_lfagreen3_1208: create_touch_copy (bytes, no DBC fields)
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import HyundaiFlags
 
@@ -76,12 +77,16 @@ def create_angle_steering(packer, CAN, frame, lat_active, apply_angle, torque_re
   return packer.make_can_msg("LFA_ALT", CAN.ECAN, values)
 
 
-def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=False):
+def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=False, stock_lfa_green=False, frame=0):
   values = {key: value for key, value in mdps.items() if key != "COUNTER"}
-  values.update({
-    "MDPS_LkaToiActvSta": 0,
-    "MDPS_LkaToiUnblSta": 1,
-  })
+  # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:21, 13:33, 14:27 decision 2 A): with stock_lfa_green (ALTERNATIVE_EXPERIENCE
+  # STOCK_LFA_GREEN) the LKA torque fields stay the car's, also while openpilot rests (carrot 2c380c9be hyundaicanfd.py 165-178).
+  # KOVA kova_lfagreen3_1208: 비트 켬이면 LKA 토크 칸은 차 값 그대로(콤마가 쉴 때도, carrot 꼴).
+  if not stock_lfa_green:
+    values.update({
+      "MDPS_LkaToiActvSta": 0,
+      "MDPS_LkaToiUnblSta": 1,
+    })
 
   # The isolated camera compares this reply with its own LFA request.
   requested_state = lfa_alt.get("ADAS_ActvACILvl2Sta")
@@ -91,12 +96,85 @@ def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=Fal
   # as no fault, so it does not show the ADAS check message (carcontroller.HyundaiAngleRelease.hide_fault, panda
   # HYUNDAI_CANFD_EXT_FAULT_HIDE_US). Every other fault value goes unchanged.
   fault = values.get("MDPS_ADAS_AciFltSig_Lv2")
-  if fault == 0 or (hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT):
+  if stock_lfa_green:
+    # KOVA kova_lfagreen3_1208 (decision 3 A): the stock fault as it is, the short external-only fault as 0 (no fault), and
+    # the driver torque + 220 in the carrot window (stock_lfa_green_window) while it stays in the valid range (panda
+    # hyundai_canfd_camera_mdps_torque_ok). KOVA kova_lfagreen3_1208: 고장은 차 값, 짧은 밖 고장은 0, 창에서 토크 +220.
+    if hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT:
+      values["MDPS_ADAS_AciFltSig_Lv2"] = 0
+    torque = values.get("MDPS_StrTqSnsrVal")
+    if stock_lfa_green_window(frame) and torque is not None and torque + STOCK_LFA_GREEN_TORQUE <= STOCK_LFA_GREEN_TORQUE_MAX:
+      values["MDPS_StrTqSnsrVal"] = torque + STOCK_LFA_GREEN_TORQUE
+  elif fault == 0 or (hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT):
     # The isolated camera must not start its own LFA while openpilot owns the
     # LFA_ALT path. Preserve every real MDPS/external fault unchanged.
     values["MDPS_ADAS_AciFltSig_Lv2"] = 4
 
   return packer.make_can_msg("MDPS", CAN.CAM, values)
+
+
+# KOVA kova_lfagreen3_1208 (janpoo 12/08 13:10 'send the value we steer like the MDPS does, stock LFA green', 13:21 'no stock
+# disengage chime or system warning', 13:22 'the carrot way', 13:33 'we keep sending it', 13:37 'send it while openpilot steers',
+# 14:27 '해', decisions 1-3 A): ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN, the carrot form (carrot 2c380c9be hyundaicanfd.py
+# 156-191). The camera MDPS mirror keeps the stock fault and LKA torque fields, so the camera keeps its LFA green (it believes
+# it steers; panda still never passes the camera's own 0xCB), and every 10 s for 0.4 s (frame % 1000 < 40, 100 Hz frames)
+# the camera sees the driver torque + 220 (MDPS_StrTqSnsrVal, the same field and unit as carrot STEERING_COL_TORQUE) and a
+# hands-on frame 0x2AF (TOUCH_DETECT 3, TOUCH1 50, TOUCH2 50), always, so its hands-off warning does not come (also while
+# openpilot rests: the driver is not warned by the camera then). The cluster LFA icons are green only while openpilot steers
+# (create_ccnc_hands_on_cleared, create_lfahda_cluster_copy). Off: every frame as before.
+# KOVA kova_lfagreen3_1208: 순정 LFA 초록(carrot 꼴). 카메라로 가는 MDPS 사본은 차 고장·LKA 토크 칸 그대로, 10초마다 0.4초
+# 토크 +220·손 닿음 0x2AF(늘, 콤마가 쉴 때도 — 순정 손 놓음 경고 안 뛸). 계기판 LFA 는 콤마 조향 때만 초록. 꺼짐 = 지금 그대로.
+STOCK_LFA_GREEN_TORQUE = 220
+# MDPS_StrTqSnsrVal (80|13, offset -4095): the valid raw range ends at 0x1FFD (DBC VAL_ 234), so + 220 only while it stays below
+STOCK_LFA_GREEN_TORQUE_MAX = 0x1FFD - 4095
+TOUCH_2AF_ADDR = 0x2AF  # HOD_FD_01_100ms (carrot DBC STEER_TOUCH_2AF), 8 bytes, 10 Hz on the car bus
+
+
+def stock_lfa_green_supported(CP) -> bool:
+  """The cars that send the camera MDPS mirror: Hyundai/Kia CAN FD angle steering (like stock_hands_off_clear_supported).
+  KOVA kova_lfagreen3_1208: 카메라 쪽 MDPS 사본을 보내는 차(현대·기아 CAN FD 각도 조향)."""
+  flags = CP.flags
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
+              not flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+
+
+def stock_lfa_green_window(frame):
+  """The carrot window: 0.4 s every 10 s of 100 Hz controller frames."""
+  return frame % 1000 < 40
+
+
+def touch_crc8(data):
+  """carrot hyundai_crc8 (hyundaicanfd.py 81-93): poly 0x2F, init 0xFF, out xor 0xFF."""
+  crc = 0xFF
+  for byte in data:
+    crc ^= byte
+    for _ in range(8):
+      crc = ((crc << 1) ^ 0x2F) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+  return crc ^ 0xFF
+
+
+def create_touch_copy(CAN, dat, frame):
+  """The car's 0x2AF bytes towards the camera; in the carrot window TOUCH_DETECT (byte 2) 3, TOUCH1 (byte 4) 50, TOUCH2
+  (byte 5) 50 and CHECKSUM_ (byte 0) = crc8 of bytes 1-7. The kova DBC has no such fields, so it is made from the bytes."""
+  out = bytearray(dat)
+  if stock_lfa_green_window(frame):
+    out[2] = 3
+    out[4] = 50
+    out[5] = 50
+    out[0] = touch_crc8(out[1:8])
+  return CanData(TOUCH_2AF_ADDR, bytes(out), CAN.CAM)
+
+
+def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active):
+  """The camera LFAHDA_CLUSTER (0x1E0) towards the cluster with only LFA_ICON (47|2, carrot DBC HDA_LFA_SymSta) drawn: green
+  while openpilot steers, else the camera's value with green (2) shown gray (1). panda keeps the copy and puts only this field
+  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace)."""
+  values = dict(lfahda)
+  if lateral_active:
+    values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
+  elif values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
+    values["LFA_ICON"] = CCNC_LFA_ICON_READY
+  return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
 # CCNC_0x161 ALERTS_2 values that ask the driver to hold the wheel (DBC VAL_ 353 ALERTS_2):
@@ -349,7 +427,7 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
                                  lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
                                  stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
                                  lane_lines=None, lane_curvature=None, lka_icon=None, clear_adas_texts=False,
-                                 lane_change_arrows=None, lane_change_targets=None):
+                                 lane_change_arrows=None, lane_change_targets=None, stock_lfa_green=False):
   # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
   # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
   # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
@@ -435,6 +513,12 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
         values[name] = CCNC_LANE_CHANGE_TARGET
   if set_speed is not None:
     values["SETSPEED_SPEED"] = set_speed
+  # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:37): with stock_lfa_green (ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN) the camera keeps its
+  # own LFA green also while openpilot rests, so the cluster shows green only while openpilot steers (lateral_active above):
+  # otherwise a green (2) goes gray (1), 0 and every other value stay (panda does the same, hyundai_canfd_ccnc_fwd_replace).
+  # KOVA kova_lfagreen3_1208: 비트 켬이면 콤마가 조향 안 할 때 카메라 LFA 초록(2)만 회색(1)으로.
+  if stock_lfa_green and not lateral_active and values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
+    values["LFA_ICON"] = CCNC_LFA_ICON_READY
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
 

@@ -459,6 +459,11 @@ class CarController(CarControllerBase):
     self.camera_mdps_dbc = dbc_names[Bus.pt]
     self.camera_mdps_mirror = None
     self.camera_mdps_fast_frame = -1
+    # KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN, read at the first use (the host sets alternativeExperience
+    # after the controller exists), and the newest camera LFAHDA_CLUSTER copied (create_lfahda_cluster_copy)
+    # KOVA kova_lfagreen3_1208: 순정 LFA 초록 비트(처음 쓸 때 읽음)·마지막으로 사본을 만든 카메라 0x1E0 시각
+    self.stock_lfa_green = None
+    self.lfahda_cam_nanos_last = 0
     self.ccnc_161_nanos_last = 0
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
@@ -503,6 +508,21 @@ class CarController(CarControllerBase):
     self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.flag_long_candidate = bool(flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
 
+  def stock_lfa_green_enabled(self):
+    """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
+    start, like the panda flag)."""
+    if self.stock_lfa_green is None:
+      self.stock_lfa_green = bool(self.flag_angle_steering and hyundaicanfd.stock_lfa_green_supported(self.CP) and
+                                  self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN)
+    return self.stock_lfa_green
+
+  def touch_copies(self, can_packets):
+    """KOVA kova_lfagreen3_1208: one copy towards the camera of each car hands-on frame 0x2AF in these CAN packets (raw bytes,
+    at most the last two: panda passes a copy of the newest car frame or the one before). Cars without 0x2AF send none."""
+    frames = [dat for _, packet in can_packets for address, dat, src in packet
+              if address == hyundaicanfd.TOUCH_2AF_ADDR and src == self.CAN.ECAN and len(dat) == 8]
+    return [hyundaicanfd.create_touch_copy(self.CAN, dat, self.frame) for dat in frames[-2:]]
+
   def fast_sends(self, can_packets, CS):
     """KOVA kova_clusflash_1201: frames that go out as soon as card receives these CAN packets, before the rest of the
     step: the camera MDPS mirror of each stock MDPS frame in them, oldest first, at most the last two (panda passes only
@@ -523,7 +543,13 @@ class CarController(CarControllerBase):
       hide, fault_frames, fault_hideable = release.next_hide_fault(int(mdps.get("MDPS_ADAS_AciFltSig_Lv2", 0)), self.angle_active,
                                                                    fault_frames, fault_hideable)
       can_sends.append((mdps, hide))
-    return [hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, mdps, lfa_alt, hide) for mdps, hide in can_sends[-2:]]
+    # KOVA kova_lfagreen3_1208: with STOCK_LFA_GREEN the mirror in the carrot form and the hands-on copies (touch_copies)
+    green = self.stock_lfa_green_enabled()
+    sends = [hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, mdps, lfa_alt, hide, stock_lfa_green=green, frame=self.frame)
+             for mdps, hide in can_sends[-2:]]
+    if green:
+      sends += self.touch_copies(can_packets)
+    return sends
 
   def update(self, CC, CS, now_nanos):
     if not self.always_on_lateral_checked:
@@ -704,7 +730,8 @@ class CarController(CarControllerBase):
       # the camera MDPS mirror here only when card did not send it already in this step (fast_sends)
       if self.camera_mdps_fast_frame != self.frame:
         can_sends.append(hyundaicanfd.create_angle_camera_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt,
-                                                               self.angle_release.hide_fault))
+                                                               self.angle_release.hide_fault,
+                                                               stock_lfa_green=self.stock_lfa_green_enabled(), frame=self.frame))
       # While openpilot steers, send one copy of each new stock CCNC_0x161 frame with the camera hands-on warning
       # removed and the cluster LFA icon green (also with always-on lateral, see lateral_hud_enabled).
       # With openpilot longitudinal, the copy shows the openpilot cruise state instead of the stock camera one:
@@ -822,8 +849,22 @@ class CarController(CarControllerBase):
           lane_change_arrows=lane_change_arrows, lane_change_targets=lane_change_targets,
           # kova_advmsg_1203: with openpilot longitudinal the stock cruise, lane change assist and HDA/LFA off texts go (panda
           # clears the same list in every camera frame, so a copy without control authority stays display only)
-          clear_adas_texts=bool(self.CP.openpilotLongitudinalControl)))
+          clear_adas_texts=bool(self.CP.openpilotLongitudinalControl),
+          # KOVA kova_lfagreen3_1208: the camera green LFA icon gray unless openpilot steers
+          stock_lfa_green=self.stock_lfa_green_enabled()))
       self.ccnc_161_nanos_last = ccnc_161_nanos
+
+      # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:37 '콤마가 조향할 때 보내주면 돼'): with STOCK_LFA_GREEN one copy of each new camera
+      # LFAHDA_CLUSTER frame with its LFA_ICON green while openpilot steers (the same lateral_hud as the green CCNC_0x161 LFA icon),
+      # else the camera's with green shown gray; panda keeps it and puts only that field into the camera frames it forwards.
+      # KOVA kova_lfagreen3_1208: 카메라 0x1E0 새 장마다 사본 하나(LFA 칸만, 콤마 조향 때 초록·아니면 초록만 회색).
+      if self.stock_lfa_green_enabled():
+        lfahda_nanos = getattr(CS, "lfahda_cam_nanos", 0)
+        lfahda_fresh = now_nanos is not None and 0 <= now_nanos - lfahda_nanos <= CCNC_COPY_MAX_AGE_NS
+        if lfahda_nanos != self.lfahda_cam_nanos_last and lfahda_fresh:
+          can_sends.append(hyundaicanfd.create_lfahda_cluster_copy(self.packer, self.CAN, getattr(CS, "lfahda_cam", {}),
+                                                                   CC.latActive and self.lateral_hud_enabled(CC)))
+        self.lfahda_cam_nanos_last = lfahda_nanos
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
       # hands-off warning (every frame read in this controller frame, in the stock order), and with openpilot

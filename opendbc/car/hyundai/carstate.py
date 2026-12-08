@@ -104,6 +104,9 @@ class CarState(CarStateBase):
     self.ccnc_161 = {}
     self.lfahda_cam_mode = 0
     self.lfahda_cam_nanos = 0
+    # KOVA kova_lfagreen3_1208: the camera LFAHDA_CLUSTER signals (the parser's dict, no copy), copied by the controller only with
+    # ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN (hyundaicanfd.create_lfahda_cluster_copy). KOVA kova_lfagreen3_1208: 카메라 0x1E0 값(참조만).
+    self.lfahda_cam = {}
     self.car_4b9_nanos = 0
     self.ccnc_161_nanos = 0
     self.lfa_stock = {}
@@ -496,6 +499,7 @@ class CarState(CarStateBase):
       # KOVA kova_hdasync_1201: the camera HDA_CntrlModSta (LFAHDA_CLUSTER bits 30-31, NEW_SIGNAL_2 + 2 * HDA_ICON here) and
       # the car's own 0x4B9, for the 0x4B9 wake up frames (stock_hda_sync.py camera_4b9)
       lfahda = cp_cam.vl["LFAHDA_CLUSTER"]
+      self.lfahda_cam = lfahda  # KOVA kova_lfagreen3_1208 (reference only)
       self.lfahda_cam_mode = int(lfahda["NEW_SIGNAL_2"]) + 2 * int(lfahda["HDA_ICON"])
       self.lfahda_cam_nanos = cp_cam.ts_nanos["LFAHDA_CLUSTER"]["COUNTER"]
       self.car_4b9_nanos = cp.ts_nanos["NEW_MSG_4B9"]["BYTE_1"]
