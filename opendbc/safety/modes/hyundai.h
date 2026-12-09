@@ -132,6 +132,112 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
   return chksum;
 }
 
+// KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A):
+// ALT_EXP_HYUNDAI_CAN_MAIN_STEER (Hyundai/Kia CAN with stock longitudinal, card sets it on the supported cars, no setting): the
+// cruise MAIN is the steering switch. The radar or camera SCC MAIN (SCC11 MainMode_ACC, the SCC12 bus) turning on within
+// HYUNDAI_CAN_MAIN_PRESS_US after a driver MAIN press (the cluster CLU11 on bus 0; our copies are not received) is a driver
+// engagement of always-on lateral like the CAN FD LFA button, and so is the LFA button (BCM_PO_11 LDA_BTN, 0x391 bit 4); after
+// an accepted host MAIN copy only with a setting flag (ALT_EXP_ALWAYS_ON_LATERAL or ALT_EXP_STOCK_AUTO_CRUISE, set only with
+// those settings on). The MAIN turning off ends it. The host may press MAIN while the MAIN is off and SET
+// (ALT_EXP_STOCK_AUTO_CRUISE) while it is on, the form of hyundai_canfd_stock_auto_cruise_press. Without the flag: as before.
+// KOVA kova_canmain_1209: CAN 차 MAIN = 조향 스위치. 운전자 MAIN(계기판 CLU11)·LFA 뒤 레이더 MAIN 켜짐 = 항시 조향 운전자 켬, 콤마 MAIN 사본
+// 뒤 켜짐은 설정 비트(1024·512)일 때만, MAIN 꺼짐 = 끔. 콤마 MAIN·SET 사본은 CAN FD 자동 크루즈 사본 꼴. 비트 없으면 그대로.
+#define HYUNDAI_CAN_MAIN_PRESS_US 1000000U       // a MAIN press this soon before the MAIN turns on turned it on
+#define HYUNDAI_CAN_AUTO_CRUISE_GAS_US 500000U   // the accelerator pressed or released this recently (CAN FD the same)
+#define HYUNDAI_CAN_PRESS_GAP_US 1000000U        // a new host press this long after the start of the last (CAN FD the same)
+#define HYUNDAI_CAN_PRESS_COPIES 3U              // host copies per press (CAN FD the same)
+#define HYUNDAI_CAN_PRESS_MAIN 1U
+#define HYUNDAI_CAN_PRESS_SET 2U
+
+static bool hyundai_can_main_steer_enabled(void) {
+  return !safety_setup.hyundai_longitudinal &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_HYUNDAI_CAN_MAIN_STEER) != 0U);
+}
+
+// our MAIN press and the steering after it: with always-on steering or the automatic cruise on
+static bool hyundai_can_auto_main_enabled(void) {
+  const uint32_t setting_flags = ALT_EXP_ALWAYS_ON_LATERAL | ALT_EXP_STOCK_AUTO_CRUISE;
+  return hyundai_can_main_steer_enabled() && ((((uint32_t)safety_setup.alternative_experience) & setting_flags) != 0U);
+}
+
+// our SET press: with the automatic cruise on
+static bool hyundai_can_auto_set_enabled(void) {
+  return hyundai_can_main_steer_enabled() &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_AUTO_CRUISE) != 0U);
+}
+
+static bool hyundai_can_recent(const bool seen, const uint32_t ts, const uint32_t window_us) {
+  return seen && (safety_get_ts_elapsed(safety_ts, ts) < window_us);
+}
+
+// The host MAIN copy (the MAIN bit, no cruise button) while the MAIN is off, standing still or at the accelerator moment, and the
+// SET copy (SET, no MAIN bit) while the MAIN is on at the accelerator moment; both only with the cruise off, the brake released
+// and the last cluster frame idle, at most HYUNDAI_CAN_PRESS_COPIES copies per press and a new press HYUNDAI_CAN_PRESS_GAP_US
+// after the start of the last one. An accepted SET copy is the recent cruise button for the SCC12 rising edge, like a driver SET.
+static bool hyundai_can_auto_cruise_press(const CANPacket_t *msg) {
+  bool ok = false;
+  if (hyundai_can_main_steer_enabled() && safety.hyundai_can_main_seen) {
+    const uint8_t button = msg->data[0] & 0x7U;
+    const bool main_bit = GET_BIT(msg, 3U);
+    const bool gas_recent = safety.gas_pressed ||
+                            hyundai_can_recent(safety.hyundai_gas_seen, safety.hyundai_gas_ts, HYUNDAI_CAN_AUTO_CRUISE_GAS_US);
+    const bool standstill = !safety.vehicle_moving;
+    const bool main_press = main_bit && (button == 0U) && hyundai_can_auto_main_enabled() && !safety.hyundai_scc_main_on &&
+                            (gas_recent || standstill);
+    const bool set_press = !main_bit && (button == HYUNDAI_BTN_SET) && hyundai_can_auto_set_enabled() &&
+                           safety.hyundai_scc_main_on && gas_recent;
+    const uint8_t kind = main_press ? HYUNDAI_CAN_PRESS_MAIN : HYUNDAI_CAN_PRESS_SET;
+    ok = (main_press || set_press) && !safety.cruise_engaged_prev && !safety.brake_pressed && safety.hyundai_can_cluster_idle;
+    if (ok) {
+      const bool new_press = (safety.hyundai_can_press_copies == 0U) ||
+                             (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_press_start_ts) >= HYUNDAI_CAN_PRESS_GAP_US);
+      if (new_press) {
+        safety.hyundai_can_press_copies = 0U;
+        safety.hyundai_can_press_start_ts = safety_ts;
+        safety.hyundai_can_press_kind = kind;
+      }
+      ok = (safety.hyundai_can_press_copies < HYUNDAI_CAN_PRESS_COPIES) && (safety.hyundai_can_press_kind == kind);
+    }
+    if (ok) {
+      safety.hyundai_can_press_copies++;
+      if (main_press) {
+        safety.hyundai_can_host_main_seen = true;
+        safety.hyundai_can_host_main_ts = safety_ts;
+      } else {
+        safety.hyundai_last_button_interaction = 0U;
+      }
+    }
+  }
+  return ok;
+}
+
+// SCC11 (the radar or camera SCC MAIN) and BCM_PO_11 (the LFA button) are outside the RX checks
+static void hyundai_rx_unchecked_hook(const CANPacket_t *msg) {
+  if (hyundai_can_main_steer_enabled()) {
+    if (msg_matches(msg, 0x420U, safety_setup.hyundai_camera_scc ? 2U : 0U)) {
+      const bool main_on = GET_BIT(msg, 0U);
+      if (main_on && !safety.hyundai_scc_main_on && safety.hyundai_can_main_seen) {
+        const bool driver = hyundai_can_recent(safety.hyundai_can_driver_main_seen, safety.hyundai_can_driver_main_ts,
+                                               HYUNDAI_CAN_MAIN_PRESS_US);
+        const bool host = hyundai_can_recent(safety.hyundai_can_host_main_seen, safety.hyundai_can_host_main_ts,
+                                             HYUNDAI_CAN_MAIN_PRESS_US);
+        if (driver || (host && hyundai_can_auto_main_enabled())) {
+          safety.lateral_engaged = true;
+        }
+      }
+      if (!main_on && safety.hyundai_scc_main_on) {
+        safety.lateral_engaged = false;
+      }
+      safety.hyundai_scc_main_on = main_on;
+      safety.hyundai_can_main_seen = true;
+    }
+    // the LFA button is a driver engagement for always-on lateral, like the CAN FD LFA button (hyundai_canfd.h)
+    if (msg_matches(msg, 0x391U, 0U) && GET_BIT(msg, 4U)) {
+      safety.lateral_engaged = true;
+    }
+  }
+}
+
 static void hyundai_rx_hook(const CANPacket_t *msg) {
   // SCC12 is on bus 2 for camera-based SCC cars, bus 0 on all others
   if (!safety_setup.hyundai_longitudinal && msg_matches(msg, 0x421U, safety_setup.hyundai_camera_scc ? 2U : 0U)) {
@@ -151,6 +257,13 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
     uint8_t cruise_button = msg->data[0] & 0x7U;
     bool main_button = GET_BIT(msg, 3U);
     hyundai_common_cruise_buttons_check(cruise_button, main_button);
+    // KOVA kova_canmain_1209: the cluster MAIN press (the driver: our copies are not received) and the idle cluster frame
+    // KOVA kova_canmain_1209: 계기판 MAIN 누름(운전자)·버튼 없는 계기판 장
+    if (main_button) {
+      safety.hyundai_can_driver_main_seen = true;
+      safety.hyundai_can_driver_main_ts = safety_ts;
+    }
+    safety.hyundai_can_cluster_idle = (cruise_button == 0U) && !main_button;
   }
 
   // gas press, different for EV, hybrid, and ICE models
@@ -175,6 +288,13 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, 0x394U, 0U)) {
     safety.brake_pressed = ((msg->data[5] >> 5U) & 0x3U) == 0x2U;
+  }
+
+  // KOVA kova_canmain_1209: the accelerator moment of our MAIN and SET copies (hyundai_can_auto_cruise_press)
+  // KOVA kova_canmain_1209: 콤마 MAIN·SET 사본의 가속 페달 때
+  if (safety.gas_pressed) {
+    safety.hyundai_gas_seen = true;
+    safety.hyundai_gas_ts = safety_ts;
   }
 }
 
@@ -245,6 +365,11 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     bool allowed_cancel = (button == 4U) && safety.cruise_engaged_prev;
     if (!(allowed_resume || allowed_cancel)) {
       tx = false;
+    }
+    // KOVA kova_canmain_1209: our MAIN and SET press copies (ALT_EXP_HYUNDAI_CAN_MAIN_STEER)
+    // KOVA kova_canmain_1209: 콤마 MAIN·SET 누름 사본
+    if (!tx) {
+      tx = hyundai_can_auto_cruise_press(msg);
     }
   }
 
@@ -344,6 +469,7 @@ static safety_config hyundai_legacy_init(uint16_t param) {
 static const safety_hooks hyundai_hooks = {
   .init = hyundai_init,
   .rx = hyundai_rx_hook,
+  .rx_unchecked = hyundai_rx_unchecked_hook,  // KOVA kova_canmain_1209: SCC11·BCM_PO_11
   .tx = hyundai_tx_hook,
   .get_counter = hyundai_get_counter,
   .get_checksum = hyundai_get_checksum,
@@ -353,6 +479,7 @@ static const safety_hooks hyundai_hooks = {
 static const safety_hooks hyundai_legacy_hooks = {
   .init = hyundai_legacy_init,
   .rx = hyundai_rx_hook,
+  .rx_unchecked = hyundai_rx_unchecked_hook,  // KOVA kova_canmain_1209: SCC11·BCM_PO_11
   .tx = hyundai_tx_hook,
   .get_counter = hyundai_get_counter,
   .get_checksum = hyundai_get_checksum,

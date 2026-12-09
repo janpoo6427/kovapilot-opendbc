@@ -6,7 +6,11 @@
 static uint32_t safety_ts;
 
 static bool always_on_lateral_enabled(void) {
-  return (((uint32_t)safety_setup.alternative_experience) & ALT_EXP_ALWAYS_ON_LATERAL) != 0U;
+  // KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): on a Hyundai CAN car with
+  // ALT_EXP_HYUNDAI_CAN_MAIN_STEER (the cruise MAIN is the steering switch) always-on lateral is on with the setting off too.
+  // KOVA kova_canmain_1209: CAN 차 MAIN 조향 비트(32)도 항시 조향 허락(설정 끔에도).
+  const uint32_t flags = ALT_EXP_ALWAYS_ON_LATERAL | ALT_EXP_HYUNDAI_CAN_MAIN_STEER;
+  return (((uint32_t)safety_setup.alternative_experience) & flags) != 0U;
 }
 
 // Lateral control is allowed with controls_allowed, or with always-on lateral after a driver

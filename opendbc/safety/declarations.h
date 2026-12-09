@@ -357,6 +357,17 @@ void safety_alternative_experience(int alt_exp);
 // KOVA kova_stockinfo_1209: 조향 중 순정 정보. 조향 허락 중엔 차 0x4B9 를 카메라로 안 넘김, 아닐 땐 지금처럼. 끔 = 지금 그대로.
 #define ALT_EXP_STEER_STOCK_INFO 64U
 
+// KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): Hyundai/Kia CAN with stock
+// longitudinal (safety/modes/hyundai.h), the cruise MAIN is the steering switch. The radar or camera SCC MAIN (SCC11
+// MainMode_ACC) turning on after a driver MAIN press (cluster CLU11) or the LFA button (BCM_PO_11 0x391) is a driver engagement
+// of always-on lateral (also with ALT_EXP_ALWAYS_ON_LATERAL off), after an accepted host MAIN copy only with
+// ALT_EXP_ALWAYS_ON_LATERAL or ALT_EXP_STOCK_AUTO_CRUISE; the MAIN turning off ends it. The host may press MAIN (MAIN off) and
+// SET (ALT_EXP_STOCK_AUTO_CRUISE, MAIN on) like ALT_EXP_STOCK_AUTO_CRUISE on CAN FD. 32 = the highest free bit below the kova
+// bits (64+). Off: as before.
+// KOVA kova_canmain_1209: CAN 차 MAIN = 조향 스위치. 운전자 MAIN·LFA 뒤 레이더 MAIN 켜짐 = 항시 조향 운전자 켬, 콤마 MAIN 뒤는 설정 비트일 때만,
+// MAIN 꺼짐 = 끔, 콤마 MAIN·SET 사본은 CAN FD 자동 크루즈 꼴. 끔 = 지금 그대로.
+#define ALT_EXP_HYUNDAI_CAN_MAIN_STEER 32U
+
 typedef enum {
   CHRYSLER_RAM_DT,
   CHRYSLER_RAM_HD,
@@ -476,6 +487,16 @@ typedef struct {
   bool hyundai_main_on_press;          // the driver MAIN press in progress turns the openpilot MAIN on (MAIN start)
   bool hyundai_gas_seen;               // the accelerator was seen pressed since the safety mode was set
   uint32_t hyundai_gas_ts;             // last time the accelerator was seen pressed
+  // KOVA kova_canmain_1209 (ALT_EXP_HYUNDAI_CAN_MAIN_STEER, Hyundai CAN): the radar MAIN is hyundai_scc_main_on (SCC11)
+  bool hyundai_can_main_seen;           // an SCC11 frame arrived since the safety mode was set
+  bool hyundai_can_driver_main_seen;    // a cluster CLU11 frame with the MAIN bit arrived since the safety mode was set
+  uint32_t hyundai_can_driver_main_ts;  // last cluster CLU11 frame with the MAIN bit
+  bool hyundai_can_host_main_seen;      // an accepted host MAIN copy since the safety mode was set
+  uint32_t hyundai_can_host_main_ts;    // last accepted host MAIN copy
+  bool hyundai_can_cluster_idle;        // the last cluster CLU11 frame had no cruise button and no MAIN bit
+  uint32_t hyundai_can_press_start_ts;  // first accepted copy of the current host press
+  uint8_t hyundai_can_press_copies;     // copies accepted in the current host press
+  uint8_t hyundai_can_press_kind;       // 1 MAIN or 2 SET: the current host press
   // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER), [0] SPAS1 0x165, [1] SPAS2 0x16A on the car bus
   bool hyundai_spas_stock_seen[2];     // a valid stock frame arrived since the safety mode was set
   uint32_t hyundai_spas_stock_ts[2];   // last valid stock frame

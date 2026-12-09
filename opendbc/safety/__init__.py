@@ -27,3 +27,10 @@ class ALTERNATIVE_EXPERIENCE:
   # assist stays off; 64 = the highest free bit below the kova bits (128+), 32 stays free, 1 and 2 for upstream.
   # KOVA kova_stockinfo_1209: 조향 중 순정 정보(지원 차면 늘 켬, 설정 없음). 64 = kova 비트(128 위) 바로 아래 빈 자리(32 는 남김, 1·2 는 순정 몫).
   STEER_STOCK_INFO = 64
+  # KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): Hyundai/Kia CAN with stock
+  # longitudinal, the cruise MAIN is the steering switch (card sets it on the supported cars, no setting): panda engages
+  # always-on lateral when the radar or camera SCC MAIN turns on after a driver MAIN press or the LFA button, after our MAIN press
+  # only with ALWAYS_ON_LATERAL or STOCK_AUTO_CRUISE, ends it when the MAIN turns off, and takes our MAIN and SET press copies (CLU11)
+  # like the CAN FD stock automatic cruise; 32 = the highest free bit below the kova bits (64+), 1, 2 and 4 stay free.
+  # KOVA kova_canmain_1209: CAN 차 MAIN = 조향 스위치(지원 차면 늘 켬, 설정 없음). 32 = kova 비트(64 위) 바로 아래 빈 자리(1·2·4 는 남김).
+  HYUNDAI_CAN_MAIN_STEER = 32

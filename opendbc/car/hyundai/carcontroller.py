@@ -12,6 +12,8 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_blinker_enabled, turn_signal_request
 from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
+from opendbc.car.hyundai.can_main_steer import (CanStockAutoCruise, can_auto_main_enabled, can_main_steer_enabled,  # KOVA kova_canmain_1209
+                                               create_clu11_press)
 from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, create_button_copy, create_stock_hda_button,
                                                 next_button_counter, stock_hda_sync_enabled)
 from opendbc.car.hyundai.stock_hda_sync import ADRV_1EA_ADDR, ADRV_1EA_LEN  # KOVA kova_stockinfo_1209: the camera 0x1EA for the restart
@@ -499,6 +501,13 @@ class CarController(CarControllerBase):
     self.stock_auto_cruise = None
     self.stock_auto_cruise_checked = False
     self.stock_auto_cruise_allowed = True
+    # KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): Hyundai/Kia CAN
+    # with stock longitudinal and HYUNDAI_CAN_MAIN_STEER: the cruise MAIN is the steering switch (always-on lateral for the
+    # cluster, always_on_lateral_now), and with a setting flag the MAIN (and SET) press copies of can_main_steer.py; read at
+    # the first frame like the other flags. KOVA kova_canmain_1209: CAN 차 MAIN 조향 비트·자동 MAIN/SET 누름(첫 장에서 읽음).
+    self.can_main_steer = False
+    self.can_auto_cruise = None
+    self.can_auto_cruise_checked = False
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
@@ -610,6 +619,7 @@ class CarController(CarControllerBase):
       self.always_on_lateral_checked = True
       self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
       self.always_on_lateral_lfa_only = bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False))  # KOVA kova_lfabtn_1208
+      self.can_main_steer = can_main_steer_enabled(self.CP)  # KOVA kova_canmain_1209
     actuators = CC.actuators
     hud_control = CC.hudControl
     self.read_flags()
@@ -724,7 +734,10 @@ class CarController(CarControllerBase):
     # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral steers or pauses now: the panda flag (the setting on), or with
     # CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD) only while the LFA button has it engaged.
     # KOVA kova_lfabtn_1208: 항시 조향이 지금 돌거나 쉬는 중 = 비트(설정 켬), LFA 로만 켜는 차는 LFA 로 켠 동안만.
-    return self.always_on_lateral and (not self.always_on_lateral_lfa_only or bool(getattr(CC, "kovaAlwaysOnLateralEngaged", False)))
+    # KOVA kova_canmain_1209: on a CAN car with HYUNDAI_CAN_MAIN_STEER always-on lateral steers or pauses with the setting off too
+    # (the MAIN is the steering switch). KOVA kova_canmain_1209: CAN 차 MAIN 조향 비트면 설정 끔에도 항시 조향.
+    return (self.always_on_lateral and (not self.always_on_lateral_lfa_only or bool(getattr(CC, "kovaAlwaysOnLateralEngaged", False)))) or \
+      self.can_main_steer
 
   def lateral_hud_enabled(self, CC):
     return CC.enabled or (self.always_on_lateral_now(CC) and CC.latActive)
@@ -752,6 +765,20 @@ class CarController(CarControllerBase):
           can_sends.extend([hyundaican.create_clu11(self.packer, self.frame, CS.clu11, Buttons.RES_ACCEL, self.CP)] * 25)
           if (self.frame - self.last_button_frame) * DT_CTRL >= 0.15:
             self.last_button_frame = self.frame
+      # KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): the MAIN
+      # standby after ignition and in Park (always-on steering or the automatic cruise on) and the automatic cruise SET (MAIN first)
+      # in Drive, CLU11 copies (can_main_steer.py); none in a frame with a CANCEL or RES.
+      # KOVA kova_canmain_1209: CAN 차 자동 MAIN(P 대기)·자동 크루즈 SET 누름 사본, CANCEL·RES 보내는 장엔 안 보냄.
+      if not self.can_auto_cruise_checked:
+        self.can_auto_cruise_checked = True
+        if can_auto_main_enabled(self.CP):
+          self.can_auto_cruise = CanStockAutoCruise(self.CP)
+      if self.can_auto_cruise is not None:
+        self.can_auto_cruise.drive_allowed = self.stock_auto_cruise_allowed
+        self.can_auto_cruise.update(self.frame, CC, CS)
+        press = self.can_auto_cruise.press_copy(self.frame, CS)
+        if press is not None and self.cancel_counter <= CANCEL_BUTTON_DELAY_FRAMES and not CC.cruiseControl.resume:
+          can_sends.append(create_clu11_press(self.packer, self.frame, CS.clu11, press, self.CP))
 
     if self.frame % 2 == 0 and self.CP.openpilotLongitudinalControl:
       # TODO: unclear if this is needed
