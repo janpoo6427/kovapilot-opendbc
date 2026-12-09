@@ -277,6 +277,63 @@ static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t
   return replaced;
 }
 
+// KOVA kova_ldwvib_1209 (janpoo 12/09 07:29, 08:08 '1. A 2. 30 3. A'): lane departure haptic
+// (ALT_EXP_LANE_DEPARTURE_HAPTIC, Hyundai CAN FD angle steering only). The stock camera cluster frame CCNC_0x162 (bus 2) goes to
+// the car with VIBRATE (DBC 52|3, byte 6 bits 4-6), and at 1 the car shakes the wheel (carrot 40d6e529a hyundaicanfd.py 1574-1575,
+// the same bit). The host copy (bus 0) never goes out itself: panda keeps only its VIBRATE for HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US
+// and, while that copy is fresh and at 1 and the camera's VIBRATE is 0, sets byte 6 bit 4 of the camera frame it forwards, with
+// the camera counter and the checksum redone. Panda only turns that bit on: every other byte stays the camera's, a camera
+// vibration (1-7) is never cleared, and no lateral control is needed (it warns while openpilot does not steer, decision 1 A).
+// Without the flag the copy is refused and the camera frame forwarded as before.
+// KOVA kova_ldwvib_1209: 차선 이탈 진동(각도 조향 + 비트일 때만). 카메라 0x162 를 차로 넘길 때 사본이 새 것·1 이고 카메라 0 이면
+// 바이트 6 비트 4 만 켬(체크섬 다시), 그 밖 바이트는 카메라 것, 카메라 진동은 안 끔, 조향 허락 없어도 됨. 비트 끔이면 사본 거절·지금 그대로.
+#define HYUNDAI_CANFD_CCNC_162_VIBRATE_BIT 0x10U
+static bool hyundai_canfd_lane_departure_haptic_enabled(void) {
+  return safety_setup.hyundai_canfd_angle_steering &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_LANE_DEPARTURE_HAPTIC) != 0U);
+}
+
+static uint8_t hyundai_canfd_ccnc_162_vibrate(const uint8_t *data) {
+  return (uint8_t)(((uint32_t)data[6] >> 4U) & 0x7U);
+}
+
+static bool hyundai_canfd_ldw_host_valid(const CANPacket_t *msg) {
+  return hyundai_canfd_lane_departure_haptic_enabled() && (hyundai_canfd_ccnc_162_vibrate(msg->data) <= 1U) &&
+         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+}
+
+// safety_tx_kept (CCNC_0x162 part): keeps the VIBRATE of an accepted host copy (the check runs again here)
+static bool hyundai_canfd_ldw_tx_kept(const CANPacket_t *msg) {
+  const bool ldw = safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x162U, 0U, 32U);
+  if (ldw && hyundai_canfd_ldw_host_valid(msg)) {
+    safety.hyundai_ldw_host_vibrate = hyundai_canfd_ccnc_162_vibrate(msg->data);
+    safety.hyundai_ldw_host_seen = true;
+    safety.hyundai_ldw_host_ts = safety_ts;
+  }
+  return ldw;
+}
+
+// safety_fwd_replace (CCNC_0x162 part): the camera frame on its way to the car, only with the flag
+static bool hyundai_canfd_ldw_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  if (hyundai_canfd_lane_departure_haptic_enabled() && msg_matches(msg, 0x162U, 2U, 32U)) {
+    const bool host_fresh = safety.hyundai_ldw_host_seen &&
+                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_ldw_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
+    if (host_fresh && (safety.hyundai_ldw_host_vibrate == 1U) && (hyundai_canfd_ccnc_162_vibrate(msg->data) == 0U)) {
+      CANPacket_t out = *to_send;
+      out.data[6] = (uint8_t)(out.data[6] | HYUNDAI_CANFD_CCNC_162_VIBRATE_BIT);
+      const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+      out.data[0] = (uint8_t)(chksum & 0xFFU);
+      out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+      for (uint8_t i = 0U; i < 32U; i++) {
+        to_send->data[i] = out.data[i];
+      }
+      replaced = true;
+    }
+  }
+  return replaced;
+}
+
 // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
 // BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus, so a second sender
 // with the same id must not start together with it. A host frame therefore never goes out when it arrives: panda keeps it
@@ -1118,7 +1175,8 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
   const bool kept = hyundai_canfd_tx_kept_hda_spas(msg);
   const bool ccnc = hyundai_canfd_ccnc_tx_kept(msg);
   const bool lfahda = hyundai_canfd_lfahda_tx_kept(msg);  // KOVA kova_lfagreen3_1208 (ALT_EXP_STOCK_LFA_GREEN)
-  return kept || ccnc || lfahda;
+  const bool ldw = hyundai_canfd_ldw_tx_kept(msg);  // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC). KOVA: 0x162 사본
+  return kept || ccnc || lfahda || ldw;
 }
 
 // KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): the stock camera ADRV_0x1ea on its way to the cluster carries the same
@@ -1181,6 +1239,9 @@ static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *
   } else if (msg->addr == 0x1E0U) {
     // KOVA kova_lfagreen3_1208: the fourth named frame (fwd_replace_addr4), LFAHDA_CLUSTER towards the cluster
     replaced = hyundai_canfd_lfahda_fwd_replace(msg, to_send);
+  } else if (msg->addr == 0x162U) {
+    // KOVA kova_ldwvib_1209: the fifth named frame (fwd_replace_addr5), CCNC_0x162 towards the car. KOVA: 다섯째, 차로 가는 0x162
+    replaced = hyundai_canfd_ldw_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
   }
@@ -1700,6 +1761,15 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
   }
+  // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC): the kept CCNC_0x162 copy only with the flag, VIBRATE 0 or 1 and its
+  // checksum (hyundai_canfd_ldw_host_valid); an invalid copy also ends the kept one.
+  // KOVA kova_ldwvib_1209: 0x162 사본은 비트 켬·진동 칸 0·1·체크섬 맞을 때만, 아니면 거절(들고 있던 것도 끝).
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x162U, 0U)) {
+    if (!hyundai_canfd_ldw_host_valid(msg)) {
+      safety.hyundai_ldw_host_seen = false;
+      tx = false;
+    }
+  }
 
   return tx;
 }
@@ -1799,6 +1869,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     // KOVA kova_lfagreen3_1208: only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok, hyundai_canfd_lfahda_tx_kept)
     {0x2AF, 2,  8, .check_relay = false},  // hands-on copy towards the camera
     {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
+    // KOVA kova_ldwvib_1209: only with ALT_EXP_LANE_DEPARTURE_HAPTIC (hyundai_canfd_ldw_host_valid, hyundai_canfd_ldw_tx_kept)
+    {0x162, 0, 32, .check_relay = false},  // CCNC_0x162 copy, kept (hyundai_canfd_ldw_fwd_replace: the VIBRATE bit only)
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
@@ -1816,6 +1888,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     // KOVA kova_lfagreen3_1208: only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok, hyundai_canfd_lfahda_tx_kept)
     {0x2AF, 2,  8, .check_relay = false},  // hands-on copy towards the camera
     {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
+    // KOVA kova_ldwvib_1209: only with ALT_EXP_LANE_DEPARTURE_HAPTIC (hyundai_canfd_ldw_host_valid, hyundai_canfd_ldw_tx_kept)
+    {0x162, 0, 32, .check_relay = false},  // CCNC_0x162 copy, kept (hyundai_canfd_ldw_fwd_replace: the VIBRATE bit only)
   };
 
   // ADRV_0x160 is checked for radar liveness
@@ -2011,6 +2085,10 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_addr4 = 0x1E0U,
   .fwd_replace_rx_bus4 = 2U,
   .fwd_replace_host_bus4 = 0U,
+  // KOVA kova_ldwvib_1209: the fifth, the camera CCNC_0x162 towards the car (hyundai_canfd_ldw_fwd_replace). KOVA: 다섯째 0x162
+  .fwd_replace_addr5 = 0x162U,
+  .fwd_replace_rx_bus5 = 2U,
+  .fwd_replace_host_bus5 = 0U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

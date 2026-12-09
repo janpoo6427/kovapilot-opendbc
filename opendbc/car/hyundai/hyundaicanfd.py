@@ -177,6 +177,43 @@ def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active):
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
+# KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): lane departure haptic
+# (ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC). The stock camera cluster frame CCNC_0x162 (camera bus, 20 Hz) with VIBRATE
+# (DBC 52|3, byte 6 bits 4-6) at 1 shakes the wheel (carrot 40d6e529a hyundaicanfd.py 1574-1575, the same bit). Only on CAN FD angle
+# steering cars whose camera sends CCNC_0x162 (flag CANFD_SIDE_CELLS, carstate reads it already): while kovapilot warns a lane
+# departure, one copy of each new camera frame towards the car from its raw bytes (carcontroller.py vibrate_copies), and panda
+# keeps it and only sets that bit in the camera frames it forwards (hyundai_canfd_ldw_fwd_replace).
+# KOVA kova_ldwvib_1209: 차선 이탈 진동 — 0x162 진동 칸 1 이면 핸들이 떪(carrot 같은 비트). 각도 조향 + 카메라 0x162 차만, 경고 때
+# 카메라 새 장마다 원 바이트 사본 하나(진동 1·체크섬 다시), 판다는 들고 있다가 넘기는 장에 그 비트만.
+CCNC_162_ADDR = 0x162
+CCNC_162_LEN = 32
+CCNC_162_VIBRATE_BIT = 0x10  # byte 6 bit 4 = VIBRATE 1
+
+
+def lane_departure_haptic_supported(CP) -> bool:
+  """Hyundai/Kia CAN FD angle steering with the stock camera's CCNC_0x162 seen (flag CANFD_SIDE_CELLS).
+  KOVA kova_ldwvib_1209: 현대·기아 CAN FD 각도 조향 + 카메라 0x162 를 받는 차."""
+  flags = CP.flags
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
+              flags & HyundaiFlags.CANFD_SIDE_CELLS)
+
+
+def ccnc_162_vibrate(dat) -> int:
+  """CCNC_0x162 VIBRATE (52|3)."""
+  return (dat[6] >> 4) & 0x7
+
+
+def create_ccnc_vibrate_copy(CAN, dat):
+  """The camera CCNC_0x162 bytes with VIBRATE 1 (byte 6 bit 4) and the checksum redone, the camera counter and every other byte
+  kept, towards the car (panda keeps it, it never goes out itself)."""
+  out = bytearray(dat)
+  out[6] |= CCNC_162_VIBRATE_BIT
+  chksum = hkg_can_fd_checksum(CCNC_162_ADDR, None, out)
+  out[0] = chksum & 0xFF
+  out[1] = (chksum >> 8) & 0xFF
+  return CanData(CCNC_162_ADDR, bytes(out), CAN.ECAN)
+
+
 # CCNC_0x161 ALERTS_2 values that ask the driver to hold the wheel (DBC VAL_ 353 ALERTS_2):
 # 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
 # hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).

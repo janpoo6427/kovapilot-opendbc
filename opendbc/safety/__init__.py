@@ -17,3 +17,7 @@ class ALTERNATIVE_EXPERIENCE:
   # steering, carrot form); 256 = the highest bit below the kova bits (512+), CarParams.alternativeExperience is Int16.
   # KOVA kova_lfagreen3_1208: 콤마가 조향하는 동안 순정 LFA 초록(carrot 꼴). 256 = kova 비트(512 위) 바로 아래 빈 자리(칸은 Int16).
   STOCK_LFA_GREEN = 256
+  # KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): lane departure haptic (Hyundai CAN FD angle steering, the
+  # camera CCNC_0x162 VIBRATE bit only); 128 = the highest free bit below the kova bits (256+), 1 and 2 stay free for upstream.
+  # KOVA kova_ldwvib_1209: 차선 이탈 진동(카메라 0x162 진동 비트만). 128 = kova 비트(256 위) 바로 아래 빈 자리(1·2 는 순정 몫으로 둠).
+  LANE_DEPARTURE_HAPTIC = 128

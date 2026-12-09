@@ -268,6 +268,11 @@ typedef struct {
   uint32_t fwd_replace_addr4;
   uint8_t fwd_replace_rx_bus4;
   uint8_t fwd_replace_host_bus4;
+  // KOVA kova_ldwvib_1209: a fifth id the same way as the fourth, with a kept host frame (0 none)
+  // KOVA kova_ldwvib_1209: 다섯째 이름(넷째와 같은 꼴, 호스트 사본 있음, 0 = 없음)
+  uint32_t fwd_replace_addr5;
+  uint8_t fwd_replace_rx_bus5;
+  uint8_t fwd_replace_host_bus5;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -337,6 +342,13 @@ void safety_alternative_experience(int alt_exp);
 // KOVA kova_lfagreen3_1208: 순정 LFA 초록(carrot 꼴). 카메라 쪽 MDPS 사본에 차 고장·LKA 토크 칸 그대로·짧은 밖 고장 0·운전자 토크 +220,
 // 손 닿음 0x2AF 사본(차 것은 안 넘김), 계기판 LFA 두 아이콘은 조향 허락 중에만 초록. 꺼짐이면 지금과 같음.
 #define ALT_EXP_STOCK_LFA_GREEN 256U
+
+// KOVA kova_ldwvib_1209 (janpoo 12/09 07:29, 08:08 '1. A 2. 30 3. A'): lane departure haptic (Hyundai CAN FD angle steering).
+// The host may send a copy of the camera cluster frame CCNC_0x162 towards the car (bus 0; kept, never sent itself) with VIBRATE
+// 0 or 1; panda then sets only VIBRATE bit 52 (byte 6 bit 4) in the camera frames it forwards to the car while that copy is fresh
+// and at 1 and the camera's VIBRATE is 0. 128 = the highest free bit below the kova bits (256+). Off: as before.
+// KOVA kova_ldwvib_1209: 차선 이탈 진동. 0x162 사본(들고만 있음)이 1·카메라 0 이면 차로 넘기는 장의 진동 비트만 켬. 끔 = 지금 그대로.
+#define ALT_EXP_LANE_DEPARTURE_HAPTIC 128U
 
 typedef enum {
   CHRYSLER_RAM_DT,
@@ -490,6 +502,11 @@ typedef struct {
   bool hyundai_lfahda_host_seen;       // a valid host LFAHDA_CLUSTER copy was kept
   uint32_t hyundai_lfahda_host_ts;     // the last one
   uint8_t hyundai_lfahda_host_icon;    // its LFA_ICON (bits 47-48)
+  // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC): the kept host CCNC_0x162 copy, only its VIBRATE
+  // KOVA kova_ldwvib_1209: 들고 있는 0x162 사본의 진동 칸만
+  bool hyundai_ldw_host_seen;          // a valid host CCNC_0x162 copy was kept
+  uint32_t hyundai_ldw_host_ts;        // the last one
+  uint8_t hyundai_ldw_host_vibrate;    // its VIBRATE (bits 52-54)
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it

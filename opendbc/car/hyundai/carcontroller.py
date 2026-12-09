@@ -465,6 +465,11 @@ class CarController(CarControllerBase):
     self.stock_lfa_green = None
     self.lfahda_cam_nanos_last = 0
     self.ccnc_161_nanos_last = 0
+    # KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC, read at
+    # the first use like stock_lfa_green, and whether kovapilot asks for the wheel vibration now (update; vibrate_copies reads it)
+    # KOVA kova_ldwvib_1209: 차선 이탈 진동 비트(처음 쓸 때 읽음)·지금 진동 요청(update 가 정하고 fast_sends 가 0x162 사본에 씀)
+    self.lane_departure_haptic = None
+    self.ldw_vibrate = False
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
     self.lfa_stock_nanos_last = 0
@@ -520,6 +525,24 @@ class CarController(CarControllerBase):
                                   self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN)
     return self.stock_lfa_green
 
+  def lane_departure_haptic_enabled(self):
+    """KOVA kova_ldwvib_1209: ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC on a CAN FD angle steering car with the camera
+    CCNC_0x162, read once (from the next start, like the panda flag)."""
+    if self.lane_departure_haptic is None:
+      self.lane_departure_haptic = bool(self.flag_angle_steering and hyundaicanfd.lane_departure_haptic_supported(self.CP) and
+                                        self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
+    return self.lane_departure_haptic
+
+  def vibrate_copies(self, can_packets):
+    """KOVA kova_ldwvib_1209: while kovapilot asks for the wheel vibration (ldw_vibrate, set in update), one copy towards the car
+    of each camera CCNC_0x162 frame in these CAN packets with VIBRATE 1 (raw bytes, checksum redone), none of a camera frame
+    that vibrates itself. KOVA kova_ldwvib_1209: 진동 요청 동안 카메라 0x162 새 장마다 진동 1 사본(카메라가 이미 떨면 0)."""
+    if not self.ldw_vibrate or not self.lane_departure_haptic_enabled():
+      return []
+    return [hyundaicanfd.create_ccnc_vibrate_copy(self.CAN, dat) for _, packet in can_packets for address, dat, src in packet
+            if address == hyundaicanfd.CCNC_162_ADDR and src == self.CAN.CAM and len(dat) == hyundaicanfd.CCNC_162_LEN and
+            hyundaicanfd.ccnc_162_vibrate(dat) == 0]
+
   def touch_copies(self, can_packets):
     """KOVA kova_lfagreen3_1208: one copy towards the camera of each car hands-on frame 0x2AF in these CAN packets (raw bytes,
     at most the last two: panda passes a copy of the newest car frame or the one before). Cars without 0x2AF send none."""
@@ -553,6 +576,9 @@ class CarController(CarControllerBase):
              for mdps, hide in can_sends[-2:]]
     if green:
       sends += self.touch_copies(can_packets)
+    # KOVA kova_ldwvib_1209: with LANE_DEPARTURE_HAPTIC the CCNC_0x162 vibration copies (vibrate_copies). KOVA: 진동 사본
+    if self.ldw_vibrate:
+      sends += self.vibrate_copies(can_packets)
     return sends
 
   def update(self, CC, CS, now_nanos):
@@ -876,6 +902,14 @@ class CarController(CarControllerBase):
           can_sends.append(hyundaicanfd.create_lfahda_cluster_copy(self.packer, self.CAN, getattr(CS, "lfahda_cam", {}),
                                                                    CC.latActive and self.lateral_hud_enabled(CC)))
         self.lfahda_cam_nanos_last = lfahda_nanos
+
+      # KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): with LANE_DEPARTURE_HAPTIC the wheel
+      # vibration while kovapilot warns a lane departure (hudControl.left/rightLaneDepart, controlsd) on a side whose turn signal is
+      # off (carrot hyundaicanfd.py 1574-1575); the copies go out in fast_sends with each new camera CCNC_0x162 frame. Off: nothing.
+      # KOVA kova_ldwvib_1209: 비트 켬이면 그쪽 깜빡이가 꺼진 쪽 이탈 경고 때만 진동 요청(사본은 fast_sends 가 카메라 0x162 새 장마다).
+      if self.lane_departure_haptic_enabled():
+        self.ldw_vibrate = bool((hud_control.leftLaneDepart and not CS.out.leftBlinker) or
+                                (hud_control.rightLaneDepart and not CS.out.rightBlinker))
 
       # KOVA (stock_hda_road.py): while openpilot steers, one copy of each new stock LFA frame without the camera
       # hands-off warning (every frame read in this controller frame, in the stock order), and with openpilot
