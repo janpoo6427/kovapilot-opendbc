@@ -494,12 +494,17 @@ typedef struct {
   bool hyundai_gas_seen;               // the accelerator was seen pressed since the safety mode was set
   uint32_t hyundai_gas_ts;             // last time the accelerator was seen pressed
   // KOVA kova_canmain_1209 (ALT_EXP_HYUNDAI_CAN_MAIN_STEER, Hyundai CAN): the radar MAIN is hyundai_scc_main_on (SCC11)
+  // KOVA kova_buildfail_1210 (janpoo 12/10 07:37 '4aa6e8f77 이 빌드되지 못했데'): the same fields, the four flags
+  // before the times so this block has no padding. safety_a and safety_b must fit one 2048 byte MPU region of the panda
+  // (panda board/stm32h7/stm32h7x5_flash.ld); with the 0x1EA hold fields they were 2085 bytes and main.elf did not link.
+  // KOVA kova_buildfail_1210: 칸은 그대로, 참·거짓 넷을 시각 칸 앞으로(빈 칸 0). 두 안전 사본이 판다 MPU 칸 2048 B 에
+  // KOVA kova_buildfail_1210: 들어가야 함 — 0x1EA 유지 칸까지 2085 B 라 판다 펌웨어(main.elf) 링크가 실패했음.
   bool hyundai_can_main_seen;           // an SCC11 frame arrived since the safety mode was set
   bool hyundai_can_driver_main_seen;    // a cluster CLU11 frame with the MAIN bit arrived since the safety mode was set
-  uint32_t hyundai_can_driver_main_ts;  // last cluster CLU11 frame with the MAIN bit
   bool hyundai_can_host_main_seen;      // an accepted host MAIN copy since the safety mode was set
-  uint32_t hyundai_can_host_main_ts;    // last accepted host MAIN copy
   bool hyundai_can_cluster_idle;        // the last cluster CLU11 frame had no cruise button and no MAIN bit
+  uint32_t hyundai_can_driver_main_ts;  // last cluster CLU11 frame with the MAIN bit
+  uint32_t hyundai_can_host_main_ts;    // last accepted host MAIN copy
   uint32_t hyundai_can_press_start_ts;  // first accepted copy of the current host press
   uint8_t hyundai_can_press_copies;     // copies accepted in the current host press
   uint8_t hyundai_can_press_kind;       // 1 MAIN or 2 SET: the current host press
@@ -543,11 +548,14 @@ typedef struct {
   uint8_t hyundai_ldw_host_vibrate;    // its VIBRATE (bits 52-54)
   // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A) (CANFD_ADRV_BLINK_HOLD): the newest camera ADRV_0x1ea and the
   // kept host copy, only its hold bits. KOVA kova_adrvhold2_1209: 카메라 0x1EA 본 때·들고 있는 0x1EA 사본의 유지 비트만.
+  // KOVA kova_buildfail_1210 (janpoo 12/10 07:37 '4aa6e8f77 이 빌드되지 못했데'): the same fields, the two flags
+  // and the hold byte before the times (they fill the three bytes after hyundai_ldw_host_vibrate), see hyundai_can_main_seen.
+  // KOVA kova_buildfail_1210: 칸은 그대로, 참·거짓 둘·유지 바이트를 시각 칸 앞으로(빈 칸 0, hyundai_can_main_seen 주석 참고).
   bool hyundai_adrv_cam_seen;          // a camera ADRV_0x1ea (bus 2, 32 bytes) arrived with the flag
-  uint32_t hyundai_adrv_cam_ts;        // the last one
   bool hyundai_adrv_host_seen;         // a valid host ADRV_0x1ea copy was kept
-  uint32_t hyundai_adrv_host_ts;       // the last one
   uint8_t hyundai_adrv_host_hold;      // its byte 3 & 0x60 (0x20 left, 0x40 right, 0 none)
+  uint32_t hyundai_adrv_cam_ts;        // the last camera ADRV_0x1ea
+  uint32_t hyundai_adrv_host_ts;       // the last kept host ADRV_0x1ea copy
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
@@ -601,9 +609,7 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steering;
   bool hyundai_canfd_spas_blinker;
-  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): CANFD_ADRV_BLINK_HOLD with the turn signal frames on angle
-  // steering. KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지 비트(깜빡이 비트·각도 조향일 때만).
-  bool hyundai_canfd_adrv_blink_hold;
+  // KOVA kova_buildfail_1210: hyundai_canfd_adrv_blink_hold (kova_adrvhold2_1209) is at the end of this struct / 이 구조 맨 끝에 있음
 
   bool nissan_alt_eps;
 
@@ -623,6 +629,12 @@ typedef struct {
 
   bool volkswagen_longitudinal;
   bool volkswagen_meb_alt_crc;
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): CANFD_ADRV_BLINK_HOLD with the turn signal frames on angle
+  // steering. KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지 비트(깜빡이 비트·각도 조향일 때만).
+  // KOVA kova_buildfail_1210 (janpoo 12/10 07:37 '4aa6e8f77 이 빌드되지 못했데'): the same field, here in the end
+  // padding instead of after hyundai_canfd_spas_blinker (4 more bytes there), see SafetyState hyundai_can_main_seen.
+  // KOVA kova_buildfail_1210: 칸은 그대로, 끝 빈 칸에 둠(hyundai_canfd_spas_blinker 뒤면 4 B 늘어 두 사본이 판다 MPU 칸을 넘음).
+  bool hyundai_canfd_adrv_blink_hold;
 } SafetySetup;
 
 typedef struct {
