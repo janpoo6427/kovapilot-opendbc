@@ -21,3 +21,9 @@ class ALTERNATIVE_EXPERIENCE:
   # camera CCNC_0x162 VIBRATE bit only); 128 = the highest free bit below the kova bits (256+), 1 and 2 stay free for upstream.
   # KOVA kova_ldwvib_1209: 차선 이탈 진동(카메라 0x162 진동 비트만). 128 = kova 비트(256 위) 바로 아래 빈 자리(1·2 는 순정 몫으로 둠).
   LANE_DEPARTURE_HAPTIC = 128
+  # KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): keep the stock camera info while
+  # openpilot steers (Hyundai CAN FD angle steering, always on for the supported cars, no setting): panda does not forward the
+  # car's own 0x4B9 to the camera then, and the car code restarts the camera cruise with one MAIN press when its lane change
+  # assist stays off; 64 = the highest free bit below the kova bits (128+), 32 stays free, 1 and 2 for upstream.
+  # KOVA kova_stockinfo_1209: 조향 중 순정 정보(지원 차면 늘 켬, 설정 없음). 64 = kova 비트(128 위) 바로 아래 빈 자리(32 는 남김, 1·2 는 순정 몫).
+  STEER_STOCK_INFO = 64

@@ -1774,6 +1774,14 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   return tx;
 }
 
+// KOVA kova_stockinfo_1209 (janpoo 12/09 09:17, 12:18 'A', 13:29 'master-jh, 실험실 없이 바로'): ALT_EXP_STEER_STOCK_INFO on the
+// angle steering modes (card sets it on the cars that send our 0x4B9 wake up and 0x4A3 copy, always, no setting)
+// KOVA kova_stockinfo_1209: 조향 중 순정 정보 비트(각도 조향 판에서만).
+static bool hyundai_canfd_steer_stock_info_enabled(void) {
+  return safety_setup.hyundai_canfd_angle_steering &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STEER_STOCK_INFO) != 0U);
+}
+
 static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
   // CRUISE_BUTTONS (driver to camera) within HYUNDAI_CANFD_HDA_PRESS_HOLD_US after an accepted host press copy
@@ -1821,6 +1829,15 @@ static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
   // KOVA kova_lfagreen3_1208: 호스트 손 닿음 사본이 새 것이면 차 0x2AF 는 카메라로 안 넘김(조향 조건 없음), 끊기면 다시 넘김.
   if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x2AF)) {
     block_msg = hyundai_canfd_stock_lfa_green_enabled() && hyundai_canfd_touch_host_fresh();
+  }
+  // KOVA kova_stockinfo_1209 (janpoo 12/09 09:17 '콤마가 조향중일때는 항상 많은 정보를 최대한 받을 수 있어야해', 13:29): with
+  // ALT_EXP_STEER_STOCK_INFO the car's own 0x4B9 (bus 0) does not go to the camera while lateral control is allowed (the
+  // condition of the CCNC copies, lateral_controls_allowed) - in the rlogs the camera HDA went off right after it
+  // (kova_lcaready_1209 106/106). Without lateral control, or with the flag off, it goes as before. Its time is still read in
+  // the rx hook, so hyundai_canfd_4b9_allowed (our wake up frames) waits for it as before.
+  // KOVA kova_stockinfo_1209: 비트 켬 ∧ 조향 허락 중이면 차 0x4B9 를 카메라로 안 넘김. 아니면 지금처럼. 차 0x4B9 시각 읽기·깨우기 허락은 그대로.
+  if (safety_setup.hyundai_canfd_angle_steering && (bus_num == 0) && (addr == 0x4B9)) {
+    block_msg = hyundai_canfd_steer_stock_info_enabled() && lateral_controls_allowed();
   }
   return block_msg;
 }
