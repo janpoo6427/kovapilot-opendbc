@@ -350,6 +350,12 @@ void safety_alternative_experience(int alt_exp);
 // KOVA kova_ldwvib_1209: 차선 이탈 진동. 0x162 사본(들고만 있음)이 1·카메라 0 이면 차로 넘기는 장의 진동 비트만 켬. 끔 = 지금 그대로.
 #define ALT_EXP_LANE_DEPARTURE_HAPTIC 128U
 
+// KOVA kova_labinfo_1209 (janpoo 12/09 09:17, 10:05 '실험실 기능으로 별도의 브랜치'): keep the stock camera info while openpilot
+// steers (Hyundai CAN FD angle steering). While lateral control is allowed the car's own 0x4B9 (bus 0) does not go to the
+// camera (bus 2); without lateral control it goes as before. 64 = the highest free bit below the kova bits (128+). Off: as before.
+// KOVA kova_labinfo_1209: 조향 중 순정 정보 늘 켬. 조향 허락 중엔 차 0x4B9 를 카메라로 안 넘김, 아닐 땐 지금처럼. 끔 = 지금 그대로.
+#define ALT_EXP_STEER_STOCK_INFO 64U
+
 typedef enum {
   CHRYSLER_RAM_DT,
   CHRYSLER_RAM_HD,

@@ -21,3 +21,8 @@ class ALTERNATIVE_EXPERIENCE:
   # camera CCNC_0x162 VIBRATE bit only); 128 = the highest free bit below the kova bits (256+), 1 and 2 stay free for upstream.
   # KOVA kova_ldwvib_1209: 차선 이탈 진동(카메라 0x162 진동 비트만). 128 = kova 비트(256 위) 바로 아래 빈 자리(1·2 는 순정 몫으로 둠).
   LANE_DEPARTURE_HAPTIC = 128
+  # KOVA kova_labinfo_1209 (janpoo 12/09 09:17·10:05 '실험실 기능으로 별도의 브랜치'): keep the stock camera info while openpilot
+  # steers (Hyundai CAN FD angle steering, labs setting labs.steer_stock_info): panda does not forward the car's own 0x4B9 to the
+  # camera then; 64 = the highest free bit below the kova bits (128+), 32 stays free, 1 and 2 for upstream.
+  # KOVA kova_labinfo_1209: 조향 중 순정 정보 늘 켬(실험실). 64 = kova 비트(128 위) 바로 아래 빈 자리(32 는 남김, 1·2 는 순정 몫).
+  STEER_STOCK_INFO = 64
