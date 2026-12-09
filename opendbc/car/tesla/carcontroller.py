@@ -5,6 +5,7 @@ from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.tesla.teslacan import TeslaCAN
 from opendbc.car.tesla.values import CarControllerParams
+from opendbc.car.tesla.values import GEN2_STEER_DISENGAGE_TORQUE, HW45_GEN2_STEER_RATIO, TeslaFlags  # KOVA kova_teslasteer_1210
 from opendbc.car.vehicle_model import VehicleModel
 
 
@@ -13,6 +14,15 @@ def get_safety_CP():
   # A Model 3 at 40 m/s using the Model Y limits sees a <0.3% difference in max angle (from curvature factor)
   from opendbc.car.tesla.interface import CarInterface
   return CarInterface.get_non_essential_params("TESLA_MODEL_Y")
+
+
+# KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout limits use the steer
+# ratio of the HW45 car, the same as panda tesla.h TESLA_GEN2_STEERING_PARAMS (lateral accel and jerk limits unchanged)
+# KOVA kova_teslasteer_1210: Gen2 한계용 차 모델 = 조향비 14(판다 tesla.h TESLA_GEN2_STEERING_PARAMS 와 같음, 옆 가속·저크 한계 그대로)
+def get_gen2_safety_CP():
+  CP = get_safety_CP()
+  CP.steerRatio = HW45_GEN2_STEER_RATIO
+  return CP
 
 
 class CarController(CarControllerBase):
@@ -24,6 +34,15 @@ class CarController(CarControllerBase):
 
     # Vehicle model used for lateral limiting
     self.VM = VehicleModel(get_safety_CP())
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 layout limits, and the
+    # panda stock steering latch followed here (latched, prev type not NONE, our last DAS_steeringControl was ANGLE_CONTROL)
+    # KOVA kova_teslasteer_1210: Gen2 한계용 차 모델·판다 순정 조향 래치를 여기서도 셈(래치·앞 장 종류·마지막으로 보낸 0x488 이 ANGLE 인지)
+    self.gen2_layout = bool(CP.flags & TeslaFlags.GEN2_LAYOUT)
+    if self.gen2_layout:
+      self.VM = VehicleModel(get_gen2_safety_CP())
+    self.stock_steering_latched = False
+    self.stock_steering_prev = False
+    self.angle_cmd_sent = False
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -33,6 +52,23 @@ class CarController(CarControllerBase):
     # When enabling in a tight curve, we wait until user reduces steering force to start steering.
     # Canceling is done on rising edge and is handled generically with CC.cruiseControl.cancel
     lat_active = CC.latActive and CS.hands_on_level < 3
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): on the Gen2 layout, like panda
+    # tesla.h: release above 5 Nm torsion bar torque, and follow the stock steering latch. It latches on a rising edge of any
+    # stock DAS_steeringControlType but NONE unless our last DAS_steeringControl was ANGLE_CONTROL, and clears on NONE; while
+    # it is set panda forwards the stock message and blocks ours, so we neither steer nor send it.
+    # KOVA kova_teslasteer_1210: Gen2 는 판다 tesla.h 처럼 비틀림 5 Nm 넘으면 놓고, 순정 조향 래치(NONE 아닌 종류의 오름 —
+    # KOVA kova_teslasteer_1210: 마지막으로 보낸 것이 ANGLE 이면 안 잡음, NONE 에 풀림)를 따라 셈 — 래치 중엔 판다가 순정 것을 넘기고
+    # KOVA kova_teslasteer_1210: 우리 것은 막으니 조향도 보냄도 안 함
+    if self.gen2_layout:
+      for stock_type in CS.stock_steering_types:
+        stock_now = stock_type != 0
+        if stock_now and not self.stock_steering_prev and not self.angle_cmd_sent:
+          self.stock_steering_latched = True
+        if not stock_now:
+          self.stock_steering_latched = False
+        self.stock_steering_prev = stock_now
+      torsion_ok = abs(CS.out.steeringTorque) <= GEN2_STEER_DISENGAGE_TORQUE + 0.005
+      lat_active = lat_active and torsion_ok and not self.stock_steering_latched
 
     if self.frame % 2 == 0:
       # Angular rate limit based on speed
@@ -40,6 +76,14 @@ class CarController(CarControllerBase):
                                                           lat_active, CarControllerParams, self.VM)
 
       can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
+      # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 stock steering
+      # latch: not sent (panda forwards the stock one), else remember what we sent
+      # KOVA kova_teslasteer_1210: Gen2 순정 조향 래치 중엔 안 보냄(판다가 순정 것을 넘김), 아니면 보낸 종류를 기억
+      if self.gen2_layout:
+        if self.stock_steering_latched:
+          can_sends.pop()
+        else:
+          self.angle_cmd_sent = lat_active
 
     if self.frame % 10 == 0:
       can_sends.append(self.tesla_can.create_steering_allowed())

@@ -540,6 +540,12 @@ typedef struct {
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
   bool tesla_stock_lkas;
   bool tesla_stock_lkas_prev;
+  // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 layout stock steering latch
+  // (any type but NONE) and whether the last DAS_steeringControl openpilot sent was ANGLE_CONTROL
+  // KOVA kova_teslasteer_1210: Gen2 순정 조향 래치(NONE 아닌 종류)·마지막으로 내보낸 콤마 0x488 이 ANGLE 인지
+  bool tesla_stock_steering;
+  bool tesla_stock_steering_prev;
+  bool tesla_angle_cmd_active;
   // Only Summon is currently supported due to Autopark not setting Autopark state properly
   bool tesla_autopark;
   bool tesla_autopark_prev;
@@ -589,6 +595,9 @@ typedef struct {
   bool subaru_pg_reversed_driver_torque;
 
   bool tesla_longitudinal;
+  // KOVA kova_teslasteer_1210: Gen2 layout (param 4): steer ratio 14 angle limits, any stock steering latch, 5 Nm disengage
+  // KOVA kova_teslasteer_1210: Gen2(param 4) — 각도 한계 조향비 14·순정 조향 래치·5 Nm 해제
+  bool tesla_gen2_layout;
 
   bool toyota_secoc;
   bool toyota_alt_brake;

@@ -5,6 +5,7 @@ import numpy as np
 from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.tesla.values import CarControllerParams, TeslaSafetyFlags
 from opendbc.car.tesla.carcontroller import get_safety_CP
+from opendbc.car.tesla.carcontroller import get_gen2_safety_CP  # KOVA kova_teslasteer_1210
 from opendbc.car.tesla.tests.test_gen2_layout import gen2_fingerprint, get_params
 from opendbc.car.tesla.values import CAR
 from opendbc.car.structs import CarParams
@@ -444,7 +445,39 @@ class TestTeslaLongitudinalSafety(TestTeslaSafetyBase):
     self.assertFalse(self._tx(self._long_control_msg(set_speed=0, accel_limits=(-0.1, -0.1))))
 
 
-class TestTeslaGen2StockSafety(TestTeslaStockSafety):
+# KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the pinned values that changed on
+# the Gen2 layout (param 4), for the two Gen2 classes only: steer ratio 14 angle limits (①B), stock ANGLE_CONTROL latched and
+# forwarded like LKAS (②A), and measured angle frames without driver torque (0 Nm instead of the raw 0 default, -20.5 Nm)
+# since above 5 Nm disengages (②A)
+# KOVA kova_teslasteer_1210: Gen2(param 4) 두 시험 클래스의 바뀐 핀만 — 한계 조향비 14(①B)·순정 ANGLE 도 래치·넘김(②A)·각도 측정 장 비틀림 0 Nm
+# KOVA kova_teslasteer_1210: (기본 raw 0 = −20.5 Nm 대신, 5 Nm 넘으면 해제라서 ②A)
+class TeslaGen2PinsMixin:
+  def setUp(self):
+    super().setUp()
+    self.VM = VehicleModel(get_gen2_safety_CP())
+
+  def _angle_meas_msg(self, angle: float, hands_on_level: int = 0, eac_status: int = 1, eac_error_code: int = 0):
+    values = {"EPAS3S_internalSAS": angle, "EPAS3S_handsOnLevel": hands_on_level,
+              "EPAS3S_eacStatus": eac_status, "EPAS3S_eacErrorCode": eac_error_code, "EPAS3S_torsionBarTorque": 0}
+    return self.packer.make_can_msg_safety("EPAS3S_sysStatus", 0, values)
+
+  def test_stock_lkas_passthrough(self):
+    no_lkas_msg = self._angle_cmd_msg(0, state=False)
+    no_lkas_msg_cam = self._angle_cmd_msg(0, state=True, bus=2)
+    lkas_msg_cam = self._angle_cmd_msg(0, state=self.steer_control_types['LANE_KEEP_ASSIST'], bus=2)
+
+    # stock system sends ANGLE_CONTROL -> forwarding, and OP is not allowed to TX (pinned: no forwarding, TX allowed)
+    self.assertEqual(1, self._rx(no_lkas_msg_cam))
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, no_lkas_msg_cam.addr))
+    self.assertFalse(self._tx(no_lkas_msg))
+
+    # stock system sends LKAS -> forwarding, and OP is not allowed to TX
+    self.assertEqual(1, self._rx(lkas_msg_cam))
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, lkas_msg_cam.addr))
+    self.assertFalse(self._tx(no_lkas_msg))
+
+
+class TestTeslaGen2StockSafety(TeslaGen2PinsMixin, TestTeslaStockSafety):  # KOVA kova_teslasteer_1210: + TeslaGen2PinsMixin
   # Gen2 layout: UI_warning (0x311) is not sent and is not an RX check.
   # Brake, cancel, steering override and RX timeout tests are inherited unchanged.
   SAFETY_PARAM = TeslaSafetyFlags.GEN2_LAYOUT
@@ -464,7 +497,7 @@ class TestTeslaGen2StockSafety(TestTeslaStockSafety):
     self.assertEqual(self.safety.get_rx_checks_len(), 8)
 
 
-class TestTeslaGen2LongitudinalSafety(TestTeslaLongitudinalSafety):
+class TestTeslaGen2LongitudinalSafety(TeslaGen2PinsMixin, TestTeslaLongitudinalSafety):  # KOVA kova_teslasteer_1210: + TeslaGen2PinsMixin
   SAFETY_PARAM = TeslaSafetyFlags.LONG_CONTROL | TeslaSafetyFlags.GEN2_LAYOUT
 
   def test_gen2_rx_checks(self):

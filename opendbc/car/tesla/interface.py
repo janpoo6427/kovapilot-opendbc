@@ -4,6 +4,7 @@ from opendbc.car.tesla.carcontroller import CarController
 from opendbc.car.tesla.carstate import CarState
 from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, DBC, GEN2_DAS_STATUS_ADDR, GEN2_REQUIRED_MSGS, UI_WARNING_ADDR
 from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
+from opendbc.car.tesla.values import HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
 
 
 def has_gen2_layout(fingerprint) -> bool:
@@ -57,6 +58,13 @@ class CarInterface(CarInterfaceBase):
       ret.steerLimitTimer = 0.4
       ret.steerActuatorDelay = 0.1
       ret.steerAtStandstill = True
+      # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the complete Gen2 layout with
+      # vehicle CAN (bus 1, GEN2_VEHICLE_BUS) is no longer dashcam only and uses the steer ratio fit to this car. Anything
+      # missing returns above with dashcamOnly and noOutput as before.
+      # KOVA kova_teslasteer_1210: Gen2 조건이 다 맞고 버스 1 이 있으면 대시캠을 풀고 조향비 14 — 하나라도 빠지면 위에서 대시캠·noOutput 그대로.
+      if ret.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+        ret.dashcamOnly = False
+        ret.steerRatio = HW45_GEN2_STEER_RATIO
       return ret
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla)]

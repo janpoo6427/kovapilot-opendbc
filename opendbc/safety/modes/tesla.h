@@ -93,6 +93,17 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
 
     // Disengage on normal user override, or if high angle rate fault from user overriding extremely quickly
     safety.steering_disengage = (hands_on_level >= 3U) || ((eac_status == 0U) && (eac_error_code == 9U));
+
+    // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout also disengages
+    // above 5 Nm torsion bar torque
+    // KOVA kova_teslasteer_1210: Gen2 는 핸들 비틀림 5 Nm 넘음도 해제
+    if (safety_setup.tesla_gen2_layout) {
+      const int TESLA_GEN2_DISENGAGE_TORQUE = 500;  // 0.01 Nm
+      const int torsion_bar_torque = from_offset(GET_BYTES_BE(msg, 2, 2) & 0x0FFFU, 2050);  // EPAS3S_torsionBarTorque, 0.01 Nm
+      if (safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE)) {
+        safety.steering_disengage = true;
+      }
+    }
   }
 
   // Vehicle speed (DI_speed)
@@ -159,6 +170,19 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     bool tesla_stock_lkas_now = steering_control_type == 2U;  // "LANE_KEEP_ASSIST"
 
     tesla_latch_rising_edge(tesla_stock_lkas_now, &safety.tesla_stock_lkas_prev, &safety.tesla_stock_lkas, safety.controls_allowed);
+
+    // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout latches any stock
+    // steering control (not NONE) on its rising edge unless openpilot is steering (controls allowed and its last
+    // DAS_steeringControl was ANGLE_CONTROL): on the target car the stock ACC is engaged 0.03-0.05 s before the stock
+    // Autosteer angle starts. The LANE_KEEP_ASSIST latch above stays; either one forwards the stock message and blocks ours.
+    // KOVA kova_teslasteer_1210: Gen2 는 순정 조향 종류가 NONE 아니면 오름에 래치(콤마가 조향 중 = 허락 ∧ 마지막 콤마 0x488 ANGLE 이면 안 잡음 —
+    // KOVA kova_teslasteer_1210: 이 차는 TACC 켜짐이 순정 오토스티어 각도보다 0.03~0.05 s 먼저), 위 LKAS 래치와 ∨ — 잡히면 순정 것 넘김·콤마 것 막음
+    if (safety_setup.tesla_gen2_layout) {
+      const bool openpilot_steering = safety.controls_allowed && safety.tesla_angle_cmd_active;
+      tesla_latch_rising_edge(steering_control_type != 0U, &safety.tesla_stock_steering_prev, &safety.tesla_stock_steering,
+                              openpilot_steering);
+      safety.tesla_stock_lkas = safety.tesla_stock_lkas || safety.tesla_stock_steering;
+    }
   }
 }
 
@@ -173,6 +197,15 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
   const AngleSteeringParams TESLA_STEERING_PARAMS = {
     .slip_factor = -0.000580374383851451f,  // calc_slip_factor(VM)
     .steer_ratio = 12.f,
+    .wheelbase = 2.89f,
+  };
+
+  // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout (param 4) uses the
+  // steer ratio fit to the HW45 car; lateral accel and jerk limits, slip factor and wheelbase unchanged (get_gen2_safety_CP)
+  // KOVA kova_teslasteer_1210: Gen2(param 4) 한계용 차 모델 = 조향비 14(옆 가속·저크 한계·slip·축거 그대로, carcontroller get_gen2_safety_CP)
+  const AngleSteeringParams TESLA_GEN2_STEERING_PARAMS = {
+    .slip_factor = -0.000580374383851451f,  // calc_slip_factor(VM)
+    .steer_ratio = 14.f,
     .wheelbase = 2.89f,
   };
 
@@ -197,7 +230,11 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     uint8_t steer_control_type = msg->data[2] >> 5;  // DAS_steeringControlType
     bool steer_control_enabled = steer_control_type == 1U;  // ANGLE_CONTROL
 
-    if (steer_angle_cmd_checks_vm(desired_angle, steer_control_enabled, TESLA_STEERING_LIMITS, TESLA_STEERING_PARAMS)) {
+    // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 limits with
+    // TESLA_GEN2_STEERING_PARAMS (this call used TESLA_STEERING_PARAMS for every layout)
+    // KOVA kova_teslasteer_1210: Gen2 는 조향비 14 묶음으로 한계를 셈(이 줄은 원래 늘 TESLA_STEERING_PARAMS)
+    const AngleSteeringParams *steering_params = safety_setup.tesla_gen2_layout ? &TESLA_GEN2_STEERING_PARAMS : &TESLA_STEERING_PARAMS;
+    if (steer_angle_cmd_checks_vm(desired_angle, steer_control_enabled, TESLA_STEERING_LIMITS, *steering_params)) {
       violation = true;
     }
 
@@ -258,6 +295,14 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     tx = false;
   }
 
+  // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): for the Gen2 stock steering latch,
+  // remember whether the last DAS_steeringControl let through was ANGLE_CONTROL
+  // KOVA kova_teslasteer_1210: Gen2 순정 조향 래치용 — 마지막으로 내보낸 콤마 0x488 이 ANGLE 인지 기억
+  if (tx && (msg->addr == 0x488U)) {
+    const uint8_t sent_control_type = msg->data[2] >> 5;  // DAS_steeringControlType
+    safety.tesla_angle_cmd_active = sent_control_type == 1U;  // ANGLE_CONTROL
+  }
+
   return tx;
 }
 
@@ -302,6 +347,8 @@ static safety_config tesla_init(uint16_t param) {
   // Gen2 bus layout: UI_warning (0x311) is not sent
   const uint16_t TESLA_FLAG_GEN2_LAYOUT = 4;
   const bool tesla_gen2_layout = GET_FLAG(param, TESLA_FLAG_GEN2_LAYOUT);
+  // KOVA kova_teslasteer_1210: kept for the rx and tx hooks (Gen2 limits, stock steering latch, 5 Nm) / rx·tx 훅이 씀
+  safety_setup.tesla_gen2_layout = tesla_gen2_layout;
 
 #ifdef ALLOW_DEBUG
   const uint16_t TESLA_FLAG_LONGITUDINAL_CONTROL = 1;

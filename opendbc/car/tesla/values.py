@@ -188,3 +188,16 @@ DI_SPEED_SNA_KPH = 4095 * 0.08 - 40
 DBC = CAR.create_dbc_map()
 
 STEER_THRESHOLD = 1
+
+# KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): TESLA_MODEL_Y_HW45 Gen2 lateral
+# activation values, used only on the Gen2 layout (CarParams flag GEN2_LAYOUT, panda safety param 4).
+# KOVA kova_teslasteer_1210: 테슬라 모델 Y HW4.5 Gen2 조향 켜기 값 — Gen2(CarParams GEN2_LAYOUT 비트, 판다 param 4)에서만 씀.
+# Steer ratio fit to the target car's 12/09 logs (yaw rate, 18-78 km/h: 13.9-14.0), for CarParams and the panda angle limits.
+# KOVA kova_teslasteer_1210: 이 차 12/09 기록으로 잰 조향비(13.9~14.0) — CarParams 와 판다 각도·각속도 한계 둘 다.
+HW45_GEN2_STEER_RATIO = 14.0
+# Driver buckle on vehicle CAN 0x3A1 page 0: no page 0 frame for this long reads unlatched (every 0.1 s, longest 0.11 s in 4 logs).
+# KOVA kova_teslasteer_1210: 0x3A1 페이지 0 장이 이만큼 안 오면 풀림(0.1 s 마다, 4경로 정상 최대 0.11 s).
+GEN2_BUCKLE_PAGE0_TIMEOUT_NS = 500_000_000
+# A torsion bar torque above this (Nm) disengages like EPAS3S_handsOnLevel 3, panda tesla.h does the same on the Gen2 layout.
+# KOVA kova_teslasteer_1210: 핸들 비틀림이 이 값(Nm)을 넘으면 놓음(handsOnLevel 3 과 같게, 판다 tesla.h Gen2 와 같음).
+GEN2_STEER_DISENGAGE_TORQUE = 5.0

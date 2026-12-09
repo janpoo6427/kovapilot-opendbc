@@ -296,6 +296,11 @@ BO_ 485 VehicleStatus: 8 XXX
  SG_ VehicleStatusChecksum : 56|8@1+ (1,0) [0|255] "" XXX
  SG_ VehicleStatusCounter : 53|2@1+ (1,0) [0|3] "" XXX
 
+BO_ 609 ID261_doorStatus: 3 XXX
+ SG_ ID261_doorStatusChecksum : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ ID261_doorStatusCounter : 8|4@1+ (1,0) [0|15] "" XXX
+ SG_ anyDoorOpen : 12|1@1+ (1,0) [0|1] "" XXX
+
 BO_ 921 DAS_statusGen2: 8 PARTY
  SG_ DAS_statusGen2Checksum : 56|8@1+ (1,0) [0|255] "" aps
  SG_ DAS_statusGen2Counter : 52|4@1+ (1,0) [0|15] "" aps
@@ -529,6 +534,7 @@ VAL_ 325 ESP_stabilityControlSts2 0 "INIT" 1 "ON" 2 "ENGAGED" 3 "FAULTED";
 VAL_ 325 ESP_steeringAngleQF 0 "UNDEFINABLE_ACCURACY" 1 "IN_SPEC";
 VAL_ 325 ESP_yawRateQF 0 "UNDEFINABLE_ACCURACY" 1 "IN_SPEC";
 CM_ BO_ 485 "Gen2 layout only. Checksum and counter match the target vehicle logs (11/29). Bit 18 (allDoorsClosed in public forks) is not defined: on the target vehicle it stayed 0 with all doors closed, so doors are read from VCLEFT/VCRIGHT_doorStatus on vehicle CAN instead.";
+CM_ BO_ 609 "KOVA kova_teslasteer_1210: Gen2 layout only (party bus, 3 bytes, 10 Hz). anyDoorOpen is 1 with any door, the trunk or the frunk open; the checksum (byte 0) and counter match the 12/09 logs of the target vehicle. Vehicle CAN (bus 1) has a different 0x261. Lines written for this repository, not copied.";
 CM_ BO_ 921 "Gen2 layout replacement for DAS_status (0x39b). Signal positions are from public fork observations and are not yet verified on a target vehicle log.";
 VAL_ 921 DAS_blindSpotRearRight 3 "SNA" 2 "WARNING_LEVEL_2" 1 "WARNING_LEVEL_1" 0 "NO_WARNING" ;
 VAL_ 921 DAS_blindSpotRearLeft 3 "SNA" 2 "WARNING_LEVEL_2" 1 "WARNING_LEVEL_1" 0 "NO_WARNING" ;

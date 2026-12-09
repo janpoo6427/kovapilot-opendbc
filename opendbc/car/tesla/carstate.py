@@ -1,10 +1,12 @@
 import copy
 from opendbc.can import CANDefine, CANParser
+from opendbc.can.dbc import tesla_setup_signal  # KOVA kova_teslasteer_1210
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.tesla.values import (DBC, CANBUS, CAR, DI_SPEED_SNA_KPH, DOOR_LATCH_CLOSED, GEAR_MAP, GEN2_DOOR_LATCHES,
                                       STEER_THRESHOLD, TeslaFlags)
+from opendbc.car.tesla.values import GEN2_BUCKLE_PAGE0_TIMEOUT_NS, GEN2_STEER_DISENGAGE_TORQUE  # KOVA kova_teslasteer_1210
 
 
 class VehicleBusParser(CANParser):
@@ -14,6 +16,21 @@ class VehicleBusParser(CANParser):
   speed, brake and cruise inputs on buses 0 and 2. CarState reads body_valid (the normal CANParser validity) and
   reports the bus 1 signals in their safe state while it is False: doors open and no turn signal.
   """
+
+  # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): opendbc.can.dbc checks counters and
+  # checksums only on the party DBC; 0x3A1 (driver buckle) gets the same Tesla counter and checksum checks, so a bad frame is
+  # not used and repeated counter errors make bus 1 not valid. The other bus 1 messages stay unchecked as before.
+  # KOVA kova_teslasteer_1210: opendbc.can.dbc 는 파티 DBC 에만 카운터·체크섬 검사 → 0x3A1(운전석 버클)에도 같은 테슬라 검사를 붙임
+  # KOVA kova_teslasteer_1210: (틀린 장은 안 쓰고, 카운터 틀림이 이어지면 버스 1 무효). 다른 버스 1 장은 그대로 검사 없음
+  CHECKED_ADDRS = (0x3A1,)
+
+  def __init__(self, dbc_name, messages, bus):
+    super().__init__(dbc_name, messages, bus)
+    for addr in self.CHECKED_ADDRS:
+      msg = self.dbc.addr_to_msg.get(addr)
+      if msg is not None:
+        for sig in msg.sigs.values():
+          tesla_setup_signal(sig, dbc_name, 0)
 
   @property
   def can_valid(self) -> bool:
@@ -26,6 +43,13 @@ class VehicleBusParser(CANParser):
   @property
   def body_valid(self) -> bool:
     return super().can_valid
+
+  # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the time of the last update (frames
+  # or not), for the age of the 0x3A1 page 0 driver buckle
+  # KOVA kova_teslasteer_1210: 마지막 갱신 시각(장이 없어도) — 0x3A1 페이지 0 버클이 얼마나 묵었는지 셈
+  @property
+  def last_update_nanos(self) -> int:
+    return self._last_update_nanos
 
 
 class CarState(CarStateBase):
@@ -45,6 +69,13 @@ class CarState(CarStateBase):
     # logs). Other platforms keep reading the raw value as before.
     self.filter_speed_sna = CP.carFingerprint == CAR.TESLA_MODEL_Y_HW45
     self.di_speed_valid = 0.0  # km/h, last DI_vehicleSpeed that was not SNA
+
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 driver buckle from the last
+    # 0x3A1 page 0 frame and its time, and the stock DAS_steeringControlType of every frame of this update (carcontroller)
+    # KOVA kova_teslasteer_1210: Gen2 운전석 버클(마지막 0x3A1 페이지 0 장 값·시각)·이번 갱신의 순정 0x488 조향 종류들(carcontroller 가 씀)
+    self.gen2_driver_buckled = False
+    self.gen2_buckle_page0_nanos = 0
+    self.stock_steering_types: list[int] = []
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
@@ -96,6 +127,11 @@ class CarState(CarStateBase):
     eac_error_code = self.can_define.dv["EPAS3S_sysStatus"]["EPAS3S_eacErrorCode"].get(int(epas_status["EPAS3S_eacErrorCode"]), None)
     ret.steeringDisengage = self.hands_on_level >= 3 or (eac_status == "EAC_INHIBITED" and
                                                          eac_error_code == "EAC_ERROR_HIGH_ANGLE_RATE_SAFETY")
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout also disengages
+    # above 5 Nm torsion bar torque like panda tesla.h (half a 0.01 Nm step above, so the same raw values)
+    # KOVA kova_teslasteer_1210: Gen2 는 핸들 비틀림 5 Nm 넘음도 놓음(판다 tesla.h 와 같은 값 — 0.01 Nm 반 칸 위로 셈)
+    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+      ret.steeringDisengage = ret.steeringDisengage or abs(ret.steeringTorque) > GEN2_STEER_DISENGAGE_TORQUE + 0.005
 
     # Cruise state
     cruise_state = self.can_define.dv["DI_state"]["DI_cruiseState"].get(int(cp_party.vl["DI_state"]["DI_cruiseState"]), None)
@@ -131,6 +167,7 @@ class CarState(CarStateBase):
         cp_vehicle = can_parsers[Bus.adas]
         latches = [cp_vehicle.vl[msg][sig] for msg, sig in GEN2_DOOR_LATCHES]
         lighting = cp_vehicle.vl["ID3F5VCFRONT_lighting"]
+        cp_vehicle.vl["ID3A1VCFRONT_vehicleStatus"]  # KOVA kova_teslasteer_1210: registers the driver buckle message (운전석 버클 장 등록)
         # read after the messages above are registered with the parser
         if cp_vehicle.body_valid:
           ret.doorOpen = any(latch != DOOR_LATCH_CLOSED for latch in latches)
@@ -140,6 +177,31 @@ class CarState(CarStateBase):
       # No buckle source has been validated per seat (driver and front passenger, LHD and RHD) for this
       # layout. Report the driver belt as unlatched so a missing or unverified source never reads as latched.
       ret.seatbeltUnlatched = True
+      # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the driver buckle is 0x3A1
+      # VCFRONT_driverBuckleStatus on page 0 (it follows the driver's side, LHD and RHD). Only page 0 frames update it (every
+      # frame of this update, the page 1 frames in between keep it); it reads unlatched first, while bus 1 is not valid
+      # (checksum, counter, timeout) and when no page 0 frame came for GEN2_BUCKLE_PAGE0_TIMEOUT_NS.
+      # KOVA kova_teslasteer_1210: 운전석 벨트 = 0x3A1 페이지 0 버클 — 페이지 0 장에서만 새로 읽고(이번 갱신의 모든 장) 페이지 1 장 사이엔 마지막 값,
+      # KOVA kova_teslasteer_1210: 처음·버스 1 무효(체크섬·카운터·시간 넘김)·페이지 0 이 0.5 s 안 오면 풀림
+      if self.CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+        cp_vehicle = can_parsers[Bus.adas]
+        frames = cp_vehicle.vl_all["ID3A1VCFRONT_vehicleStatus"]
+        for page, buckle in zip(frames["VCFRONT_vehicleStatusPage"], frames["VCFRONT_driverBuckleStatus"], strict=True):
+          if page == 0:
+            self.gen2_driver_buckled = buckle == 1
+            self.gen2_buckle_page0_nanos = cp_vehicle.ts_nanos["ID3A1VCFRONT_vehicleStatus"]["VCFRONT_vehicleStatusPage"]
+        page0_age = cp_vehicle.last_update_nanos - self.gen2_buckle_page0_nanos
+        page0_fresh = self.gen2_buckle_page0_nanos > 0 and page0_age <= GEN2_BUCKLE_PAGE0_TIMEOUT_NS
+        if cp_vehicle.body_valid and page0_fresh and self.gen2_driver_buckled:
+          ret.seatbeltUnlatched = False
+
+      # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): doors also read the party bus
+      # 0x261 anyDoorOpen (any door, the trunk and the frunk). While it is not valid the doors read open.
+      # KOVA kova_teslasteer_1210: 문 = 버스 1 래치 ∨ 버스 0 0x261(문·트렁크·프렁크), 0x261 무효·끊김이면 열림
+      cp_doors = can_parsers[Bus.body]
+      door_summary = cp_doors.vl["ID261_doorStatus"]
+      if not cp_doors.body_valid or door_summary["anyDoorOpen"] != 0:
+        ret.doorOpen = True
     else:
       # Doors
       ret.doorOpen = cp_party.vl["UI_warning"]["anyDoorOpen"] == 1
@@ -160,6 +222,13 @@ class CarState(CarStateBase):
 
     # LKAS
     ret.stockLkas = cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"] == 2  # LANE_KEEP_ASSIST
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): on the Gen2 layout any stock
+    # steering control (not NONE) blocks engagement with the existing stockLkas event; carcontroller follows the panda
+    # stock steering latch with the type of every frame of this update.
+    # KOVA kova_teslasteer_1210: Gen2 는 순정 조향 종류가 NONE 아니면 있는 'Stock LKAS'(켜기 0), carcontroller 는 이번 갱신 장마다의 종류로 판다 래치를 따라 셈
+    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+      ret.stockLkas = cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"] != 0
+      self.stock_steering_types = [int(t) for t in cp_ap_party.vl_all["DAS_steeringControl"]["DAS_steeringControlType"]]
 
     # Stock Autosteer should be off (includes FSD)
     # TODO: find for TESLA_MODEL_X and HW2.5 vehicles
@@ -183,4 +252,9 @@ class CarState(CarStateBase):
     }
     if CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
       parsers[Bus.adas] = VehicleBusParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
+    # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 door summary 0x261 on
+    # the party bus, kept out of canValid like bus 1: it only makes the doors read open
+    # KOVA kova_teslasteer_1210: Gen2 문 요약 0x261(버스 0)은 버스 1 처럼 canValid 밖 — 무효면 문 열림만
+    if CP.flags & TeslaFlags.GEN2_LAYOUT:
+      parsers[Bus.body] = VehicleBusParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party)
     return parsers
