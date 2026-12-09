@@ -18,6 +18,7 @@ fingerprint (carrot spas.py kick_compatible), CarParams.kovaSpasBlinker. The sta
 without it nothing is sent and panda allows nothing.
 """
 from opendbc.car import structs
+from opendbc.car.can_definitions import CanData  # KOVA kova_adrvhold2_1209: create_adrv_hold_copy (bytes, no DBC fields)
 from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags
 
 SPAS1_ADDR, SPAS2_ADDR = 0x165, 0x16A
@@ -26,6 +27,14 @@ STALK_ADDR, STALK_LEN = 0x3C1, 8
 BLINKER_OFF, BLINKER_LEFT, BLINKER_RIGHT = 0, 3, 4
 STALK_FRESH_NS = 500_000_000  # BLINKER_STALKS comes every 200 ms on the IONIQ 9 car bus (7b5 rlog: no gap over 0.2 s)
 STOCK_FRESH_NS = 100_000_000  # panda keeps our frame only while the stock frame came within 100 ms (hyundai_canfd.h)
+# KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the driver's turn signal (the one-touch hold and
+# its lane change, CarControl.kovaTurnSignalHold) held by the camera ADRV_0x1ea byte 3 bits 5-6 instead of SPAS2, with the panda
+# flag CANFD_ADRV_BLINK_HOLD (labs steering.driver_blinker_adrv_hold, set per session by kovapilot) on angle steering: one copy
+# of each camera frame (raw bytes, only our side in those bits, 0 when none), panda ORs the bits into the frame it forwards.
+# KOVA kova_adrvhold2_1209: 운전자 깜빡이(원터치 유지·그 차선 변경)는 비트가 있으면 SPAS 대신 카메라 0x1EA byte 3 비트 5·6 사본으로.
+ADRV_1EA_ADDR, ADRV_1EA_LEN = 0x1EA, 32
+ADRV_HOLD_LEFT, ADRV_HOLD_RIGHT, ADRV_HOLD_BITS = 0x20, 0x40, 0x60
+ADRV_CAM_FRESH_NS = 100_000_000  # panda takes a copy only while the camera frame came within 100 ms (hyundai_canfd.h)
 
 GearShifter = structs.CarState.GearShifter
 
@@ -85,6 +94,39 @@ def turn_signal_request(CC, CS_out) -> int:
   if not CS_out.blinkerStalkFresh or CS_out.leftBlinkerStalk or CS_out.rightBlinkerStalk:
     return BLINKER_OFF
   return BLINKER_LEFT if left else BLINKER_RIGHT
+
+
+def adrv_blinker_hold_enabled(CP) -> bool:
+  """KOVA kova_adrvhold2_1209: this session's panda flags CANFD_SPAS_BLINKER and CANFD_ADRV_BLINK_HOLD on an angle steering car."""
+  if not spas_blinker_enabled(CP) or not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    return False
+  return bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ADRV_BLINK_HOLD)
+
+
+def adrv_hold_request(CC, CS_out) -> int:
+  """KOVA kova_adrvhold2_1209: BLINKER_LEFT / BLINKER_RIGHT while openpilot asks for a driver's turn signal on one side
+  (CarControl.kovaTurnSignalHold) in Drive with the stalk known; BLINKER_OFF otherwise. The driver's other stalk always wins; his
+  stalk on that side keeps it (janpoo 12/10 00:58: the driver's own side during the lane change; kovapilot ends it otherwise).
+  KOVA kova_adrvhold2_1209: 반대쪽 레버는 그 장에 0, 같은 쪽 레버는 그대로(차선 변경 중 같은 쪽 = 끝까지, 그 밖은 kovapilot 이 끝냄)."""
+  left, right = bool(CC.kovaLeftTurnSignal), bool(CC.kovaRightTurnSignal)
+  if not bool(getattr(CC, "kovaTurnSignalHold", False)) or left == right or CS_out.gearShifter != GearShifter.drive:
+    return BLINKER_OFF
+  if not CS_out.blinkerStalkFresh or (CS_out.rightBlinkerStalk if left else CS_out.leftBlinkerStalk):
+    return BLINKER_OFF
+  return BLINKER_LEFT if left else BLINKER_RIGHT
+
+
+def create_adrv_hold_copy(CAN, dat, side: int) -> CanData:
+  """KOVA kova_adrvhold2_1209: the camera ADRV_0x1ea bytes with byte 3 bits 5-6 = only our side (none for BLINKER_OFF) and the
+  checksum redone, the camera counter and every other byte kept, towards the car (panda keeps its two bits, it never goes out)."""
+  from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+  out = bytearray(dat)
+  bits = ADRV_HOLD_LEFT if side == BLINKER_LEFT else ADRV_HOLD_RIGHT if side == BLINKER_RIGHT else 0
+  out[3] = (out[3] & ~ADRV_HOLD_BITS & 0xFF) | bits
+  chksum = hkg_can_fd_checksum(ADRV_1EA_ADDR, None, out)
+  out[0] = chksum & 0xFF
+  out[1] = (chksum >> 8) & 0xFF
+  return CanData(ADRV_1EA_ADDR, bytes(out), CAN.ECAN)
 
 
 def create_spas_blinker_messages(packer, CAN, stock: SpasStock, blinker: int) -> list:

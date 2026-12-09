@@ -236,6 +236,8 @@ typedef bool (*rx_tx_hook)(const CANPacket_t *msg, CANPacket_t *to_send);
 // KOVA forwarded copies with other bytes (SAFETY_FWD_REPLACE_HOOKS, safety.h): may change the bytes of to_send, the copy of
 // the received msg that panda forwards now; true if it changed them
 typedef bool (*fwd_replace_hook)(const CANPacket_t *msg, CANPacket_t *to_send);
+// KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): a kept host frame of the third id only gives bytes now
+typedef bool (*fwd_replace_host_hook)(const CANPacket_t *msg);
 
 typedef struct {
   safety_hook_init init;
@@ -263,6 +265,10 @@ typedef struct {
   // KOVA kova_hdaset_1202: a third received id (0 none), without a host frame (the mode takes the bytes from another kept frame)
   uint32_t fwd_replace_addr3;
   uint8_t fwd_replace_rx_bus3;
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the third id may also have a kept host frame that only
+  // gives bytes like the second while this mode hook says so (NULL = none, as before; safety_fwd_replace_source).
+  // KOVA kova_adrvhold2_1209: 셋째 이름의 호스트 사본(모드 훅이 참일 때만, NULL = 지금처럼 없음).
+  fwd_replace_host_hook fwd_replace_host3;
   // KOVA kova_lfagreen3_1208: a fourth id the same way as the second, with a kept host frame (0 none)
   // KOVA kova_lfagreen3_1208: 네 번째 이름(둘째와 같은 꼴, 호스트 사본 있음, 0 = 없음)
   uint32_t fwd_replace_addr4;
@@ -535,6 +541,13 @@ typedef struct {
   bool hyundai_ldw_host_seen;          // a valid host CCNC_0x162 copy was kept
   uint32_t hyundai_ldw_host_ts;        // the last one
   uint8_t hyundai_ldw_host_vibrate;    // its VIBRATE (bits 52-54)
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A) (CANFD_ADRV_BLINK_HOLD): the newest camera ADRV_0x1ea and the
+  // kept host copy, only its hold bits. KOVA kova_adrvhold2_1209: 카메라 0x1EA 본 때·들고 있는 0x1EA 사본의 유지 비트만.
+  bool hyundai_adrv_cam_seen;          // a camera ADRV_0x1ea (bus 2, 32 bytes) arrived with the flag
+  uint32_t hyundai_adrv_cam_ts;        // the last one
+  bool hyundai_adrv_host_seen;         // a valid host ADRV_0x1ea copy was kept
+  uint32_t hyundai_adrv_host_ts;       // the last one
+  uint8_t hyundai_adrv_host_hold;      // its byte 3 & 0x60 (0x20 left, 0x40 right, 0 none)
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
@@ -588,6 +601,9 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steering;
   bool hyundai_canfd_spas_blinker;
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): CANFD_ADRV_BLINK_HOLD with the turn signal frames on angle
+  // steering. KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지 비트(깜빡이 비트·각도 조향일 때만).
+  bool hyundai_canfd_adrv_blink_hold;
 
   bool nissan_alt_eps;
 

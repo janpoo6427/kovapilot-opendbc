@@ -558,7 +558,13 @@ bool safety_fwd_replace_source(const CANPacket_t *msg) {
   // KOVA kova_ldwvib_1209: the fifth id's kept host frame too. KOVA kova_ldwvib_1209: 다섯째 이름의 호스트 사본도.
   const bool fifth = (hooks->fwd_replace_addr5 != 0U) && (msg->addr == hooks->fwd_replace_addr5) &&
                      (msg->bus == hooks->fwd_replace_host_bus5);
-  return (hooks->fwd_replace != NULL) && (first || second || fourth || fifth);
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the third id's kept host frame, only while the mode
+  // hook says so (fwd_replace_host3). KOVA kova_adrvhold2_1209: 셋째 이름의 호스트 사본도(모드 훅이 참일 때만).
+  bool third = false;
+  if ((hooks->fwd_replace_host3 != NULL) && (hooks->fwd_replace_addr3 != 0U) && (msg->addr == hooks->fwd_replace_addr3)) {
+    third = hooks->fwd_replace_host3(msg);
+  }
+  return (hooks->fwd_replace != NULL) && (first || second || third || fourth || fifth);
 }
 
 // 1Hz safety function called by main

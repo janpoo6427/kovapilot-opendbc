@@ -10,6 +10,8 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.spas_blinker import create_spas_blinker_messages, spas_blinker_enabled, turn_signal_request
+from opendbc.car.hyundai.spas_blinker import (ADRV_CAM_FRESH_NS, BLINKER_OFF, adrv_blinker_hold_enabled,  # KOVA kova_adrvhold2_1209
+                                              adrv_hold_request, create_adrv_hold_copy)
 from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.can_main_steer import (CanStockAutoCruise, can_auto_main_enabled, can_main_steer_enabled,  # KOVA kova_canmain_1209
@@ -515,6 +517,12 @@ class CarController(CarControllerBase):
     # CarParams after the controller exists
     self.spas_blinker = None
     self.turn_signal = 0
+    # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): CANFD_ADRV_BLINK_HOLD (read at the first frame like
+    # spas_blinker), the side held by ADRV_0x1ea copies now (update decides, fast_sends writes it) and the newest camera frame time.
+    # KOVA kova_adrvhold2_1209: 0x1EA 유지 비트(처음 장에 읽음)·지금 0x1EA 로 잡는 쪽(update 가 정하고 fast_sends 가 사본에 씀)·카메라 장 시각.
+    self.adrv_hold = None
+    self.adrv_hold_side = BLINKER_OFF
+    self.adrv_cam_nanos = 0
     # KOVA kova_cpu50_1202: the flags tested in every 100 Hz frame are tested once and again only when CP.flags changed
     # (card never changes them after the interface is made; some tests do). An IntFlag & costs an enum call, this is one
     # integer compare.
@@ -580,6 +588,22 @@ class CarController(CarControllerBase):
               if address == hyundaicanfd.TOUCH_2AF_ADDR and src == self.CAN.ECAN and len(dat) == 8]
     return [hyundaicanfd.create_touch_copy(self.CAN, dat, self.frame) for dat in frames[-2:]]
 
+  def adrv_hold_copies(self, can_packets):
+    """KOVA kova_adrvhold2_1209: one copy towards the car of each camera ADRV_0x1ea frame in these CAN packets with only the side
+    held now in byte 3 bits 5-6 (none: 0, so panda drops the bits at once), and the newest camera frame time.
+    KOVA kova_adrvhold2_1209: 카메라 0x1EA 새 장마다 사본(지금 잡는 쪽만, 없으면 0 — 판다가 곧바로 내림)·카메라 장 시각."""
+    ret = []
+    for nanos, packet in can_packets:
+      for address, dat, src in packet:
+        if address == ADRV_1EA_ADDR and src == self.CAN.CAM and len(dat) == ADRV_1EA_LEN:
+          self.adrv_cam_nanos = nanos
+          ret.append(create_adrv_hold_copy(self.CAN, dat, self.adrv_hold_side))
+    return ret
+
+  def adrv_cam_fresh(self, now_nanos) -> bool:
+    """KOVA kova_adrvhold2_1209: a camera ADRV_0x1ea came within ADRV_CAM_FRESH_NS (panda takes a copy only then)."""
+    return now_nanos is not None and self.adrv_cam_nanos > 0 and 0 <= now_nanos - self.adrv_cam_nanos <= ADRV_CAM_FRESH_NS
+
   def fast_sends(self, can_packets, CS):
     """KOVA kova_clusflash_1201: frames that go out as soon as card receives these CAN packets, before the rest of the
     step: the camera MDPS mirror of each stock MDPS frame in them, oldest first, at most the last two (panda passes only
@@ -612,6 +636,10 @@ class CarController(CarControllerBase):
     # KOVA kova_ldwvib_1209: with LANE_DEPARTURE_HAPTIC the CCNC_0x162 vibration copies (vibrate_copies). KOVA: 진동 사본
     if self.ldw_vibrate:
       sends += self.vibrate_copies(can_packets)
+    # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): with CANFD_ADRV_BLINK_HOLD the ADRV_0x1ea copies
+    # (adrv_hold_copies, 0 too). KOVA kova_adrvhold2_1209: 비트 켬이면 0x1EA 사본(0 도).
+    if self.adrv_hold:
+      sends += self.adrv_hold_copies(can_packets)
     return sends
 
   def update(self, CC, CS, now_nanos):
@@ -687,6 +715,17 @@ class CarController(CarControllerBase):
       self.spas_blinker = spas_blinker_enabled(self.CP)
     if self.spas_blinker:
       self.turn_signal = turn_signal_request(CC, CS.out)
+      # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): with CANFD_ADRV_BLINK_HOLD a driver's turn signal
+      # (CarControl.kovaTurnSignalHold) goes by ADRV_0x1ea copies (fast_sends) while the camera frame is fresh, with no SPAS
+      # request; the navigation turn signal, without the flag or without a fresh camera frame by SPAS as before.
+      # KOVA kova_adrvhold2_1209: 비트 켬·카메라 장 새 것이면 운전자 깜빡이는 SPAS 대신 0x1EA 사본으로, 내비 깜빡이·그 밖은 지금처럼 SPAS.
+      if self.adrv_hold is None:
+        self.adrv_hold = adrv_blinker_hold_enabled(self.CP)
+      self.adrv_hold_side = BLINKER_OFF
+      if self.adrv_hold and self.adrv_cam_fresh(now_nanos):
+        self.adrv_hold_side = adrv_hold_request(CC, CS.out)
+        if self.adrv_hold_side != BLINKER_OFF:
+          self.turn_signal = BLINKER_OFF
       can_sends.extend(create_spas_blinker_messages(self.packer, self.CAN, CS.spas_stock, self.turn_signal))
 
     # *** common hyundai stuff ***

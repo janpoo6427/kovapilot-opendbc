@@ -350,6 +350,54 @@ static bool hyundai_canfd_ldw_fwd_replace(const CANPacket_t *msg, CANPacket_t *t
   return replaced;
 }
 
+// KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the driver's turn signal held by the camera ADRV_0x1ea
+// (CANFD_ADRV_BLINK_HOLD with CANFD_SPAS_BLINKER on angle steering; labs steering.driver_blinker_adrv_hold). Byte 3 bit 5 is the
+// left and bit 6 the right blink hold (carrot DBC LEFT_BLINK_HOLD 29|1, RIGHT_BLINK_HOLD 30|1; the camera set bit 5 for one frame
+// at a one-touch in the IONIQ 9 rlogs, kova_adrvhold_1209). The host copy (bus 0: the camera bytes with only our side in those
+// bits, the checksum redone) never goes out itself: panda keeps only its two bits for HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US and ORs
+// them into byte 3 of the camera frame it forwards to the car, with the checksum redone; every other bit stays the camera's and
+// a camera bit is never cleared. A copy is taken only with the flag, a camera ADRV_0x1ea within HYUNDAI_CANFD_ADRV_CAM_US, its
+// checksum and at most one side, without lateral control as the SPAS turn signal; an invalid one is refused and ends the kept
+// one. Without the flag the copy is refused and the camera frame forwarded as before.
+// KOVA kova_adrvhold2_1209: 운전자 깜빡이 유지를 0x1EA 로. 사본(나가지 않음)의 byte 3 비트 5·6 만 들고 150 ms 안이면 넘기는 카메라 장에 OR
+// (체크섬 다시), 다른 비트는 카메라 것·카메라 비트는 안 지움. 비트·카메라 0x1EA 100 ms 안·체크섬·한 쪽만일 때만 받음. 비트 끔 = 지금 그대로.
+#define HYUNDAI_CANFD_ADRV_HOLD_BITS 0x60U
+#define HYUNDAI_CANFD_ADRV_CAM_US 100000U
+static bool hyundai_canfd_adrv_hold_host_valid(const CANPacket_t *msg) {
+  const uint8_t hold = (uint8_t)(msg->data[3] & HYUNDAI_CANFD_ADRV_HOLD_BITS);
+  return safety_setup.hyundai_canfd_adrv_blink_hold && safety.hyundai_adrv_cam_seen &&
+         (safety_get_ts_elapsed(safety_ts, safety.hyundai_adrv_cam_ts) < HYUNDAI_CANFD_ADRV_CAM_US) &&
+         (hold != HYUNDAI_CANFD_ADRV_HOLD_BITS) &&
+         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+}
+
+// safety_tx_kept (ADRV_0x1ea part): keeps the hold bits of an accepted host copy (the check runs again here); with the flag
+// every host ADRV_0x1ea on bus 0 is kept and only gives bytes (hyundai_canfd_adrv_hold_source), none goes out
+static bool hyundai_canfd_adrv_hold_tx_kept(const CANPacket_t *msg) {
+  const bool adrv = safety_setup.hyundai_canfd_adrv_blink_hold && msg_matches(msg, 0x1EAU, 0U, 32U);
+  if (adrv && hyundai_canfd_adrv_hold_host_valid(msg)) {
+    safety.hyundai_adrv_host_hold = (uint8_t)(msg->data[3] & HYUNDAI_CANFD_ADRV_HOLD_BITS);
+    safety.hyundai_adrv_host_seen = true;
+    safety.hyundai_adrv_host_ts = safety_ts;
+  }
+  return adrv;
+}
+
+// the kept hold bits while that copy is fresh, 0 otherwise (always 0 without the flag)
+static uint8_t hyundai_canfd_adrv_hold_bits(void) {
+  uint8_t hold = 0U;
+  if (safety_setup.hyundai_canfd_adrv_blink_hold && safety.hyundai_adrv_host_seen &&
+      (safety_get_ts_elapsed(safety_ts, safety.hyundai_adrv_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US)) {
+    hold = safety.hyundai_adrv_host_hold;
+  }
+  return hold;
+}
+
+// safety_fwd_replace_source (hooks fwd_replace_host3): with the flag a kept host ADRV_0x1ea (bus 0) only gives bytes
+static bool hyundai_canfd_adrv_hold_source(const CANPacket_t *msg) {
+  return safety_setup.hyundai_canfd_adrv_blink_hold && msg_matches(msg, 0x1EAU, 0U, 32U);
+}
+
 // KOVA steering.auto_blinker (CANFD_SPAS_BLINKER, opendbc/car/hyundai/spas_blinker.py): the car lamp follows SPAS2 0x16A
 // BLINKER_CONTROL, and the parking ECU sends SPAS1 0x165 and SPAS2 itself every 20 ms on the car bus, so a second sender
 // with the same id must not start together with it. A host frame therefore never goes out when it arrives: panda keeps it
@@ -406,6 +454,11 @@ static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
     } else if ((addr == 0x4B9U) && (msg->bus == 0U)) {
       safety.hyundai_4b9_car_seen = true;
       safety.hyundai_4b9_car_ts = safety_ts;
+    } else if ((addr == 0x1EAU) && safety_setup.hyundai_canfd_adrv_blink_hold && msg_matches(msg, 0x1EAU, 2U, 32U)) {
+      // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the camera ADRV_0x1ea time, only with CANFD_ADRV_BLINK_HOLD
+      // KOVA kova_adrvhold2_1209: 카메라 0x1EA 온 때(비트 켬 때만, hyundai_canfd_adrv_hold_host_valid)
+      safety.hyundai_adrv_cam_seen = true;
+      safety.hyundai_adrv_cam_ts = safety_ts;
     } else if ((addr == 0x2AFU) && msg_matches(msg, 0x2AFU, 0U, 8U) && hyundai_canfd_stock_lfa_green_enabled()) {
       // KOVA kova_lfagreen3_1208: the car's hands-on frame, only with ALT_EXP_STOCK_LFA_GREEN (hyundai_canfd_touch_copy_ok)
       // KOVA kova_lfagreen3_1208: 차 손 닿음 0x2AF 최신·바로 앞 장(비트 켬 때만)
@@ -1192,7 +1245,8 @@ static bool hyundai_canfd_tx_kept_hook(const CANPacket_t *msg) {
   const bool ccnc = hyundai_canfd_ccnc_tx_kept(msg);
   const bool lfahda = hyundai_canfd_lfahda_tx_kept(msg);  // KOVA kova_lfagreen3_1208 (ALT_EXP_STOCK_LFA_GREEN)
   const bool ldw = hyundai_canfd_ldw_tx_kept(msg);  // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC). KOVA: 0x162 사본
-  return kept || ccnc || lfahda || ldw;
+  const bool adrv = hyundai_canfd_adrv_hold_tx_kept(msg);  // KOVA kova_adrvhold2_1209 (CANFD_ADRV_BLINK_HOLD). KOVA: 0x1EA 사본
+  return kept || ccnc || lfahda || ldw || adrv;
 }
 
 // KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): the stock camera ADRV_0x1ea on its way to the cluster carries the same
@@ -1230,6 +1284,13 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
     }
     if (hyundai_canfd_adas_texts_clear_enabled() && ((msg->data[25] & 0xE0U) != 0U)) {
       out.data[25] = (uint8_t)(msg->data[25] & 0x1FU);
+      replaced = true;
+    }
+    // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the kept hold bits ORed into byte 3 (the camera
+    // bits stay; hyundai_canfd_adrv_hold_bits). KOVA kova_adrvhold2_1209: 들고 있는 유지 비트를 byte 3 에 OR(카메라 비트 그대로).
+    const uint8_t hold = hyundai_canfd_adrv_hold_bits();
+    if ((uint8_t)(msg->data[3] | hold) != msg->data[3]) {
+      out.data[3] = (uint8_t)(msg->data[3] | hold);
       replaced = true;
     }
     if (replaced) {
@@ -1786,6 +1847,16 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
   }
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A) (CANFD_ADRV_BLINK_HOLD): the kept ADRV_0x1ea copy only with
+  // the flag, a camera frame within 100 ms, its checksum and at most one side (hyundai_canfd_adrv_hold_host_valid); an invalid
+  // copy also ends the kept one. KOVA kova_adrvhold2_1209: 0x1EA 사본은 비트·카메라 장 100 ms 안·체크섬·한 쪽만일 때만, 아니면
+  // 거절(들고 있던 것도 끝).
+  if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x1EAU, 0U)) {
+    if (!hyundai_canfd_adrv_hold_host_valid(msg)) {
+      safety.hyundai_adrv_host_seen = false;
+      tx = false;
+    }
+  }
 
   return tx;
 }
@@ -1863,6 +1934,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
+  const uint16_t HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD = 4096;  // KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -1904,6 +1976,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
     // KOVA kova_ldwvib_1209: only with ALT_EXP_LANE_DEPARTURE_HAPTIC (hyundai_canfd_ldw_host_valid, hyundai_canfd_ldw_tx_kept)
     {0x162, 0, 32, .check_relay = false},  // CCNC_0x162 copy, kept (hyundai_canfd_ldw_fwd_replace: the VIBRATE bit only)
+    // KOVA kova_adrvhold2_1209: only with CANFD_ADRV_BLINK_HOLD (hyundai_canfd_adrv_hold_host_valid, hyundai_canfd_adrv_hold_tx_kept)
+    {0x1EA, 0, 32, .check_relay = false},  // ADRV_0x1ea copy, kept (hyundai_canfd_adrv_fwd_replace: the hold bits only)
   };
 
   static const CanMsg HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS[] = {
@@ -1923,6 +1997,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1E0, 0, 16, .check_relay = false},  // LFAHDA_CLUSTER copy, kept (hyundai_canfd_lfahda_fwd_replace)
     // KOVA kova_ldwvib_1209: only with ALT_EXP_LANE_DEPARTURE_HAPTIC (hyundai_canfd_ldw_host_valid, hyundai_canfd_ldw_tx_kept)
     {0x162, 0, 32, .check_relay = false},  // CCNC_0x162 copy, kept (hyundai_canfd_ldw_fwd_replace: the VIBRATE bit only)
+    // KOVA kova_adrvhold2_1209: only with CANFD_ADRV_BLINK_HOLD (hyundai_canfd_adrv_hold_host_valid, hyundai_canfd_adrv_hold_tx_kept)
+    {0x1EA, 0, 32, .check_relay = false},  // ADRV_0x1ea copy, kept (hyundai_canfd_adrv_fwd_replace: the hold bits only)
   };
 
   // ADRV_0x160 is checked for radar liveness
@@ -1951,6 +2027,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
   safety_setup.hyundai_canfd_spas_blinker = GET_FLAG(param, HYUNDAI_PARAM_CANFD_SPAS_BLINKER) && safety_setup.hyundai_camera_scc &&
                                              !safety_setup.hyundai_canfd_lka_steer_msg;
+  // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the driver's turn signal hold by ADRV_0x1ea, only with
+  // the turn signal frames on angle steering. KOVA kova_adrvhold2_1209: 깜빡이 비트·각도 조향일 때만.
+  safety_setup.hyundai_canfd_adrv_blink_hold = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD) &&
+                                               safety_setup.hyundai_canfd_spas_blinker && safety_setup.hyundai_canfd_angle_steering;
 
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||
@@ -2114,6 +2194,9 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_host_bus2 = 0U,
   .fwd_replace_addr3 = 0x1EAU,  // kova_hdaset_1202: the camera ADRV_0x1ea towards the cluster (hyundai_canfd_adrv_fwd_replace)
   .fwd_replace_rx_bus3 = 2U,
+  // KOVA kova_adrvhold2_1209: with the flag the host ADRV_0x1ea copy (bus 0) only gives the hold bits (hyundai_canfd_adrv_hold_tx_kept).
+  // KOVA kova_adrvhold2_1209: 비트 켬이면 0x1EA 사본(버스 0)은 유지 비트만 줌 — 나가지 않음.
+  .fwd_replace_host3 = hyundai_canfd_adrv_hold_source,
   // KOVA kova_lfagreen3_1208: the camera LFAHDA_CLUSTER towards the cluster with the kept host LFA_ICON (ALT_EXP_STOCK_LFA_GREEN)
   .fwd_replace_addr4 = 0x1E0U,
   .fwd_replace_rx_bus4 = 2U,

@@ -430,6 +430,11 @@ struct CarControl {
   # only while this is set (the LFA button turned it on); otherwise the flag alone means it, as before.
   # KOVA kova_lfabtn_1208: 항시 조향이 지금 켜져 있음(쉼 포함). LFA 로만 켜는 차(설정 끔)는 판다 비트가 있어도 이 칸일 때만 항시 조향으로 봄.
   kovaAlwaysOnLateralEngaged @23: Bool;
+  # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the turn signal of kovaLeftTurnSignal /
+  # kovaRightTurnSignal is the driver's (the one-touch hold or its lane change, labs steering.driver_blinker_adrv_hold): with the
+  # panda flag CANFD_ADRV_BLINK_HOLD the car controller holds it by the camera ADRV_0x1ea byte 3 bits 5-6 instead of SPAS.
+  # KOVA kova_adrvhold2_1209: 그 깜빡이가 운전자 것(원터치 유지·그 차선 변경) — 판다 비트가 있으면 SPAS 대신 0x1EA 유지 비트로.
+  kovaTurnSignalHold @24: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);

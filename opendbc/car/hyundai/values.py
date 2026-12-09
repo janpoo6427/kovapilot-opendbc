@@ -80,6 +80,12 @@ class HyundaiSafetyFlags(IntFlag):
   # KOVA steering.auto_blinker: the turn signal request in SPAS1 0x165 / SPAS2 0x16A on the car bus right after the parking
   # ECU's own frame (safety/modes/hyundai_canfd.h, opendbc/car/hyundai/spas_blinker.py). Set per session by kovapilot.
   CANFD_SPAS_BLINKER = 2048
+  # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the driver's turn signal (the one-touch hold and
+  # its lane change) held by the camera ADRV_0x1ea byte 3 bits 5-6, which panda ORs in from a kept host copy (safety/modes/
+  # hyundai_canfd.h, spas_blinker.py); only with CANFD_SPAS_BLINKER on angle steering. Set per session by kovapilot (labs
+  # steering.driver_blinker_adrv_hold). 4096 = the bit above CANFD_SPAS_BLINKER (ALTERNATIVE_EXPERIENCE has only 1, 2, 4 left).
+  # KOVA kova_adrvhold2_1209: 운전자 깜빡이 유지를 0x1EA 로(판다가 사본의 byte 3 비트 5·6 을 카메라 값에 OR). 시동마다 kovapilot 이 세움.
+  CANFD_ADRV_BLINK_HOLD = 4096
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
