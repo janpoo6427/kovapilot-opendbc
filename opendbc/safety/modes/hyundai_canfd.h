@@ -235,6 +235,20 @@ static uint8_t hyundai_canfd_lfa_icon_shown(uint8_t camera_icon, bool host_green
   return icon;
 }
 
+// KOVA kova_lfamatch2_1209 (janpoo 12/09 20:23 '콤마가 제어중일때는 콤마 상태 값이랑 맞추면되', 21:03 판다 A): LFAHDA_CLUSTER 0x1E0 only,
+// the LFA_ICON 3 (green blink, carrot DBC HDA_LFA_SymSta) the camera sends while openpilot does not steer also shows gray (1),
+// like its green (2). CCNC_0x161 keeps hyundai_canfd_lfa_icon_shown (its LFA_ICON 3 is white).
+// KOVA kova_lfamatch2_1209 (janpoo 12/09 20:23 '콤마가 제어중일때는 콤마 상태 값이랑 맞추면되', 21:03 판다 A): 0x1E0 만, 콤마가 조향 안 할 때
+// 카메라의 LFA_ICON 3(초록 깜빡임)도 초록(2)처럼 회색(1)으로. 0x161 은 그대로(그 칸의 3 = 흰색).
+#define HYUNDAI_CANFD_LFAHDA_ICON_GREEN_BLINK 3U
+static uint8_t hyundai_canfd_lfahda_icon_shown(uint8_t camera_icon, bool host_green) {
+  uint8_t icon = hyundai_canfd_lfa_icon_shown(camera_icon, host_green);
+  if (icon == HYUNDAI_CANFD_LFAHDA_ICON_GREEN_BLINK) {
+    icon = HYUNDAI_CANFD_LFA_ICON_GRAY;
+  }
+  return icon;
+}
+
 static bool hyundai_canfd_lfahda_host_valid(const CANPacket_t *msg) {
   const bool green = hyundai_canfd_lfahda_icon(msg->data) == HYUNDAI_CANFD_LFA_ICON_GREEN;
   return hyundai_canfd_stock_lfa_green_enabled() && (!green || lateral_controls_allowed()) &&
@@ -259,8 +273,10 @@ static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t
     const bool host_fresh = safety.hyundai_lfahda_host_seen &&
                             (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfahda_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
     const uint8_t camera_icon = hyundai_canfd_lfahda_icon(msg->data);
-    const uint8_t icon = hyundai_canfd_lfa_icon_shown(camera_icon,
-                                                      host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN));
+    // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): the 0x1E0 rule (the green blink also gray)
+    // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): 0x1E0 규칙(초록 깜빡임도 회색)
+    const uint8_t icon = hyundai_canfd_lfahda_icon_shown(camera_icon,
+                                                         host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN));
     if (icon != camera_icon) {
       CANPacket_t out = *to_send;
       out.data[5] = (uint8_t)((out.data[5] & 0x7FU) | (uint8_t)((icon & 0x1U) << 7U));

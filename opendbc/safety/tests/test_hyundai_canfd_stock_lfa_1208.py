@@ -271,10 +271,15 @@ class TestStockLfaGreenOn(StockLfaGreenBase):
     self.assertEqual(dat[2], stock[2])  # the camera counter
     # 2 (bit 48) to 1 (bit 47): byte 5 bit 7 and byte 6 bit 0, and the checksum
     self.assertEqual([i for i in range(16) if dat[i] != stock[i]], [0, 1, 5, 6])
-    for icon in (0, 1, 3):
+    for icon in (0, 1):
       dat, stock, replaced = self._lfahda_forward(1_050_000, 2, LFA_ICON=icon)
       self.assertFalse(replaced, icon)
       self.assertEqual(dat, stock)
+    # KOVA kova_lfamatch2_1209: old test expectation changed (janpoo 12/09 21:03 '판다 A'): the camera green blink (3) shows gray (1)
+    # KOVA kova_lfamatch2_1209: 옛 시험 기대값 바꿈(janpoo 12/09 21:03 '판다 A'): 카메라 초록 깜빡임(3)도 회색(1)
+    dat, stock, replaced = self._lfahda_forward(1_050_000, 2, LFA_ICON=3)
+    self.assertTrue(replaced, 3)
+    self.assertEqual(lfahda_icon(dat), 1)
 
   def test_lfahda_green_only_with_lateral_control(self):
     self.safety.set_controls_allowed(False)
@@ -310,7 +315,9 @@ class TestStockLfaGreenOn(StockLfaGreenBase):
   def test_lfahda_host_gray_copy_keeps_camera_value(self):
     self.safety.set_controls_allowed(True)
     self.assertTrue(self._lfahda_keep(1_000_000, 1, LFA_ICON=1))
-    for icon, shown in ((0, 0), (1, 1), (2, 1), (3, 3)):
+    # KOVA kova_lfamatch2_1209: old test expectation changed (janpoo 12/09 21:03 '판다 A'): (3, 3) -> (3, 1)
+    # KOVA kova_lfamatch2_1209: 옛 시험 기대값 바꿈(janpoo 12/09 21:03 '판다 A'): (3, 3) → (3, 1)
+    for icon, shown in ((0, 0), (1, 1), (2, 1), (3, 1)):
       dat, _, _ = self._lfahda_forward(1_010_000, 2, LFA_ICON=icon)
       self.assertEqual(lfahda_icon(dat), shown, icon)
 
