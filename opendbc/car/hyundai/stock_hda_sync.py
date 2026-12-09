@@ -269,6 +269,54 @@ BUTTON_SIGNALS[SPEED_UP] = ("CRUISE_BUTTONS", 1)
 BUTTON_SIGNALS[SPEED_DOWN] = ("CRUISE_BUTTONS", 2)
 SPEED_BUTTONS = (SPEED_UP, SPEED_DOWN)
 
+# KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'):
+# the camera cruise restart (carrot form, ajouatom/openpilot carrot-wip hyundaicanfd.py 'if corner radar is disabled, send main
+# btn'): with ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO (card: the cars of the stock HDA sync, always on, no setting, from the next
+# start), while openpilot steers with its cruise engaged and the camera cruise engaged in HDA but the camera lane change assist
+# off (ADRV_0x1ea HDA_MODE2 0) or asking for OK (AUTOLANECHANGE_MSG 12) for RESTART_STABLE_S, faster than RESTART_MIN_SPEED,
+# no turn signal and no driver cruise button or brake in that time: one MAIN press towards the camera (RESTART, a driver-like
+# MAIN press, panda puts it into the idle driver frames). The camera cruise turns off (a MAIN on the engaged camera cruise: 8/8
+# within 0.1 s, kova_carrotmain_1209) and the MAIN on press of the kept camera turns it on again (MAIN_ONLY_ENGAGED), the first
+# one after the restart only the panda press gap later (RESTART_FIRST_MAIN_GAP_S, janpoo 13:29 'it may blink'). RESTART_PER_OFF
+# presses per lane change assist off (decision 1 A: 1; B would be 3, RESTART_RETRY_GAP_S apart); the off ends with the lane
+# change assist on (HDA_MODE2 >= 1 without the OK text) for RESTART_REARM_S or a new openpilot cruise engagement, and restarts
+# are at least RESTART_MIN_GAP_S apart. A brake or a turn signal ends the rest of the press like a driver button (the off is
+# used). Our press goes to the camera bus only, so CarState (car bus buttons, driver_main_off) never reads it.
+# Only while the camera set speed already equals ours (the camera set speed sync has nothing to press, RESTART_SPEED_SYNCED), so
+# the restart never takes the press turn of a +/- press of the sync.
+# KOVA kova_stockinfo_1209: 크루즈·HDA 켜진 채 차로 변경 보조가 3초 꺼져 있으면(또는 글 12) 카메라에 MAIN 1번(꺼질 때마다 1번·30초 간격),
+# 다시 켜는 첫 MAIN 은 판다 최소 간격(1.05초)에. 비트(지원 차면 늘 켬)일 때만 — 끔 차는 지금과 같음.
+RESTART = "restart"
+BUTTON_SIGNALS[RESTART] = ("ADAPTIVE_CRUISE_MAIN_BTN", 1)
+RESTART_STABLE_S = 3.0          # all restart conditions this long
+# KOVA kova_stockinfo_1209 (janpoo 13:43, parent 13:50): faster than 30 km/h for the whole RESTART_STABLE_S (11/29 000007b0: the
+# camera ignored all 5 MAIN on presses at 0 to 5 km/h and followed every one at 16 km/h or more; TURN_ON_MIN_SPEED unchanged)
+# KOVA kova_stockinfo_1209: 다시 시작은 시속 30 km 넘음이 3초 이어질 때만(지금 켜기 갈래의 시속 11 km 는 그대로).
+RESTART_MIN_SPEED = 30. / 3.6   # m/s
+RESTART_PER_OFF = 1             # restart presses per lane change assist off (decision 1: A 1, B 3)
+RESTART_RETRY_GAP_S = 10.0      # between the presses of one off (B only)
+RESTART_MIN_GAP_S = 30.0        # between restarts
+RESTART_REARM_S = 2.0           # the lane change assist on this long ends the off
+RESTART_FIRST_MAIN_GAP_S = 1.05  # the first MAIN on after a restart: panda starts a new press 1 s after the last one (HYUNDAI_CANFD_HDA_PRESS_GAP_US)
+RESTART_CAMERA_OFF_MODES = (0, 4)  # camera SCC_CONTROL ACCMode not engaged (0 off, 4 standby)
+RESTART_CAMERA_HDA = 2          # camera LFAHDA_CLUSTER HDA_CntrlModSta 2 (HDA on)
+RESTART_INFO_STANDSTILL = 4     # camera SCC_CONTROL InfoDisplay 4
+RESTART_LCA_TEXT = 12           # ADRV_0x1ea AUTOLANECHANGE_MSG 12 (press OK for the lane change assist)
+ADRV_1EA_ADDR = 0x1EA
+ADRV_1EA_LEN = 32
+ADRV_1EA_MAX_AGE_NS = 300_000_000
+
+
+def restart_info_display(info) -> int:
+  """KOVA kova_stockinfo_1209: the camera SCC_CONTROL InfoDisplay (bits 74-76, carrot DBC) from the kova DBC signals ZEROS_9
+  (bits 71-75) and CRUISE_STANDSTILL (bit 76)."""
+  return ((int(info.get("ZEROS_9", 0)) >> 3) & 0x3) | ((int(info.get("CRUISE_STANDSTILL", 0)) & 0x1) << 2)
+
+
+def adrv_1ea_lca(dat):
+  """KOVA kova_stockinfo_1209: (HDA_MODE2, AUTOLANECHANGE_MSG) of a raw camera ADRV_0x1ea (carrot DBC 32|3@1+, 207|4@0+)."""
+  return dat[4] & 0x07, (dat[25] >> 4) & 0x0F
+
 
 # KOVA kova_surround_1130: byte 0 of CRUISE_BUTTONS (DBC _CHECKSUM, not filled by the packer) is a CRC-8, polynomial 0x1D,
 # over bytes 1 to 7, xor BUTTONS_CHECKSUM_XOR: all 6,047 driver frames of rlog 000007b5 segments 0 and 2 (2026-11-30, with
@@ -376,6 +424,23 @@ class CameraSetSpeedSync:
     self.press_camera = None
     self.ignored = 0
 
+  def observe(self, frame, target_speed, camera_speed, ready):
+    """KOVA kova_stockinfo_1209: the start of button() without a press: the mismatch time keeps running while the camera cruise
+    restart (StockHdaSync RESTART) holds the press turn, so a +/- press comes when it would without the restart."""
+    target = int(round(target_speed))
+    camera = int(round(camera_speed))
+    if target != self.target:
+      self.target, self.direction, self.done, self.ignored = target, 0, False, 0
+      self.mismatch_frame, self.press_camera = None, None
+    if camera == target:
+      self.direction, self.ignored, self.mismatch_frame, self.press_camera = 0, 0, None, None
+      return
+    if not ready or self.done or not SPEED_SET_MIN <= target <= SPEED_SET_MAX or not 0 < camera < 255:
+      self.mismatch_frame = None
+      return
+    if self.mismatch_frame is None:
+      self.mismatch_frame = frame
+
   def button(self, frame, target_speed, camera_speed, v_cluster, ready):
     """Speeds in the cluster unit (km/h or mph). Returns SPEED_UP, SPEED_DOWN or None."""
     target = int(round(target_speed))
@@ -441,6 +506,20 @@ class StockHdaSync:
     self.presses = []  # (frame, button, turn_on) for tests and replay; (frame, SPEED_UP/SPEED_DOWN, target) for the speed
     self.lfa_round_frame = None  # LFA_ONLY_ENGAGED: the first press of the last LFA round
     self.camera_set_first = False  # CAMERA_SET_KEEP: no SET yet in this openpilot engagement
+    # KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): the camera cruise restart
+    # (RESTART) only with ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO in this start's CarParams; adrv_1ea = (nanos, raw bytes) of the
+    # newest camera ADRV_0x1ea (carcontroller fast_sends, only with the flag)
+    # KOVA kova_stockinfo_1209: 카메라 크루즈 다시 켜기(비트 켬일 때만, 처음 만들 때 읽음)·가장 새 카메라 0x1EA
+    self.restart_enabled = bool(CP is not None and int(getattr(CP, "alternativeExperience", 0)) & ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO)
+    self.adrv_1ea = None
+    self.restart_cond_frame = None  # the first frame of the current run of all restart conditions
+    self.restart_count = 0  # restart presses in this lane change assist off
+    self.restart_last_frame = None
+    self.restart_lca_frame = None  # the first frame of the current lane change assist on run (ends the off)
+    self.restart_enabled_prev = False
+    self.restart_cc_blinker = False
+    self.restart_info = None
+    self.restarts = []  # (frame, vEgo, HDA_MODE2, AUTOLANECHANGE_MSG) for tests and replay
 
   @staticmethod
   def _frames(seconds):
@@ -522,6 +601,8 @@ class StockHdaSync:
   def update(self, frame, CC, CS, now_nanos):
     """Returns MAIN, LFA or None: the button to press towards the camera in this frame."""
     driver_pressed = self._driver_pressed(CS)
+    # KOVA kova_stockinfo_1209: the restart conditions run in every frame (RESTART); never without the flag
+    restart_due = self._restart_track(frame, CC, CS, now_nanos) if self.restart_enabled else False
     driver_recent = driver_pressed or (self.driver_frame is not None and frame - self.driver_frame < self._frames(LAT_OFF_HOLD_S))
     targets = self.targets(frame, CC, CS, driver_recent)
     for name, b in self.buttons.items():
@@ -586,7 +667,22 @@ class StockHdaSync:
     if camera_set is not None:
       return camera_set
 
+    # KOVA kova_stockinfo_1209: the camera cruise restart (one MAIN press) when due; nothing else changes without it
+    if restart_due:
+      restart = self._restart_press(frame)
+      if restart is not None:
+        return restart
+
     gap = SPEED_PRESS_GAP_S if self.last_button in SPEED_BUTTONS else (KEEP_PRESS_GAP_S if self.keep_camera else VERIFY_S)
+    # KOVA kova_stockinfo_1209 (janpoo 13:29 ①): right after our restart press the next press waits only the panda press gap
+    # (RESTART_FIRST_MAIN_GAP_S): the MAIN on that turns the camera cruise on again comes sooner, and a press of the other branches
+    # does not lose its turn longer than panda needs. Without a restart press: as before.
+    # KOVA kova_stockinfo_1209: 다시 시작 바로 뒤 다음 누름은 판다 간격(1.05초)만 기다림(첫 MAIN 켬 앞당김, 다른 누름 차례도 덜 밀림)
+    if self.last_button == RESTART:
+      gap = RESTART_FIRST_MAIN_GAP_S
+      if self.press_frame is not None and frame - self.press_frame < self._frames(gap):
+        self._speed_observe(frame, CC, CS)  # the set speed sync keeps its mismatch time while our restart holds the turn
+        return None
     if self.press_frame is not None and frame - self.press_frame < self._frames(gap):
       return None
 
@@ -698,9 +794,108 @@ class StockHdaSync:
     self.presses.append((frame, button, int(round(target))))
     return button
 
+  # KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): the camera cruise restart (RESTART)
+  # KOVA kova_stockinfo_1209: 카메라 크루즈 다시 켜기 판단(비트 켬일 때만 부름)
+  def _restart_camera(self, CS, now_nanos):
+    """(camera HDA_CntrlModSta, ADRV_0x1ea HDA_MODE2, AUTOLANECHANGE_MSG) of fresh camera frames, or None."""
+    if now_nanos is None or self.adrv_1ea is None:
+      return None
+    nanos, dat = self.adrv_1ea
+    if len(dat) != ADRV_1EA_LEN or not 0 <= now_nanos - nanos <= ADRV_1EA_MAX_AGE_NS:
+      return None
+    mode_nanos = getattr(CS, "lfahda_cam_nanos", 0)
+    if not mode_nanos or not 0 <= now_nanos - mode_nanos <= CAMERA_HDA_MAX_AGE_NS:
+      return None
+    hda_mode2, text = adrv_1ea_lca(dat)
+    return int(getattr(CS, "lfahda_cam_mode", 0)), hda_mode2, text
+
+  def _restart_cancel(self, CS):
+    """A brake or a turn signal (the car lamps, or our own turn signal request) now."""
+    out = CS.out
+    return bool(getattr(out, "brakePressed", False) or getattr(out, "leftBlinker", False) or getattr(out, "rightBlinker", False) or
+                self.restart_cc_blinker)
+
+  def _speed_observe(self, frame, CC, CS):
+    """The inputs of _speed_press for CameraSetSpeedSync.observe (no press), while our restart holds the press turn."""
+    out = CS.out
+    info = CS.cruise_info
+    if "VSetDis" not in info or "ACCMode" not in info:
+      return
+    turn_on_blocked = out.gearShifter in (GearShifter.park, GearShifter.reverse)
+    cruise_control = getattr(CC, "cruiseControl", None)
+    ready = bool(CC.enabled and not getattr(cruise_control, "override", False) and not turn_on_blocked and
+                 out.gearShifter == GearShifter.drive and not out.gasPressed and not out.brakePressed and
+                 out.vEgo > TURN_ON_MIN_SPEED and int(info.get("MainMode_ACC", 0)) == 1 and
+                 int(info["ACCMode"]) == CAMERA_ENGAGED)
+    to_unit = 3.6 if getattr(CS, "is_metric", True) else 2.2369362920544
+    self.speed.observe(frame, CC.hudControl.setSpeed * to_unit, float(info["VSetDis"]), ready)
+
+  def _restart_speed_synced(self, CC, CS):
+    """The camera set speed (SCC_CONTROL VSetDis) equals ours in the cluster unit, as the camera set speed sync rounds them (it has
+    nothing to press): the restart never takes the press turn of a +/- press of the sync."""
+    info = CS.cruise_info
+    if "VSetDis" not in info:
+      return False
+    to_unit = 3.6 if getattr(CS, "is_metric", True) else 2.2369362920544
+    target = getattr(getattr(CC, "hudControl", None), "setSpeed", None)
+    return target is not None and int(round(float(info["VSetDis"]))) == int(round(target * to_unit))
+
+  def _restart_track(self, frame, CC, CS, now_nanos):
+    """Whether a restart press is due in this frame: all conditions for RESTART_STABLE_S, RESTART_PER_OFF presses per lane change
+    assist off, RESTART_MIN_GAP_S between restarts (the press gap is in _restart_press)."""
+    self.restart_cc_blinker = bool(getattr(CC, "leftBlinker", False) or getattr(CC, "rightBlinker", False))
+    enabled = bool(CC.enabled)
+    if enabled and not self.restart_enabled_prev:
+      self.restart_count = 0  # a new openpilot cruise engagement ends the off
+    self.restart_enabled_prev = enabled
+    camera = self._restart_camera(CS, now_nanos)
+    if camera is not None and camera[1] >= 1 and camera[2] != RESTART_LCA_TEXT:
+      if self.restart_lca_frame is None:
+        self.restart_lca_frame = frame
+      if frame - self.restart_lca_frame >= self._frames(RESTART_REARM_S):
+        self.restart_count = 0  # the lane change assist on for RESTART_REARM_S ends the off
+    else:
+      self.restart_lca_frame = None
+    info = CS.cruise_info
+    cond = bool(camera is not None and enabled and CC.latActive and "MainMode_ACC" in info and "ACCMode" in info and
+                int(info["MainMode_ACC"]) == 1 and int(info["ACCMode"]) not in RESTART_CAMERA_OFF_MODES and
+                restart_info_display(info) != RESTART_INFO_STANDSTILL and camera[0] == RESTART_CAMERA_HDA and
+                (camera[1] == 0 or camera[2] == RESTART_LCA_TEXT) and getattr(CS.out, "vEgo", 0.) > RESTART_MIN_SPEED and
+                not self._restart_cancel(CS) and not self._driver_pressed(CS) and self._restart_speed_synced(CC, CS))
+    if not cond:
+      self.restart_cond_frame = None
+      return False
+    if self.restart_cond_frame is None:
+      self.restart_cond_frame = frame
+    if frame - self.restart_cond_frame < self._frames(RESTART_STABLE_S) or self.restart_count >= RESTART_PER_OFF:
+      return False
+    if self.restart_last_frame is not None:
+      gap = RESTART_RETRY_GAP_S if self.restart_count > 0 else RESTART_MIN_GAP_S
+      if frame - self.restart_last_frame < self._frames(gap):
+        return False
+    self.restart_info = (float(getattr(CS.out, "vEgo", 0.)), camera[1], camera[2])
+    return True
+
+  def _restart_press(self, frame):
+    """The restart MAIN press in this frame (RESTART) KEEP_PRESS_GAP_S after our last press of any button, or None."""
+    if self.press_frame is not None and frame - self.press_frame < self._frames(KEEP_PRESS_GAP_S):
+      return None
+    self.restart_count += 1
+    self.restart_last_frame = frame
+    self.restart_cond_frame = None
+    self.press_frame = frame
+    self.last_button = RESTART
+    self.press.start(frame, RESTART)
+    self.presses.append((frame, RESTART, True))
+    self.restarts.append((frame, *self.restart_info))
+    return RESTART
+
   def press_copy(self, frame, CS):
     """Returns MAIN, LFA, SET, SPEED_UP, SPEED_DOWN, IDLE or None: the frame to send towards the camera in this frame (after
     update() in the same frame)."""
+    # KOVA kova_stockinfo_1209: a brake or a turn signal also ends the rest of our restart press (a driver button ends every press)
+    if self.press.button == RESTART and not self.press.canceled and self._restart_cancel(CS):
+      self.press.canceled = True
     return self.press.copy(frame, self._driver_pressed(CS))
 
 

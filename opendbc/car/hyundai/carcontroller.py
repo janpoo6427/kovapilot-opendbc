@@ -14,6 +14,7 @@ from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, create_button_copy, create_stock_hda_button,
                                                 next_button_counter, stock_hda_sync_enabled)
+from opendbc.car.hyundai.stock_hda_sync import ADRV_1EA_ADDR, ADRV_1EA_LEN  # KOVA kova_stockinfo_1209: the camera 0x1EA for the restart
 from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHandsOffHold, create_lfa_hands_off_cleared,
                                                 create_nav_road_highway, lfa_hands_off, new_frame, stock_hands_off_clear_enabled,
                                                 stock_hda_road_enabled)
@@ -470,6 +471,11 @@ class CarController(CarControllerBase):
     # KOVA kova_ldwvib_1209: 차선 이탈 진동 비트(처음 쓸 때 읽음)·지금 진동 요청(update 가 정하고 fast_sends 가 0x162 사본에 씀)
     self.lane_departure_haptic = None
     self.ldw_vibrate = False
+    # KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO,
+    # read at the first use like stock_lfa_green, and the newest camera ADRV_0x1ea (nanos, raw bytes) for the camera cruise restart
+    # (stock_hda_sync.py RESTART). KOVA kova_stockinfo_1209: 조향 중 순정 정보 비트(처음 쓸 때 읽음)·가장 새 카메라 0x1EA 원 바이트
+    self.steer_stock_info = None
+    self.adrv_1ea = None
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
     self.lfa_stock_nanos_last = 0
@@ -533,6 +539,21 @@ class CarController(CarControllerBase):
                                         self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
     return self.lane_departure_haptic
 
+  def steer_stock_info_enabled(self):
+    """KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO on a CAN FD
+    angle steering car, read once (from the next start, like the panda flag)."""
+    if self.steer_stock_info is None:
+      self.steer_stock_info = bool(self.flag_angle_steering and self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO)
+    return self.steer_stock_info
+
+  def capture_adrv_1ea(self, can_packets):
+    """KOVA kova_stockinfo_1209: keep the newest camera ADRV_0x1ea (32 bytes, camera bus) of these CAN packets; nothing is sent.
+    KOVA kova_stockinfo_1209: 카메라 0x1EA 가장 새 원 바이트만 들고 있음(보내는 것 0)."""
+    for nanos, packet in can_packets:
+      for address, dat, src in packet:
+        if address == ADRV_1EA_ADDR and src == self.CAN.CAM and len(dat) == ADRV_1EA_LEN:
+          self.adrv_1ea = (nanos, bytes(dat))
+
   def vibrate_copies(self, can_packets):
     """KOVA kova_ldwvib_1209: while kovapilot asks for the wheel vibration (ldw_vibrate, set in update), one copy towards the car
     of each camera CCNC_0x162 frame in these CAN packets with VIBRATE 1 (raw bytes, checksum redone), none of a camera frame
@@ -557,6 +578,9 @@ class CarController(CarControllerBase):
     self.read_flags()
     if not self.flag_angle_steering:
       return []
+    # KOVA kova_stockinfo_1209: with STEER_STOCK_INFO the newest camera ADRV_0x1ea for the camera cruise restart (no frame sent)
+    if self.steer_stock_info_enabled():
+      self.capture_adrv_1ea(can_packets)
     if self.camera_mdps_mirror is None:
       self.camera_mdps_mirror = CameraMdpsMirror(self.camera_mdps_dbc, self.CAN)
     frames, lfa_alt = self.camera_mdps_mirror.stock_frames(can_packets)
@@ -934,6 +958,8 @@ class CarController(CarControllerBase):
           self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL),
                                              lfa_only=bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False)))
       if self.stock_hda_sync is not None:
+        if self.steer_stock_info_enabled():  # KOVA kova_stockinfo_1209: the newest camera ADRV_0x1ea for the restart
+          self.stock_hda_sync.adrv_1ea = self.adrv_1ea
         self.stock_hda_sync.update(self.frame, CC, CS, now_nanos)
         hda_button = self.stock_hda_sync.press_copy(self.frame, CS)
         if hda_button == IDLE:
