@@ -181,6 +181,12 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
       const bool openpilot_steering = safety.controls_allowed && safety.tesla_angle_cmd_active;
       tesla_latch_rising_edge(steering_control_type != 0U, &safety.tesla_stock_steering_prev, &safety.tesla_stock_steering,
                               openpilot_steering);
+      // KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A):
+      // a stock ANGLE_CONTROL frame (the stock Autosteer) always latches, also while openpilot steers and without a rising edge
+      // KOVA kova_teslasplit_1210: 순정 종류 1(ANGLE = 순정 오토스티어) 장이면 콤마 조향 중이어도·오름이 아니어도(2→1 등) 늘 래치(NONE 에 풂 그대로)
+      if (steering_control_type == 1U) {  // ANGLE_CONTROL
+        safety.tesla_stock_steering = true;
+      }
       safety.tesla_stock_lkas = safety.tesla_stock_lkas || safety.tesla_stock_steering;
     }
   }

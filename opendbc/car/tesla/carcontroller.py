@@ -64,6 +64,11 @@ class CarController(CarControllerBase):
         stock_now = stock_type != 0
         if stock_now and not self.stock_steering_prev and not self.angle_cmd_sent:
           self.stock_steering_latched = True
+        # KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A):
+        # a stock ANGLE_CONTROL frame always latches, also while we steer and without a rising edge, like panda tesla.h
+        # KOVA kova_teslasplit_1210: 순정 종류 1(ANGLE) 장이면 콤마 조향 중이어도·오름이 아니어도 늘 래치(판다 tesla.h 와 같음)
+        if stock_type == 1:  # ANGLE_CONTROL
+          self.stock_steering_latched = True
         if not stock_now:
           self.stock_steering_latched = False
         self.stock_steering_prev = stock_now

@@ -107,10 +107,14 @@ class TestTeslaHW45PandaGen2(TeslaHW45PandaBase):
         self.safety.init_tests()
         self._steering()
         self.assertTrue(self._rx(self._angle_cmd(0, stock_type, bus=2)))
-        self.assertEqual(-1, self._fwd_488())
-        self.assertTrue(self._tx(self._angle_cmd(0, 1)))
+        # KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A):
+        # the stock ANGLE_CONTROL (1) now latches also while openpilot steers (forwarded, ours blocked); 2-7 unchanged
+        # KOVA kova_teslasplit_1210: 순정 종류 1 은 이제 콤마 조향 중에도 잡음(순정 넘김·콤마 막힘), 2~7 은 그대로
+        latched = stock_type == 1
+        self.assertEqual(0 if latched else -1, self._fwd_488())
+        self.assertEqual(not latched, self._tx(self._angle_cmd(0, 1)))
         # our NONE in between: a new stock rising edge latches
-        self.assertTrue(self._tx(self._angle_cmd(0, 0)))
+        self.assertEqual(not latched, self._tx(self._angle_cmd(0, 0)))
         self.assertTrue(self._rx(self._angle_cmd(0, 0, bus=2)))
         self.assertTrue(self._rx(self._angle_cmd(0, stock_type, bus=2)))
         self.assertEqual(0, self._fwd_488())

@@ -342,7 +342,10 @@ class TestHW45CarController(unittest.TestCase):
     self.assertEqual(set(self.run_cc(10, True)), {1})
     for stock_type in (1, 2, 3, 4):
       with self.subTest(stock_type=stock_type):
-        self.assertEqual(set(self.run_cc(6, True, stock_type=stock_type)), {1})
+        # KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A):
+        # the stock ANGLE_CONTROL (1) now latches while we steer: nothing sent until NONE; 2-4 unchanged
+        # KOVA kova_teslasplit_1210: 순정 종류 1 은 이제 조향 중에도 잡음(NONE 까지 안 보냄), 2~4 는 그대로
+        self.assertEqual(set(self.run_cc(6, True, stock_type=stock_type)), set() if stock_type == 1 else {1})
         self.assertEqual(set(self.run_cc(2, True, stock_type=0)), {1})
 
   def test_every_stock_type_latches(self):
