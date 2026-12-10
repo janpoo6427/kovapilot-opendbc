@@ -5,7 +5,9 @@ from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.tesla.teslacan import TeslaCAN
 from opendbc.car.tesla.values import CarControllerParams
-from opendbc.car.tesla.values import GEN2_STEER_DISENGAGE_TORQUE, HW45_GEN2_STEER_RATIO, TeslaFlags  # KOVA kova_teslasteer_1210
+from opendbc.car.tesla.values import GEN2_STEER_DISENGAGE_TORQUE, HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
+from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
+from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
 from opendbc.car.vehicle_model import VehicleModel
 
 
@@ -37,7 +39,7 @@ class CarController(CarControllerBase):
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 layout limits, and the
     # panda stock steering latch followed here (latched, prev type not NONE, our last DAS_steeringControl was ANGLE_CONTROL)
     # KOVA kova_teslasteer_1210: Gen2 한계용 차 모델·판다 순정 조향 래치를 여기서도 셈(래치·앞 장 종류·마지막으로 보낸 0x488 이 ANGLE 인지)
-    self.gen2_layout = bool(CP.flags & TeslaFlags.GEN2_LAYOUT)
+    self.gen2_layout = bool(kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT)
     if self.gen2_layout:
       self.VM = VehicleModel(get_gen2_safety_CP())
     self.stock_steering_latched = False

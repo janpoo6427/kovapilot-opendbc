@@ -24,6 +24,9 @@ from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHan
                                                 create_nav_road_highway, lfa_hands_off, new_frame, stock_hands_off_clear_enabled,
                                                 stock_hda_road_enabled)
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import KovaFlags, kova_flags
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -489,10 +492,10 @@ class CarController(CarControllerBase):
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
     # CarParams after the controller exists, so the value here is the one before card set the flags.
     self.always_on_lateral = bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
-    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): with CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD) the flag is the panda permission
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): with kovaFlags ALWAYS_ON_LATERAL_LFA_ONLY (setting off, CAN FD) the flag is the panda permission
     # only, always-on lateral is on while CarControl.kovaAlwaysOnLateralEngaged (always_on_lateral_now), read at the first frame too.
     # KOVA kova_lfabtn_1208: LFA 로만 켜는 차면 비트 = 판다 허락뿐, 항시 조향은 CarControl 새 칸일 때만(첫 장에서 다시 읽음).
-    self.always_on_lateral_lfa_only = bool(getattr(CP, "kovaAlwaysOnLateralLfaOnly", False))
+    self.always_on_lateral_lfa_only = bool(kova_flags(CP) & KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY)
     self.always_on_lateral_checked = False
     # KOVA: stock camera MAIN/LFA follow openpilot (stock_hda_sync.py), only with ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC.
     # Created at the first frame: the host sets alternativeExperience on this CarParams after the controller exists.
@@ -532,14 +535,17 @@ class CarController(CarControllerBase):
 
   def read_flags(self):
     flags = self.CP.flags
-    if flags == self.flags_seen:
+    # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags, read again
+    # when either field changed. KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸 — 두 칸 중 하나라도 바뀌면 다시 읽음.
+    kova = kova_flags(self.CP)
+    if (flags, kova) == self.flags_seen:
       return
-    self.flags_seen = flags
+    self.flags_seen = (flags, kova)
     flags = int(flags)
     self.flag_canfd = bool(flags & HyundaiFlags.CANFD)
-    self.flag_angle_steering = bool(flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.flag_angle_steering = bool(kova & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
-    self.flag_long_candidate = bool(flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.flag_long_candidate = bool(kova & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
 
   def stock_lfa_green_enabled(self):
     """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
@@ -647,7 +653,7 @@ class CarController(CarControllerBase):
     if not self.always_on_lateral_checked:
       self.always_on_lateral_checked = True
       self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
-      self.always_on_lateral_lfa_only = bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False))  # KOVA kova_lfabtn_1208
+      self.always_on_lateral_lfa_only = bool(kova_flags(self.CP) & KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY)  # KOVA kova_lfabtn_1208
       self.can_main_steer = can_main_steer_enabled(self.CP)  # KOVA kova_canmain_1209
       # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
       # openpilot longitudinal CAN with the flag too (the cluster LKAS display follows always-on lateral).
@@ -776,7 +782,7 @@ class CarController(CarControllerBase):
 
   def always_on_lateral_now(self, CC):
     # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral steers or pauses now: the panda flag (the setting on), or with
-    # CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD) only while the LFA button has it engaged.
+    # CarParams.kovaFlags ALWAYS_ON_LATERAL_LFA_ONLY (setting off, CAN FD) only while the LFA button has it engaged.
     # KOVA kova_lfabtn_1208: 항시 조향이 지금 돌거나 쉬는 중 = 비트(설정 켬), LFA 로만 켜는 차는 LFA 로 켠 동안만.
     # KOVA kova_canmain_1209: on a CAN car with HYUNDAI_CAN_MAIN_STEER always-on lateral steers or pauses with the setting off too
     # (the MAIN is the steering switch). KOVA kova_canmain_1209: CAN 차 MAIN 조향 비트면 설정 끔에도 항시 조향.
@@ -1032,7 +1038,7 @@ class CarController(CarControllerBase):
           # only while the LFA button has it engaged (stock_hda_sync.py)
           # KOVA kova_lfabtn_1208: LFA 로만 켜는 차(설정 끔)는 LFA 로 켠 항시 조향 동안만 쉼 붙잡기(stock_hda_sync.py)
           self.stock_hda_sync = StockHdaSync(self.CP, bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL),
-                                             lfa_only=bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False)))
+                                             lfa_only=bool(kova_flags(self.CP) & KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY))
       if self.stock_hda_sync is not None:
         if self.steer_stock_info_enabled():  # KOVA kova_stockinfo_1209: the newest camera ADRV_0x1ea for the restart
           self.stock_hda_sync.adrv_1ea = self.adrv_1ea

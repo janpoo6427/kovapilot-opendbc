@@ -44,16 +44,24 @@ class TeslaPlatformConfig(PlatformConfig):
 class TeslaFlags(IntFlag):
   LONG_CONTROL = 1
   MISSING_DAS_SETTINGS = 4
-  PASSIVE_ONLY = 8
-  # Gen2 bus layout observed in the fingerprint: DAS_status is sent as 0x399 instead of 0x39b,
-  # UI_warning (0x311) is absent and DAS_settings is read from the party bus.
-  GEN2_LAYOUT = 16
-  # Vehicle CAN is connected on bus 1 (VCFRONT_lighting 0x3F5 seen): turn signals and door latches are read from it.
-  GEN2_VEHICLE_BUS = 32
 
   # deprecated flags
   # old 2-bit FW is now dashcammed
   DAS_STEERING_3_BIT_DEPRECATED = 2
+
+
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the Tesla flags KOVA added, in
+# CarParams.kovaFlags (opendbc/car/kova_flags.py), so TeslaFlags above has the stock members (commaai/opendbc 5cb4ca34). Same
+# names as they had in TeslaFlags (8, 16, 32), new values from the lowest bit.
+# KOVA kova_adrvonly2_1210: 우리가 더한 테슬라 표시는 CarParams.kovaFlags 칸에(위 TeslaFlags 는 순정 칸 그대로). 이름 그대로, 값은 1 부터.
+class TeslaKovaFlags(IntFlag):
+  # The platform is identified only while its CAN layout and control paths are being validated (KOVA_PLATFORM_FLAGS).
+  PASSIVE_ONLY = 1
+  # Gen2 bus layout observed in the fingerprint: DAS_status is sent as 0x399 instead of 0x39b,
+  # UI_warning (0x311) is absent and DAS_settings is read from the party bus.
+  GEN2_LAYOUT = 2
+  # Vehicle CAN is connected on bus 1 (VCFRONT_lighting 0x3F5 seen): turn signals and door latches are read from it.
+  GEN2_VEHICLE_BUS = 4
 
 
 class CAR(Platforms):
@@ -80,7 +88,6 @@ class CAR(Platforms):
     [],
     TESLA_MODEL_Y.specs,
     {Bus.party: "tesla_model3_party", Bus.adas: "tesla_model3_vehicle"},
-    flags=TeslaFlags.PASSIVE_ONLY,
   )
   TESLA_MODEL_X = TeslaPlatformConfig(
     [TeslaCarDocsHW4("Tesla Model X (with HW4) 2024")],
@@ -201,3 +208,9 @@ GEN2_BUCKLE_PAGE0_TIMEOUT_NS = 500_000_000
 # A torsion bar torque above this (Nm) disengages like EPAS3S_handsOnLevel 3, panda tesla.h does the same on the Gen2 layout.
 # KOVA kova_teslasteer_1210: 핸들 비틀림이 이 값(Nm)을 넘으면 놓음(handsOnLevel 3 과 같게, 판다 tesla.h Gen2 와 같음).
 GEN2_STEER_DISENGAGE_TORQUE = 5.0
+
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
+# set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
+KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
+  CAR.TESLA_MODEL_Y_HW45: TeslaKovaFlags.PASSIVE_ONLY,
+}

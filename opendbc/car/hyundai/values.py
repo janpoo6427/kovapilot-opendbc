@@ -169,18 +169,28 @@ class HyundaiFlags(IntFlag):
 
   HAS_BSM = 2 ** 27  # blind spot monitoring
 
+
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the Hyundai flags KOVA added, in
+# CarParams.kovaFlags (opendbc/car/kova_flags.py), so HyundaiFlags above stays as stock (commaai/opendbc 5cb4ca34). Same names
+# as they had in HyundaiFlags (2 ** 28 .. 2 ** 31), new values from the lowest bit; SPAS_BLINKER was CarParams.kovaSpasBlinker.
+# KOVA kova_adrvonly2_1210: 우리가 더한 현대 표시는 CarParams.kovaFlags 칸에(위 HyundaiFlags 는 순정 그대로). 이름 그대로, 값은 1 부터.
+class HyundaiKovaFlags(IntFlag):
   # The platform uses the CAN-FD LFA_ALT angle steering API. This flag is set
   # only after the platform capability and observed CAN topology agree.
-  CANFD_ANGLE_STEERING = 2 ** 28
+  CANFD_ANGLE_STEERING = 1
   # Passive evidence matches a typed CAN-FD longitudinal profile. This is a
   # candidate flag only and does not enable longitudinal control or safety.
-  CANFD_LONGITUDINAL_CANDIDATE = 2 ** 29
+  CANFD_LONGITUDINAL_CANDIDATE = 2
   # The front radar object list (group 3, 0x400-0x41D, 24 bytes) is on the A-CAN.
   # Set from the fingerprint only; radar points are then parsed and radarUnavailable is False.
-  CANFD_RADAR_GROUP3 = 2 ** 30
+  CANFD_RADAR_GROUP3 = 4
   # The stock camera's surrounding-vehicle cells (CCNC_0x162, 32 bytes) are on the camera bus. Set from the
   # fingerprint only; carState.sideCells is then filled (read only, nothing is sent).
-  CANFD_SIDE_CELLS = 2 ** 31
+  CANFD_SIDE_CELLS = 8
+  # The car can take a turn signal request in the parking ECU's SPAS1 0x165 / SPAS2 0x16A frames (CAN-FD camera SCC, the frames
+  # with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint, spas_blinker.py). Read only
+  # until the session sets the panda flag (steering.auto_blinker).
+  SPAS_BLINKER = 16
 
 
 @dataclass

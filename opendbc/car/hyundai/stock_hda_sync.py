@@ -141,6 +141,9 @@ the camera follow.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 DT_CTRL = 0.01
@@ -231,7 +234,7 @@ _SYNC_SUPPORTED: dict[tuple, bool] = {}
 
 
 def stock_hda_sync_supported(CP) -> bool:
-  key = (CP.brand, CP.flags, CP.openpilotLongitudinalControl)
+  key = (CP.brand, CP.flags, kova_flags(CP), CP.openpilotLongitudinalControl)  # KOVA kova_adrvonly2_1210: + CarParams.kovaFlags
   supported = _SYNC_SUPPORTED.get(key)
   if supported is None:
     supported = _SYNC_SUPPORTED[key] = _stock_hda_sync_supported(CP)
@@ -241,7 +244,8 @@ def stock_hda_sync_supported(CP) -> bool:
 def _stock_hda_sync_supported(CP) -> bool:
   flags = CP.flags
   return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_CAMERA_SCC and
-              flags & HyundaiFlags.CANFD_ANGLE_STEERING and flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE and
+              kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
+              kova_flags(CP) & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE and
               not flags & HyundaiFlags.CANFD_LKA_STEER_MSG and not flags & HyundaiFlags.CANFD_ALT_BUTTONS and
               CP.openpilotLongitudinalControl)
 
@@ -487,7 +491,7 @@ class CameraSetSpeedSync:
 class StockHdaSync:
   def __init__(self, CP, always_on_lateral: bool, lfa_only: bool = False):
     self.always_on_lateral = always_on_lateral
-    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): CarParams.kovaAlwaysOnLateralLfaOnly (setting off, CAN FD): the flag is the panda permission
+    # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): CarParams.kovaFlags ALWAYS_ON_LATERAL_LFA_ONLY (setting off, CAN FD): the flag is the panda permission
     # only, always-on lateral holds the target only while CarControl.kovaAlwaysOnLateralEngaged (the LFA button turned it on).
     # KOVA kova_lfabtn_1208: LFA 로만 켜는 차는 LFA 로 켠 항시 조향 동안만 항시 조향으로 봄(아니면 비트 그대로 = 지금과 같음).
     self.always_on_lateral_lfa_only = lfa_only

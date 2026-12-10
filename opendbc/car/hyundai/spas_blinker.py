@@ -13,13 +13,16 @@ every frame (100 Hz, carrot carcontroller) while it asks for a side and the stoc
 request (0x7B1) is ever sent: the parking ECU keeps running. Without the stock stream nothing is sent.
 
 Cars: camera SCC CAN-FD with SPAS1 24 bytes, SPAS2 32 bytes and BLINKER_STALKS (0x3C1) 8 bytes on the car bus in the
-fingerprint (carrot spas.py kick_compatible), CarParams.kovaSpasBlinker. The stalk frame gives the driver priority
+fingerprint (carrot spas.py kick_compatible), CarParams.kovaFlags SPAS_BLINKER. The stalk frame gives the driver priority
 (carState.leftBlinkerStalk / rightBlinkerStalk). The panda flag is set per session by kovapilot from steering.auto_blinker;
 without it nothing is sent and panda allows nothing.
 """
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData  # KOVA kova_adrvhold2_1209: create_adrv_hold_copy (bytes, no DBC fields)
 from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 
 SPAS1_ADDR, SPAS2_ADDR = 0x165, 0x16A
 SPAS_MSGS = {SPAS1_ADDR: ("SPAS1", 24), SPAS2_ADDR: ("SPAS2", 32)}
@@ -52,7 +55,7 @@ def spas_blinker_present(flags: int, ecan_fingerprint) -> bool:
 
 def spas_blinker_enabled(CP) -> bool:
   """The car can and this session's panda flag is set (kovapilot, steering.auto_blinker)."""
-  if not CP.kovaSpasBlinker or len(CP.safetyConfigs) == 0:
+  if not kova_flags(CP) & HyundaiKovaFlags.SPAS_BLINKER or len(CP.safetyConfigs) == 0:
     return False
   config = CP.safetyConfigs[-1]
   return config.safetyModel == "hyundaiCanfd" and bool(config.safetyParam & HyundaiSafetyFlags.CANFD_SPAS_BLINKER)
@@ -98,7 +101,7 @@ def turn_signal_request(CC, CS_out) -> int:
 
 def adrv_blinker_hold_enabled(CP) -> bool:
   """KOVA kova_adrvhold2_1209: this session's panda flags CANFD_SPAS_BLINKER and CANFD_ADRV_BLINK_HOLD on an angle steering car."""
-  if not spas_blinker_enabled(CP) or not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+  if not spas_blinker_enabled(CP) or not kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
     return False
   return bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ADRV_BLINK_HOLD)
 

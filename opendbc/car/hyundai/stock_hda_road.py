@@ -41,6 +41,9 @@ asking LFA frame). No panda change either.
 """
 from opendbc.car.hyundai.stock_hda_sync import stock_hda_sync_supported
 from opendbc.car.hyundai.values import HyundaiFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 COPY_MAX_AGE_NS = 20_000_000  # copy only frames read in this controller frame (same as CCNC_0x161)
@@ -70,7 +73,7 @@ _HANDS_OFF_SUPPORTED: dict[tuple, bool] = {}
 
 
 def stock_hands_off_clear_supported(CP) -> bool:
-  key = (CP.brand, CP.flags)
+  key = (CP.brand, CP.flags, kova_flags(CP))  # KOVA kova_adrvonly2_1210: + CarParams.kovaFlags
   supported = _HANDS_OFF_SUPPORTED.get(key)
   if supported is None:
     supported = _HANDS_OFF_SUPPORTED[key] = _stock_hands_off_clear_supported(CP)
@@ -79,7 +82,7 @@ def stock_hands_off_clear_supported(CP) -> bool:
 
 def _stock_hands_off_clear_supported(CP) -> bool:
   flags = CP.flags
-  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
               not flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
 
 

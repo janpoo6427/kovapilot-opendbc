@@ -5,6 +5,7 @@ from opendbc.car.tesla.carstate import CarState
 from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, DBC, GEN2_DAS_STATUS_ADDR, GEN2_REQUIRED_MSGS, UI_WARNING_ADDR
 from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
 from opendbc.car.tesla.values import HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
+from opendbc.car.tesla.values import KOVA_PLATFORM_FLAGS, TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
 
 
 def has_gen2_layout(fingerprint) -> bool:
@@ -34,7 +35,10 @@ class CarInterface(CarInterfaceBase):
 
     gen2_layout = has_gen2_layout(fingerprint)
 
-    if ret.flags & TeslaFlags.PASSIVE_ONLY:
+    # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags
+    # (the platform's PASSIVE_ONLY from KOVA_PLATFORM_FLAGS, the Gen2 layout below). KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에.
+    ret.kovaFlags |= int(KOVA_PLATFORM_FLAGS.get(candidate, 0))
+    if ret.kovaFlags & TeslaKovaFlags.PASSIVE_ONLY:
       # Identify the vehicle while its CAN layout and control paths are being validated.
       ret.dashcamOnly = True
       ret.radarUnavailable = True
@@ -43,9 +47,9 @@ class CarInterface(CarInterfaceBase):
       # Any other passive platform keeps the plain receive-only configuration, even when its CAN looks the same.
       gen2_platform = gen2_layout and candidate == CAR.TESLA_MODEL_Y_HW45
       if gen2_platform:
-        ret.flags |= TeslaFlags.GEN2_LAYOUT.value
+        ret.kovaFlags |= TeslaKovaFlags.GEN2_LAYOUT.value
         if 0x3F5 in fingerprint[CANBUS.vehicle]:
-          ret.flags |= TeslaFlags.GEN2_VEHICLE_BUS.value
+          ret.kovaFlags |= TeslaKovaFlags.GEN2_VEHICLE_BUS.value
 
       # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
       # dashcamOnly until the configuration is validated on a target vehicle, which keeps the
@@ -62,7 +66,7 @@ class CarInterface(CarInterfaceBase):
       # vehicle CAN (bus 1, GEN2_VEHICLE_BUS) is no longer dashcam only and uses the steer ratio fit to this car. Anything
       # missing returns above with dashcamOnly and noOutput as before.
       # KOVA kova_teslasteer_1210: Gen2 조건이 다 맞고 버스 1 이 있으면 대시캠을 풀고 조향비 14 — 하나라도 빠지면 위에서 대시캠·noOutput 그대로.
-      if ret.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+      if ret.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS:
         ret.dashcamOnly = False
         ret.steerRatio = HW45_GEN2_STEER_RATIO
       return ret

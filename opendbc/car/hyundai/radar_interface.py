@@ -4,7 +4,10 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.values import DBC, HyundaiFlags
+from opendbc.car.hyundai.values import DBC
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 
 RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 32
@@ -149,9 +152,9 @@ class Group3Tracker:
 class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
-    self.group3 = bool(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3) and not CP.radarUnavailable
+    self.group3 = bool(kova_flags(CP) & HyundaiKovaFlags.CANFD_RADAR_GROUP3) and not CP.radarUnavailable
     # KOVA kova_stopaeb2_1206: the stock camera SCC object as one more group 3 point (SCC_TRACK_ID)
-    self.scc = SccObject() if self.group3 and CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE else None
+    self.scc = SccObject() if self.group3 and kova_flags(CP) & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE else None
     self.rcp_scc = get_scc_can_parser(CP) if self.scc is not None else None
     if self.group3:
       self.rcp = get_group3_can_parser(CP)

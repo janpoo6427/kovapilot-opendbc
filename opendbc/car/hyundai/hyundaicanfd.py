@@ -3,6 +3,9 @@ from opendbc.car import CanBusBase
 from opendbc.car.can_definitions import CanData  # KOVA kova_lfagreen3_1208: create_touch_copy (bytes, no DBC fields)
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import HyundaiFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 
 # MDPS_ADAS_AciFltSig_Lv2 (DBC VAL_ 234): 2 "Fault Except MDPS", the external-only fault
 MDPS_LV2_EXTERNAL_FAULT = 2
@@ -134,7 +137,7 @@ def stock_lfa_green_supported(CP) -> bool:
   """The cars that send the camera MDPS mirror: Hyundai/Kia CAN FD angle steering (like stock_hands_off_clear_supported).
   KOVA kova_lfagreen3_1208: 카메라 쪽 MDPS 사본을 보내는 차(현대·기아 CAN FD 각도 조향)."""
   flags = CP.flags
-  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
               not flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
 
 
@@ -194,8 +197,8 @@ def lane_departure_haptic_supported(CP) -> bool:
   """Hyundai/Kia CAN FD angle steering with the stock camera's CCNC_0x162 seen (flag CANFD_SIDE_CELLS).
   KOVA kova_ldwvib_1209: 현대·기아 CAN FD 각도 조향 + 카메라 0x162 를 받는 차."""
   flags = CP.flags
-  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING and
-              flags & HyundaiFlags.CANFD_SIDE_CELLS)
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
+              kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS)
 
 
 def ccnc_162_vibrate(dat) -> int:

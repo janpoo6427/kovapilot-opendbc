@@ -7,6 +7,8 @@ from opendbc.car.interfaces import CarStateBase
 from opendbc.car.tesla.values import (DBC, CANBUS, CAR, DI_SPEED_SNA_KPH, DOOR_LATCH_CLOSED, GEAR_MAP, GEN2_DOOR_LATCHES,
                                       STEER_THRESHOLD, TeslaFlags)
 from opendbc.car.tesla.values import GEN2_BUCKLE_PAGE0_TIMEOUT_NS, GEN2_STEER_DISENGAGE_TORQUE  # KOVA kova_teslasteer_1210
+from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
+from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
 
 
 class VehicleBusParser(CANParser):
@@ -133,7 +135,7 @@ class CarState(CarStateBase):
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout also disengages
     # above 5 Nm torsion bar torque like panda tesla.h (half a 0.01 Nm step above, so the same raw values)
     # KOVA kova_teslasteer_1210: Gen2 는 핸들 비틀림 5 Nm 넘음도 놓음(판다 tesla.h 와 같은 값 — 0.01 Nm 반 칸 위로 셈)
-    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
       ret.steeringDisengage = ret.steeringDisengage or abs(ret.steeringTorque) > GEN2_STEER_DISENGAGE_TORQUE + 0.005
 
     # Cruise state
@@ -158,7 +160,7 @@ class CarState(CarStateBase):
     # Gear
     ret.gearShifter = GEAR_MAP[self.can_define.dv["DI_systemStatus"]["DI_gear"].get(int(cp_party.vl["DI_systemStatus"]["DI_gear"]), "DI_GEAR_INVALID")]
 
-    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
       # Gen2 layout has no UI_warning (0x311) and sends DAS_status as 0x399
       ret.leftBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearLeft"] != 0
       ret.rightBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearRight"] != 0
@@ -166,7 +168,7 @@ class CarState(CarStateBase):
       # Doors and turn signals come from vehicle CAN (bus 1). Without that bus, or while it is not valid, the doors
       # read as open and no turn signal is reported, so a missing source never reads as closed.
       ret.doorOpen = True
-      if self.CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+      if kova_flags(self.CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
         cp_vehicle = can_parsers[Bus.adas]
         latches = [cp_vehicle.vl[msg][sig] for msg, sig in GEN2_DOOR_LATCHES]
         lighting = cp_vehicle.vl["ID3F5VCFRONT_lighting"]
@@ -186,7 +188,7 @@ class CarState(CarStateBase):
       # (checksum, counter, timeout) and when no page 0 frame came for GEN2_BUCKLE_PAGE0_TIMEOUT_NS.
       # KOVA kova_teslasteer_1210: 운전석 벨트 = 0x3A1 페이지 0 버클 — 페이지 0 장에서만 새로 읽고(이번 갱신의 모든 장) 페이지 1 장 사이엔 마지막 값,
       # KOVA kova_teslasteer_1210: 처음·버스 1 무효(체크섬·카운터·시간 넘김)·페이지 0 이 0.5 s 안 오면 풀림
-      if self.CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+      if kova_flags(self.CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
         cp_vehicle = can_parsers[Bus.adas]
         frames = cp_vehicle.vl_all["ID3A1VCFRONT_vehicleStatus"]
         for page, buckle in zip(frames["VCFRONT_vehicleStatusPage"], frames["VCFRONT_driverBuckleStatus"], strict=True):
@@ -229,7 +231,7 @@ class CarState(CarStateBase):
     # steering control (not NONE) blocks engagement with the existing stockLkas event; carcontroller follows the panda
     # stock steering latch with the type of every frame of this update.
     # KOVA kova_teslasteer_1210: Gen2 는 순정 조향 종류가 NONE 아니면 있는 'Stock LKAS'(켜기 0), carcontroller 는 이번 갱신 장마다의 종류로 판다 래치를 따라 셈
-    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
       ret.stockLkas = cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"] != 0
       self.stock_steering_types = [int(t) for t in cp_ap_party.vl_all["DAS_steeringControl"]["DAS_steeringControlType"]]
 
@@ -237,7 +239,7 @@ class CarState(CarStateBase):
     # TODO: find for TESLA_MODEL_X and HW2.5 vehicles
     if not (self.CP.flags & TeslaFlags.MISSING_DAS_SETTINGS):
       # Gen2 layout sends DAS_settings on the party bus
-      cp_das_settings = cp_party if self.CP.flags & TeslaFlags.GEN2_LAYOUT else cp_ap_party
+      cp_das_settings = cp_party if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT else cp_ap_party
       ret.invalidLkasSetting = cp_das_settings.vl["DAS_settings"]["DAS_autosteerEnabled"] != 0
 
     # KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A,
@@ -251,9 +253,9 @@ class CarState(CarStateBase):
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): the setting is on in any update of that cruise, false when it ends
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 '메뉴 켰던 TACC' — 위 TACC(cruise_enabled ∧ 자동주차 아님) 동안 메뉴 켬이
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): 한 장이라도 있으면 참, 그 TACC 가 끝나면(위 값 거짓) 거짓
-    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
       self.gen2_autosteer_cruise = ret.cruiseState.enabled and (self.gen2_autosteer_cruise or ret.invalidLkasSetting)
-    if self.CP.flags & TeslaFlags.GEN2_LAYOUT and ret.invalidLkasSetting:
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT and ret.invalidLkasSetting:
       ret.cruiseState.enabled = False
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): with the setting turned off again the stock cruise still reads as not engaged
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): until it ends (openpilot does not engage, does not cancel, no chime); TACC off and on again engages
@@ -275,11 +277,11 @@ class CarState(CarStateBase):
       Bus.party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party),
       Bus.ap_party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.autopilot_party)
     }
-    if CP.flags & TeslaFlags.GEN2_VEHICLE_BUS:
+    if kova_flags(CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
       parsers[Bus.adas] = VehicleBusParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 door summary 0x261 on
     # the party bus, kept out of canValid like bus 1: it only makes the doors read open
     # KOVA kova_teslasteer_1210: Gen2 문 요약 0x261(버스 0)은 버스 1 처럼 canValid 밖 — 무효면 문 열림만
-    if CP.flags & TeslaFlags.GEN2_LAYOUT:
+    if kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT:
       parsers[Bus.body] = VehicleBusParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party)
     return parsers

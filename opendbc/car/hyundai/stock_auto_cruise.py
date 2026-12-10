@@ -41,6 +41,9 @@ and allows controls only when the camera cruise state turns on, like after a dri
 from opendbc.car import structs
 from opendbc.car.hyundai.stock_hda_sync import LFA, ButtonPress, DT_CTRL, MAIN, SET
 from opendbc.car.hyundai.values import Buttons, HyundaiFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GAS_RELEASE_S = 0.4         # SET or MAIN only this long after the accelerator release (panda allows 0.5 s)
@@ -60,7 +63,7 @@ GearShifter = structs.CarState.GearShifter
 def stock_auto_cruise_supported(CP) -> bool:
   flags = CP.flags
   return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_CAMERA_SCC and
-              flags & HyundaiFlags.CANFD_ANGLE_STEERING and not flags & HyundaiFlags.CANFD_LKA_STEER_MSG and
+              kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and not flags & HyundaiFlags.CANFD_LKA_STEER_MSG and
               not flags & HyundaiFlags.CANFD_ALT_BUTTONS and not CP.openpilotLongitudinalControl and CP.pcmCruise)
 
 

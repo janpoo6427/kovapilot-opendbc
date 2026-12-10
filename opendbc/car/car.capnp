@@ -230,12 +230,12 @@ struct CarState {
   sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
   # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
   # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3; with
-  # CarParams.kovaSpasBlinker the turn signal frames SPAS1 0x165 / SPAS2 0x16A towards the car), counted
+  # CarParams.kovaFlags SPAS_BLINKER the turn signal frames SPAS1 0x165 / SPAS2 0x16A towards the car), counted
   # since the interface started. panda drops such a copy by design when its stock frame was
   # already forwarded; pandaStates.safetyTxBlocked counts them together with the steering frames.
   copyTxRejected @65 :UInt32;
   # KOVA: the driver's turn signal stalk (Hyundai CAN-FD BLINKER_STALKS 0x3C1 LEFT_BLINKER / RIGHT_BLINKER on the car bus,
-  # also set for a one-touch tap), read on cars with CarParams.kovaSpasBlinker. blinkerStalkFresh: a frame arrived within
+  # also set for a one-touch tap), read on cars with CarParams.kovaFlags SPAS_BLINKER. blinkerStalkFresh: a frame arrived within
   # 0.5 s (false: no stalk frame, the stalk values are unknown). Unlike leftBlinker / rightBlinker (the lamps) this is the
   # driver's own hand on the stalk, also while openpilot lights the lamp (steering.auto_blinker).
   leftBlinkerStalk @66 :Bool;
@@ -262,7 +262,7 @@ struct CarState {
   charging @43 :Bool;
 
   # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162, camera bus, 20 Hz) and the stock HDA state
-  # they depend on (CCNC_0x161 HDA_ICON). Filled only on cars with the Hyundai flag CANFD_SIDE_CELLS (CCNC_0x162 with
+  # they depend on (CCNC_0x161 HDA_ICON). Filled only on cars with the Hyundai KOVA flag CANFD_SIDE_CELLS (kovaFlags; CCNC_0x162 with
   # 32 bytes on the camera bus in the fingerprint); all false / 0 otherwise. IONIQ 9 rlogs 2026-11-27/28: the camera
   # fills the cells only while its own HDA is on (HDA_ICON >= 1); the rear distance stops at 25.0 m and has no speed.
   struct SideCells {
@@ -411,7 +411,7 @@ struct CarControl {
   leftBlinker @15: Bool;
   rightBlinker @16: Bool;
   # KOVA: openpilot lights the car's turn signal on that side (steering.auto_blinker: navigation turn or fork, or an
-  # openpilot lane change). Hyundai CAN-FD with CarParams.kovaSpasBlinker and the panda flag only; leftBlinker /
+  # openpilot lane change). Hyundai CAN-FD with CarParams.kovaFlags SPAS_BLINKER and the panda flag only; leftBlinker /
   # rightBlinker above keep their stock meaning.
   kovaLeftTurnSignal @19: Bool;
   kovaRightTurnSignal @20: Bool;
@@ -426,7 +426,7 @@ struct CarControl {
   # the SCC request down at jerk 10 (0.2 m/s^2 a frame) with JerkLowerLimit 10 while it is set; nothing else changes.
   kovaStoppedLeadBrake @22: Bool;
   # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral is engaged now (selfdriveState.alwaysOnLateralEngaged, also while it pauses).
-  # With CarParams.kovaAlwaysOnLateralLfaOnly the car controller treats the panda flag ALWAYS_ON_LATERAL as always-on lateral
+  # With CarParams.kovaFlags ALWAYS_ON_LATERAL_LFA_ONLY the car controller treats the panda flag ALWAYS_ON_LATERAL as always-on lateral
   # only while this is set (the LFA button turned it on); otherwise the flag alone means it, as before.
   # KOVA kova_lfabtn_1208: 항시 조향이 지금 켜져 있음(쉼 포함). LFA 로만 켜는 차(설정 끔)는 판다 비트가 있어도 이 칸일 때만 항시 조향으로 봄.
   kovaAlwaysOnLateralEngaged @23: Bool;
@@ -582,16 +582,18 @@ struct CarParams {
   steerAtStandstill @77 :Bool;  # is steering available at standstill? just check if it faults
   safetyConfigs @62 :List(SafetyConfig);
   alternativeExperience @65 :Int16;      # panda flag for features like no disengage on gas
-  # KOVA: the car can take a turn signal request in the parking ECU's SPAS1 0x165 / SPAS2 0x16A frames (Hyundai CAN-FD
-  # camera SCC, the frames with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint,
-  # opendbc/car/hyundai/spas_blinker.py). Read only until the session sets the panda flag (steering.auto_blinker).
-  kovaSpasBlinker @78 :Bool;
-  # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): the always-on lateral setting (steering.always_on) is off on a car whose panda reads the LFA
-  # button (Hyundai CAN FD): ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL is still set (the panda permission, as with the setting on)
-  # so the LFA button turns comma steering on and off, but a cruise engagement does not engage always-on lateral (its steering
-  # ends with cruise). False (the default, every other car and the setting on): the flag means always-on lateral, as before.
-  # KOVA kova_lfabtn_1208: 항시 조향 설정 끔인 CAN FD 차 = 판다 비트는 켬(켬 차와 같은 허락, LFA 버튼으로 켜고 끔), 크루즈로 켠 조향은 크루즈와 같이 꺼짐.
-  kovaAlwaysOnLateralLfaOnly @79 :Bool;
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): no longer set, now kovaFlags HyundaiKovaFlags.SPAS_BLINKER
+  # (the car takes a turn signal in the parking ECU's SPAS frames). KOVA kova_adrvonly2_1210: 더는 안 씀 — kovaFlags 로 옮김.
+  kovaSpasBlinkerDEPRECATED @78 :Bool;
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): no longer set, now kovaFlags KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY
+  # (always-on lateral setting off on an LFA button car). KOVA kova_adrvonly2_1210: 더는 안 씀 — kovaFlags 로 옮김.
+  kovaAlwaysOnLateralLfaOnlyDEPRECATED @79 :Bool;
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA car flags, so flags above keeps
+  # only the stock brand flags (commaai/opendbc): brand flags from the lowest bit up (HyundaiKovaFlags, TeslaKovaFlags in the
+  # brand values.py, meaningful with that brand only) and brand-independent ones from the highest bit down (KovaFlags,
+  # opendbc/car/kova_flags.py). The panda safety param bits stay in safetyConfigs.
+  # KOVA kova_adrvonly2_1210: 우리 차 표시칸 — 순정 flags 칸엔 순정 표시만. 브랜드 묶음은 아래 비트부터, 브랜드 공통은 맨 위 비트부터.
+  kovaFlags @80 :UInt32;
 
   # Car docs fields, not used for control
   maxLateralAccel @68 :Float32;

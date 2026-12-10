@@ -12,6 +12,9 @@ from opendbc.car.hyundai.spas_blinker import SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR,
 from opendbc.car.hyundai.stock_hda_road import lfa_frames
 from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 from opendbc.car.interfaces import CarStateBase
 
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -90,7 +93,7 @@ class CarState(CarStateBase):
                                  "CRUISE_BUTTONS"
     self.is_metric = False
     self.buttons_counter = 0
-    # KOVA steering.auto_blinker: the parking ECU's SPAS1 / SPAS2 (spas_blinker.py), on cars with CarParams.kovaSpasBlinker
+    # KOVA steering.auto_blinker: the parking ECU's SPAS1 / SPAS2 (spas_blinker.py), on cars with CarParams.kovaFlags SPAS_BLINKER
     self.spas_stock = SpasStock()
 
     self.cruise_info = {}
@@ -137,20 +140,23 @@ class CarState(CarStateBase):
 
   def read_flags(self):
     flags = self.CP.flags
-    if flags == self.flags_seen:
+    # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags, read again
+    # when either field changed. KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸 — 두 칸 중 하나라도 바뀌면 다시 읽음.
+    kova = kova_flags(self.CP)
+    if (flags, kova) == self.flags_seen:
       return
-    self.flags_seen = flags
+    self.flags_seen = (flags, kova)
     flags = int(flags)
     self.flag_canfd = bool(flags & HyundaiFlags.CANFD)
     self.flag_ev = bool(flags & HyundaiFlags.EV)
     self.flag_ev_or_hybrid = bool(flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID))
-    self.flag_angle_steering = bool(flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.flag_angle_steering = bool(kova & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.flag_has_bsm = bool(flags & HyundaiFlags.HAS_BSM)
     self.flag_canfd_camera_scc = bool(flags & HyundaiFlags.CANFD_CAMERA_SCC)
-    self.flag_long_candidate = bool(flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.flag_long_candidate = bool(kova & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
     self.flag_lka_steer_msg = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.flag_lka_steer_msg_alt = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
-    self.flag_side_cells = bool(flags & HyundaiFlags.CANFD_SIDE_CELLS)
+    self.flag_side_cells = bool(kova & HyundaiKovaFlags.CANFD_SIDE_CELLS)
 
   @staticmethod
   def blindspot_fresh(cp, msg: str, sig: str) -> bool:
@@ -442,7 +448,7 @@ class CarState(CarStateBase):
       # KOVA: EV9에서만 USE_ALT_LAMP가 0이어도 LAMP 또는 LAMP_ALT로 읽는다(carrot 방식). 다른 차는 그대로.
       left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_lamp, right_lamp)
-    if self.CP.kovaSpasBlinker:
+    if kova_flags(self.CP) & HyundaiKovaFlags.SPAS_BLINKER:
       # KOVA: the driver's stalk (driver priority over the turn signal openpilot lights) and the stock SPAS frames
       ret.leftBlinkerStalk, ret.rightBlinkerStalk, ret.blinkerStalkFresh = stalk_state(cp)
       self.spas_stock.update(cp)
@@ -563,20 +569,20 @@ class CarState(CarStateBase):
       # This frame is bursty on the observed HDA2 topology. Decode blind-spot
       # state without making the entire powertrain parser invalid while quiet.
       msgs.append(("ADAS_CMD_50_50ms", math.nan))
-    if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
       # KOVA: navigation road info, copied towards the camera (stock_hda_road.py). Never part of CAN validity.
       msgs.append(("NAV_0x4A3", math.nan))
       # KOVA kova_hillhold_fix_1201: the stock AUTO HOLD state (update_canfd_hold_state). Never part of CAN validity.
       msgs.append(("ESP_STATUS", math.nan))
       # KOVA kova_hdasync_1201: the car's own 0x4B9 bursts (stock_hda_sync.py camera_4b9). Never part of CAN validity.
       msgs.append(("NEW_MSG_4B9", math.nan))
-    if CP.kovaSpasBlinker:
+    if kova_flags(CP) & HyundaiKovaFlags.SPAS_BLINKER:
       # KOVA steering.auto_blinker: the parking ECU's SPAS frames and the driver's stalk, read only. Never part of CAN validity.
       msgs += [("SPAS1", math.nan), ("SPAS2", math.nan), ("BLINKER_STALKS", math.nan)]
     cam_msgs = []
     if CP.flags & HyundaiFlags.HAS_BSM:
       cam_msgs.append(("ADAS_CMD_50_50ms", math.nan))
-    if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
       cam_msgs.append(("LFA_ALT", 100))
       # Stock cluster frame, copied while openpilot steers. Never part of CAN validity.
       cam_msgs.append(("CCNC_0x161", math.nan))
@@ -584,12 +590,12 @@ class CarState(CarStateBase):
       cam_msgs.append(("LFA", math.nan))
       # KOVA kova_hdasync_1201: the camera HDA state (HDA_CntrlModSta), read only. Never part of CAN validity.
       cam_msgs.append(("LFAHDA_CLUSTER", math.nan))
-    if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS:
       # Stock surrounding-vehicle cells and the HDA state, read only. Never part of CAN validity.
-      if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      if not kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         cam_msgs.append(("CCNC_0x161", math.nan))
       cam_msgs.append(("CCNC_0x162", math.nan))
-    if CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE:
       # The replacement SCC_CONTROL is built from the live stock camera frame.
       # Make loss of that template invalidate CAN instead of silently emitting
       # a zero-filled longitudinal command.
@@ -598,17 +604,17 @@ class CarState(CarStateBase):
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus(CP).CAM),
     }
-    if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
       # A counter gap in this display frame must not invalidate the camera bus either. Checksum failures still
       # keep a corrupt frame from being copied.
       parsers[Bus.cam].message_states[0x161].ignore_counter = True
       parsers[Bus.cam].message_states[0x12A].ignore_counter = True
       parsers[Bus.cam].message_states[0x1E0].ignore_counter = True
-    if CP.flags & HyundaiFlags.CANFD_SIDE_CELLS:
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS:
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):
         parsers[Bus.cam].message_states[addr].ignore_counter = True
-    if CP.kovaSpasBlinker:
+    if kova_flags(CP) & HyundaiKovaFlags.SPAS_BLINKER:
       # A counter gap in these read only frames must not invalidate the car bus. Checksum failures still drop the frame.
       for addr in (SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR):
         parsers[Bus.pt].message_states[addr].ignore_counter = True

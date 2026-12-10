@@ -3,6 +3,10 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (CANFD_ANGLE_LONGITUDINAL_PROFILE, CANFD_ANGLE_STEERING_PROFILE, CAR, DBC,
                                        HyundaiCanFDEcuDisableStrategy, HyundaiFlags, HyundaiSafetyFlags)
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags
+# KOVA kova_adrvonly2_1210: 우리 표시(각도 조향·종방향 후보·레이더 묶음 3·0x162·SPAS 깜빡이)는 kovaFlags 칸에서 세우고 읽음
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
 from opendbc.car.hyundai.radar_scc_moved import apply_radar_scc_moved
 from opendbc.car.hyundai.spas_blinker import SPAS_MSGS, spas_blinker_present
 from opendbc.car.interfaces import CarInterfaceBase
@@ -70,7 +74,7 @@ def k8_hybrid_car_params(ret: structs.CarParams, cam_fingerprint) -> None:
   ret.openpilotLongitudinalControl = False
   ret.pcmCruise = True
   ret.safetyConfigs[-1].safetyParam &= ~HyundaiSafetyFlags.LONG.value
-  if 0xCB in cam_fingerprint and not ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+  if 0xCB in cam_fingerprint and not ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
     ret.dashcamOnly = True
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
 
@@ -83,12 +87,12 @@ class CarInterface(CarInterfaceBase):
   def __init__(self, CP: structs.CarParams):
     super().__init__(CP)
     flags = CP.flags
-    angle_canfd = bool(flags & HyundaiFlags.CANFD and flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    angle_canfd = bool(flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.trailer_observer = TrailerStateObserver(CanBus(CP).ECAN) if angle_canfd else None
     self.copy_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if angle_canfd else None
     self.copy_rejected_cam_src = CanBus(CP).CAM + REJECTED_SRC_OFFSET if angle_canfd else None
     # KOVA: a turn signal frame later than panda allows after its stock frame is dropped by design (spas_blinker.py)
-    self.spas_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if CP.kovaSpasBlinker else None
+    self.spas_rejected_src = CanBus(CP).ECAN + REJECTED_SRC_OFFSET if kova_flags(CP) & HyundaiKovaFlags.SPAS_BLINKER else None
     self.copy_tx_rejected = 0
 
   def update(self, can_packets):
@@ -138,10 +142,10 @@ class CarInterface(CarInterfaceBase):
       # sends (bus, address and length), not the platform or its firmware versions. panda safety's angle
       # steering mode does not accept LKA steering message cars.
       if not lka_steering and messages_match(CANFD_ANGLE_STEERING_PROFILE.required_messages):
-        ret.flags |= HyundaiFlags.CANFD_ANGLE_STEERING.value
+        ret.kovaFlags |= HyundaiKovaFlags.CANFD_ANGLE_STEERING.value
         longitudinal_profile = CANFD_ANGLE_LONGITUDINAL_PROFILE
         if longitudinal_profile.configured and messages_match(longitudinal_profile.required_messages):
-          ret.flags |= HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE.value
+          ret.kovaFlags |= HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE.value
 
       ret.alphaLongitudinalAvailable = not (ret.flags & HyundaiFlags.CANFD_NO_RADAR_DISABLE)
       if lka_steering and Ecu.adas not in [fw.ecu for fw in car_fw]:
@@ -150,11 +154,11 @@ class CarInterface(CarInterfaceBase):
 
       # front radar object list (group 3): only when every slot was seen with its CAN-FD length
       if group3_present(fingerprint.get(CAN.ACAN, {})):
-        ret.flags |= HyundaiFlags.CANFD_RADAR_GROUP3.value
+        ret.kovaFlags |= HyundaiKovaFlags.CANFD_RADAR_GROUP3.value
 
       # stock surrounding-vehicle cells: only when CCNC_0x162 was seen on the camera bus with its CAN-FD length
       if side_cells_present(fingerprint.get(CAN.CAM, {})):
-        ret.flags |= HyundaiFlags.CANFD_SIDE_CELLS.value
+        ret.kovaFlags |= HyundaiKovaFlags.CANFD_SIDE_CELLS.value
 
       if 0x1ba in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value
@@ -203,12 +207,13 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ALT_BUTTONS.value
       if ret.flags & HyundaiFlags.CANFD_CAMERA_SCC:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
-      if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      if ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ANGLE_STEERING.value
 
       # KOVA steering.auto_blinker: the car takes a turn signal in SPAS2 (spas_blinker.py). Only marks the car; the panda
       # flag CANFD_SPAS_BLINKER is set per session by kovapilot from the setting.
-      ret.kovaSpasBlinker = spas_blinker_present(ret.flags, fingerprint.get(CAN.ECAN, {}))
+      if spas_blinker_present(ret.flags, fingerprint.get(CAN.ECAN, {})):
+        ret.kovaFlags |= HyundaiKovaFlags.SPAS_BLINKER.value  # KOVA kova_adrvonly2_1210: was CarParams.kovaSpasBlinker
 
     else:
       # Shared configuration for non CAN-FD cars
@@ -249,7 +254,7 @@ class CarInterface(CarInterfaceBase):
     ret.centerToFront = ret.wheelbase * 0.4
     ret.steerActuatorDelay = 0.1
     ret.steerLimitTimer = 0.4
-    if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
       ret.steerControlType = structs.CarParams.SteerControlType.angle
     else:
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
@@ -265,7 +270,7 @@ class CarInterface(CarInterfaceBase):
 
     # Common longitudinal control setup
 
-    if ret.flags & HyundaiFlags.CANFD_RADAR_GROUP3:
+    if ret.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3:
       ret.radarUnavailable = False
     else:
       ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
@@ -299,11 +304,11 @@ class CarInterface(CarInterfaceBase):
       # camera-SCC mode does. Stock AEB/FCW preservation is NOT verified on the
       # car (stock_aeb_fcw_status stays UNVERIFIED); it is no longer an
       # availability gate, and the user must still opt in.
-      if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      if ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         lateral_staging_enabled = ENABLE_CANFD_LATERAL_STAGING and not is_release
         ret.alphaLongitudinalAvailable = (
           ENABLE_CANFD_LONGITUDINAL_STAGING and lateral_staging_enabled and not ret.dashcamOnly and
-          bool(ret.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE) and
+          bool(ret.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE) and
           CANFD_ANGLE_LONGITUDINAL_PROFILE.ecu_disable_strategy is HyundaiCanFDEcuDisableStrategy.NONE
         )
         ret.openpilotLongitudinalControl = ret.alphaLongitudinalAvailable and alpha_long
@@ -327,7 +332,7 @@ class CarInterface(CarInterfaceBase):
       # the shared code chose (test_hyundai_k8 pins them for every other platform).
       # KOVA: 각도 프로필이 안 맞는 EV9(HDA2 LKAS_ALT 꼴·0xCB 없음·길이 하나 다름)는 대시캠만. dashcamOnly만 켜고(card가 passive·
       # noOutput으로 돌림) safetyConfigs·종방향 칸은 공통 판단 그대로 둔다.
-      if candidate == CAR.KIA_EV9 and not ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      if candidate == CAR.KIA_EV9 and not ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         ret.dashcamOnly = True
 
     return ret
@@ -339,7 +344,7 @@ class CarInterface(CarInterfaceBase):
       communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.DISABLE_RX_DISABLE_TX, uds.MESSAGE_TYPE.NORMAL])
 
     keep_stock_scc_ecu = bool(CP.flags & (HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CAMERA_SCC))
-    if CP.openpilotLongitudinalControl and CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
+    if CP.openpilotLongitudinalControl and kova_flags(CP) & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE:
       keep_stock_scc_ecu |= CANFD_ANGLE_LONGITUDINAL_PROFILE.ecu_disable_strategy is HyundaiCanFDEcuDisableStrategy.NONE
     if CP.openpilotLongitudinalControl and not keep_stock_scc_ecu:
       addr, bus = 0x7d0, CanBus(CP).ECAN if CP.flags & HyundaiFlags.CANFD else 0
