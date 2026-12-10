@@ -238,6 +238,68 @@ static void hyundai_rx_unchecked_hook(const CANPacket_t *msg) {
   }
 }
 
+// KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+// ALT_EXP_HYUNDAI_CAN_MAIN_STEER with openpilot longitudinal (Hyundai/Kia CAN, radar disabled or camera SCC): the openpilot MAIN
+// of the host (opendbc car/hyundai/can_oplong_main.py) is kept here too. It starts on only with a setting flag (ALT_EXP_ALWAYS_ON_LATERAL
+// or ALT_EXP_PEDAL_RESUME, set only with those settings on); a driver MAIN press (the cluster CLU11 on bus 0) toggles it the CAN FD way
+// (hyundai_canfd_main_cruise: a press while openpilot is engaged is always a MAIN off); the host turning it on again (its SCC11
+// MainMode_ACC 0 to 1 without a driver press, in Park) is followed only standing still - moving, panda keeps it off and the host
+// gets no authority, the frame itself is not refused. The MAIN off ends controls and always-on lateral at once and allows nothing
+// (SET, RES and the pedals, decision 1 A). The driver MAIN turning it on is a driver engagement of always-on lateral (moving only,
+// torque limits unchanged); after the host MAIN (the start or Park) only with a setting flag at an accelerator press or release (the
+// host steers from the first one 20 s into Drive). With ALT_EXP_PEDAL_RESUME the pedals re-allow controls the CAN FD way
+// (hyundai_canfd_pedal_resume: brake release, accelerator press, hold or release, TCS13 ACCEnable 0, no CANCEL since SET or RES,
+// brake released, the MAIN on). Without the flag: as before.
+// KOVA kova_canmain2_1210: openpilot 종방향 CAN MAIN 상태(콤마와 같음). 시작 = 설정 비트(1024·2048) 있을 때만 켜짐, 운전자 MAIN 누름마다
+// KOVA kova_canmain2_1210: 토글(CAN FD 꼴), 콤마 다시 켬(SCC11 0→1)은 서 있을 때만, MAIN 꺼짐 = 허락 끔·SET·RES·페달 0(①A), 운전자
+// KOVA kova_canmain2_1210: MAIN 켬 = 조향 허락, 콤마 MAIN 뒤 조향 = 설정 비트 ∧ 가속 페달 때, 2048 이면 페달 허락(CAN FD 꼴). 비트 없으면 그대로.
+static bool hyundai_can_oplong_main_enabled(void) {
+  return safety_setup.hyundai_longitudinal &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_HYUNDAI_CAN_MAIN_STEER) != 0U);
+}
+
+// a setting that starts the MAIN on: always-on steering or the automatic cruise
+static bool hyundai_can_oplong_setting_on(void) {
+  const uint32_t setting_flags = ALT_EXP_ALWAYS_ON_LATERAL | ALT_EXP_PEDAL_RESUME;
+  return hyundai_can_oplong_main_enabled() && ((((uint32_t)safety_setup.alternative_experience) & setting_flags) != 0U);
+}
+
+static bool hyundai_can_pedal_resume_enabled(void) {
+  return hyundai_can_oplong_main_enabled() &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_PEDAL_RESUME) != 0U);
+}
+
+// hyundai_canfd_pedal_resume: a driver pedal moment re-allows controls with cruise available (TCS13 ACCEnable 0), no CANCEL since
+// the last SET or RES, the brake released and the MAIN on
+static void hyundai_can_pedal_resume(const bool pedal_edge) {
+  if (pedal_edge && safety.acc_main_on && !safety.hyundai_pedal_resume_blocked && !safety.brake_pressed &&
+      !safety.hyundai_driver_main_off) {
+    enter_controls();
+  }
+}
+
+// the cluster CLU11 frame: the driver MAIN toggle, nothing allowed while the MAIN is off, and the pedal resume CANCEL block
+static void hyundai_can_oplong_main_buttons(const bool main_button, const uint8_t cruise_button, const uint8_t cruise_button_prev) {
+  if (main_button && !safety.hyundai_main_button_prev) {
+    safety.hyundai_driver_main_off = safety.heartbeat_engaged || !safety.hyundai_driver_main_off;
+    safety.lateral_engaged = !safety.hyundai_driver_main_off;
+  }
+  safety.hyundai_main_button_prev = main_button;
+  if (safety.hyundai_driver_main_off) {
+    exit_controls();
+    safety.lateral_engaged = false;
+  }
+  if (hyundai_can_pedal_resume_enabled()) {
+    if (cruise_button == HYUNDAI_BTN_CANCEL) {
+      safety.hyundai_pedal_resume_blocked = true;
+    } else if ((cruise_button != cruise_button_prev) &&
+               ((cruise_button_prev == HYUNDAI_BTN_SET) || (cruise_button_prev == HYUNDAI_BTN_RESUME))) {
+      safety.hyundai_pedal_resume_blocked = false;
+    } else {
+    }
+  }
+}
+
 static void hyundai_rx_hook(const CANPacket_t *msg) {
   // SCC12 is on bus 2 for camera-based SCC cars, bus 0 on all others
   if (!safety_setup.hyundai_longitudinal && msg_matches(msg, 0x421U, safety_setup.hyundai_camera_scc ? 2U : 0U)) {
@@ -256,6 +318,7 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
   if (msg_matches(msg, 0x4F1U, 0U)) {
     uint8_t cruise_button = msg->data[0] & 0x7U;
     bool main_button = GET_BIT(msg, 3U);
+    const uint8_t cruise_button_prev = safety.cruise_button_prev;  // KOVA kova_canmain2_1210: before the check below updates it
     hyundai_common_cruise_buttons_check(cruise_button, main_button);
     // KOVA kova_canmain_1209: the cluster MAIN press (the driver: our copies are not received) and the idle cluster frame
     // KOVA kova_canmain_1209: 계기판 MAIN 누름(운전자)·버튼 없는 계기판 장
@@ -264,6 +327,11 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
       safety.hyundai_can_driver_main_ts = safety_ts;
     }
     safety.hyundai_can_cluster_idle = (cruise_button == 0U) && !main_button;
+    // KOVA kova_canmain2_1210: the openpilot MAIN of openpilot longitudinal CAN (nothing allowed while it is off, decision 1 A)
+    // KOVA kova_canmain2_1210: openpilot 종방향 CAN MAIN 토글·꺼짐이면 허락 0(①A)·CANCEL 페달 막힘
+    if (hyundai_can_oplong_main_enabled()) {
+      hyundai_can_oplong_main_buttons(main_button, cruise_button, cruise_button_prev);
+    }
   }
 
   // gas press, different for EV, hybrid, and ICE models
@@ -288,6 +356,15 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, 0x394U, 0U)) {
     safety.brake_pressed = ((msg->data[5] >> 5U) & 0x3U) == 0x2U;
+    // KOVA kova_canmain2_1210: ALT_EXP_PEDAL_RESUME on openpilot longitudinal CAN, the CAN FD form: TCS13 ACCEnable 0 (byte 5
+    // bits 3-4) is cruise available, the brake release a pedal moment. KOVA kova_canmain2_1210: ACCEnable 0 = 크루즈 가능, 브레이크 뗌
+    if (hyundai_can_pedal_resume_enabled()) {
+      safety.acc_main_on = ((msg->data[5] >> 3U) & 0x3U) == 0U;
+      if (!safety.acc_main_on) {
+        exit_controls();
+      }
+      hyundai_can_pedal_resume(safety.brake_pressed_prev && !safety.brake_pressed);
+    }
   }
 
   // KOVA kova_canmain_1209: the accelerator moment of our MAIN and SET copies (hyundai_can_auto_cruise_press)
@@ -295,6 +372,22 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
   if (safety.gas_pressed) {
     safety.hyundai_gas_seen = true;
     safety.hyundai_gas_ts = safety_ts;
+  }
+
+  // KOVA kova_canmain2_1210: openpilot longitudinal CAN, the accelerator moment of this platform's gas frame: always-on lateral
+  // after the host MAIN (a setting flag, the MAIN on) and the pedal resume (ALT_EXP_PEDAL_RESUME, the CAN FD form)
+  // KOVA kova_canmain2_1210: 가속 페달 때 — 콤마 MAIN 뒤 조향 허락(설정 비트·MAIN 켜짐), 2048 이면 페달 허락(누름·뗌·밟고 있음)
+  // (the press or release: gas_pressed changes only in this platform's gas frame, gas_pressed_prev is the value before this frame;
+  // the held accelerator re-allows in the gas frames of these cars, bus 0 0x371, 0x91 or 0x260, like CAN FD in its gas frames)
+  if (hyundai_can_oplong_main_enabled()) {
+    const bool gas_edge = safety.gas_pressed_prev != safety.gas_pressed;
+    if (gas_edge && !safety.hyundai_driver_main_off && hyundai_can_oplong_setting_on()) {
+      safety.lateral_engaged = true;
+    }
+    const bool gas_frame = (msg->bus == 0U) && ((msg->addr == 0x371U) || (msg->addr == 0x91U) || (msg->addr == 0x260U));
+    if (gas_frame && hyundai_can_pedal_resume_enabled()) {
+      hyundai_can_pedal_resume(gas_edge || safety.gas_pressed);
+    }
   }
 }
 
@@ -314,6 +407,17 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     if ((CR_VSM_DecCmd != 0U) || FCA_CmdAct || CF_VSM_DecCmdAct) {
       tx = false;
     }
+  }
+
+  // KOVA kova_canmain2_1210: the host SCC11 MainMode_ACC (byte 0 bit 0) of openpilot longitudinal CAN: its MAIN turning on without
+  // a driver press (in Park) is followed only standing still; the frame itself is not refused
+  // KOVA kova_canmain2_1210: 콤마 SCC11 MAIN 0→1(운전자 누름 없이) = 서 있을 때만 따름, 장은 거절 0
+  if ((msg->addr == 0x420U) && hyundai_can_oplong_main_enabled()) {
+    const bool host_main = GET_BIT(msg, 0U);
+    if (host_main && !safety.hyundai_scc_main_on && safety.hyundai_driver_main_off && !safety.vehicle_moving) {
+      safety.hyundai_driver_main_off = false;
+    }
+    safety.hyundai_scc_main_on = host_main;
   }
 
   // ACCEL: safety check
@@ -447,6 +551,11 @@ static safety_config hyundai_init(uint16_t param) {
     } else {
       SET_RX_CHECKS(hyundai_rx_checks, ret);
     }
+  }
+  // KOVA kova_canmain2_1210: the openpilot MAIN of openpilot longitudinal CAN starts on only with a setting flag (the host the same)
+  // KOVA kova_canmain2_1210: MAIN 시작 = 설정 비트(1024·2048) 있을 때만 켜짐(콤마와 같음)
+  if (hyundai_can_oplong_main_enabled()) {
+    safety.hyundai_driver_main_off = !hyundai_can_oplong_setting_on();
   }
   return ret;
 }

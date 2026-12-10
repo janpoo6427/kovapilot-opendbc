@@ -125,11 +125,16 @@ def create_lfahda_mfc(packer, enabled):
   return packer.make_can_msg("LFAHDA_MFC", 0, values)
 
 
-def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, set_speed, stopping, long_override, use_fca, CP):
+# KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+# main_on is the openpilot MAIN of openpilot longitudinal CAN (can_oplong_main.py) for SCC11 MainMode_ACC (the cluster cruise
+# display); 1 without it as before.
+# KOVA kova_canmain2_1210: SCC11 MainMode_ACC = MAIN 상태(main_on, 기본 1 = 지금과 같음).
+def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, set_speed, stopping, long_override, use_fca, CP,
+                        main_on=True):
   commands = []
 
   scc11_values = {
-    "MainMode_ACC": 1,
+    "MainMode_ACC": 1 if main_on else 0,  # KOVA kova_canmain2_1210: the openpilot MAIN (1 as before without it)
     "TauGapSet": hud_control.leadDistanceBars,
     "VSetDis": set_speed if enabled else 0,
     "AliveCounterACC": idx % 0x10,

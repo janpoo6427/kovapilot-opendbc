@@ -372,6 +372,11 @@ void safety_alternative_experience(int alt_exp);
 // bits (64+). Off: as before.
 // KOVA kova_canmain_1209: CAN 차 MAIN = 조향 스위치. 운전자 MAIN·LFA 뒤 레이더 MAIN 켜짐 = 항시 조향 운전자 켬, 콤마 MAIN 뒤는 설정 비트일 때만,
 // MAIN 꺼짐 = 끔, 콤마 MAIN·SET 사본은 CAN FD 자동 크루즈 꼴. 끔 = 지금 그대로.
+// KOVA kova_canmain2_1210 (janpoo 12/10 09:29, 09:42 승인 ①A·②A): with openpilot longitudinal too - panda keeps the host's
+// openpilot MAIN (starts on only with ALT_EXP_ALWAYS_ON_LATERAL or ALT_EXP_PEDAL_RESUME, the driver MAIN press toggles it, the host
+// turning it on again only standing still), nothing is allowed while it is off, the driver MAIN on and, with a setting flag, the
+// accelerator moment engage always-on lateral, ALT_EXP_PEDAL_RESUME the pedals like CAN FD (safety/modes/hyundai.h).
+// KOVA kova_canmain2_1210: openpilot 종방향 CAN 도 — 판다가 콤마 MAIN 상태를 같이 듦(새 비트·새 칸 0).
 #define ALT_EXP_HYUNDAI_CAN_MAIN_STEER 32U
 
 typedef enum {
@@ -486,6 +491,9 @@ typedef struct {
   uint32_t hyundai_hda_press_start_ts; // first accepted copy of the current press
   uint8_t hyundai_hda_press_copies;    // copies accepted in the current press
   uint8_t hyundai_hda_press_button;    // button byte (0x08 MAIN or 0x80 LFA) of the current press
+  // KOVA kova_canmain2_1210: in the Hyundai CAN mode with openpilot longitudinal and ALT_EXP_HYUNDAI_CAN_MAIN_STEER these also hold
+  // the host SCC11 MainMode_ACC (hyundai_scc_main_on), the openpilot MAIN off, the last CLU11 MAIN bit and acc_main_on TCS13
+  // ACCEnable 0 (one mode runs at a time). KOVA kova_canmain2_1210: CAN openpilot 종방향에서 같은 칸을 다시 씀(새 칸 0).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)

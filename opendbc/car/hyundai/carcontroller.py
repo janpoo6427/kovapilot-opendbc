@@ -16,6 +16,7 @@ from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
 from opendbc.car.hyundai.can_main_steer import (CanStockAutoCruise, can_auto_main_enabled, can_main_steer_enabled,  # KOVA kova_canmain_1209
                                                create_clu11_press)
+from opendbc.car.hyundai.can_oplong_main import can_oplong_main_enabled  # KOVA kova_canmain2_1210
 from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, create_button_copy, create_stock_hda_button,
                                                 next_button_counter, stock_hda_sync_enabled)
 from opendbc.car.hyundai.stock_hda_sync import ADRV_1EA_ADDR, ADRV_1EA_LEN  # KOVA kova_stockinfo_1209: the camera 0x1EA for the restart
@@ -648,6 +649,10 @@ class CarController(CarControllerBase):
       self.always_on_lateral = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
       self.always_on_lateral_lfa_only = bool(getattr(self.CP, "kovaAlwaysOnLateralLfaOnly", False))  # KOVA kova_lfabtn_1208
       self.can_main_steer = can_main_steer_enabled(self.CP)  # KOVA kova_canmain_1209
+      # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+      # openpilot longitudinal CAN with the flag too (the cluster LKAS display follows always-on lateral).
+      # KOVA kova_canmain2_1210: openpilot 종방향 CAN 도.
+      self.can_main_steer = self.can_main_steer or can_oplong_main_enabled(self.CP)
     actuators = CC.actuators
     hud_control = CC.hudControl
     self.read_flags()
@@ -823,9 +828,14 @@ class CarController(CarControllerBase):
       # TODO: unclear if this is needed
       jerk = 3.0 if actuators.longControlState == LongCtrlState.pid else 1.0
       use_fca = self.CP.flags & HyundaiFlags.USE_FCA.value
+      # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+      # SCC11 MainMode_ACC is the openpilot MAIN of openpilot longitudinal CAN (carstate can_oplong_main), 1 without it as before.
+      # KOVA kova_canmain2_1210: SCC11 MainMode_ACC = MAIN 상태(비트 없으면 1 그대로), 다른 SCC 칸 그대로.
+      oplong_main = getattr(CS, "can_oplong_main", None)
+      main_on = True if oplong_main is None else oplong_main.on
       can_sends.extend(hyundaican.create_acc_commands(self.packer, CC.enabled, accel, jerk, int(self.frame / 2),
                                                       hud_control, set_speed_in_units, stopping,
-                                                      CC.cruiseControl.override, use_fca, self.CP))
+                                                      CC.cruiseControl.override, use_fca, self.CP, main_on=main_on))
 
     # 20 Hz LFA MFA message
     if self.frame % 5 == 0 and self.CP.flags & HyundaiFlags.SEND_LFA.value:

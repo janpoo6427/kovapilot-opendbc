@@ -33,4 +33,6 @@ class ALTERNATIVE_EXPERIENCE:
   # only with ALWAYS_ON_LATERAL or STOCK_AUTO_CRUISE, ends it when the MAIN turns off, and takes our MAIN and SET press copies (CLU11)
   # like the CAN FD stock automatic cruise; 32 = the highest free bit below the kova bits (64+), 1, 2 and 4 stay free.
   # KOVA kova_canmain_1209: CAN 차 MAIN = 조향 스위치(지원 차면 늘 켬, 설정 없음). 32 = kova 비트(64 위) 바로 아래 빈 자리(1·2·4 는 남김).
+  # KOVA kova_canmain2_1210 (janpoo 12/10 09:29, 09:42 승인 ①A·②A): openpilot longitudinal CAN too (car/hyundai/can_oplong_main.py)
+  # KOVA kova_canmain2_1210: openpilot 종방향 CAN 도(같은 비트).
   HYUNDAI_CAN_MAIN_STEER = 32

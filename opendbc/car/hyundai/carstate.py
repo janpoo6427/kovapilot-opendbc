@@ -5,6 +5,7 @@ import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.hyundai.can_oplong_main import CanOplongMain, can_oplong_main_enabled  # KOVA kova_canmain2_1210
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.radar_scc_moved import RadarSignalWatch, radar_scc_moved
 from opendbc.car.hyundai.spas_blinker import SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR, SpasStock, stalk_state
@@ -95,6 +96,11 @@ class CarState(CarStateBase):
     self.cruise_info = {}
     # KOVA: the driver turned the cruise MAIN off (driver_main_off_supported): cruise unavailable until the next MAIN press
     self.driver_main_off = False
+    # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+    # the openpilot MAIN of openpilot longitudinal CAN with HYUNDAI_CAN_MAIN_STEER (can_oplong_main.py), made at the first frame
+    # (card sets the flag after the interface is made). KOVA kova_canmain2_1210: openpilot 종방향 CAN MAIN 상태(첫 장에서 만듦).
+    self.can_oplong_main = None
+    self.can_oplong_main_checked = False
     self.lfa_alt = {}
     self.mdps = {}
     # KOVA kova_mdpsrel_1130: MDPS angle control fault (MDPS_ADAS_AciFltSig_Lv2) and state (MDPS_ADASAciActvSta_Lv2),
@@ -353,6 +359,17 @@ class CarState(CarStateBase):
     if ret.vEgo > (self.CP.minSteerSpeed + 4.):
       self.low_speed_alert = False
     ret.lowSpeedAlert = self.low_speed_alert
+
+    # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
+    # on openpilot longitudinal CAN with HYUNDAI_CAN_MAIN_STEER cruiseState.available is the openpilot MAIN (a driver MAIN press
+    # toggles it, the settings start it and turn it on again in Park); TCS13 ACCEnable stays accFaulted. Without the flag: as before.
+    # KOVA kova_canmain2_1210: openpilot 종방향 CAN(비트 32) cruiseState.available = MAIN 상태, ACCEnable 은 accFaulted 그대로.
+    if not self.can_oplong_main_checked:
+      self.can_oplong_main_checked = True
+      if can_oplong_main_enabled(self.CP):
+        self.can_oplong_main = CanOplongMain(self.CP)
+    if self.can_oplong_main is not None:
+      ret.cruiseState.available = self.can_oplong_main.update(ret)
 
     return ret
 
