@@ -255,7 +255,8 @@ class TestTeslaGen2CarState(unittest.TestCase):
     self.assertNotIn(0x293, self.parsers[Bus.ap_party].addresses)  # DAS_settings is read on the party bus
     assert 0x293 in self.parsers[Bus.party].addresses
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): + 0x3A1 driver buckle (운전석 버클 더함)
-    self.assertEqual(self.parsers[Bus.adas].addresses, {0x102, 0x103, 0x3F5, 0x3A1})
+    # KOVA kova_tesladm_1210 (janpoo 12/10 20:25:16 'A'): + 0x3C2 right scroll wheel press, no timeout check (오른쪽 휠 누름 더함)
+    self.assertEqual(self.parsers[Bus.adas].addresses, {0x102, 0x103, 0x3F5, 0x3A1, 0x3C2})
     self.assertFalse(ret.doorOpen)
     self.assertTrue(ret.leftBlindspot)
     self.assertFalse(ret.rightBlindspot)

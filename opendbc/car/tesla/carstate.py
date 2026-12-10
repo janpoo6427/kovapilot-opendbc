@@ -9,6 +9,10 @@ from opendbc.car.tesla.values import (DBC, CANBUS, CAR, DI_SPEED_SNA_KPH, DOOR_L
 from opendbc.car.tesla.values import GEN2_BUCKLE_PAGE0_TIMEOUT_NS, GEN2_STEER_DISENGAGE_TORQUE  # KOVA kova_teslasteer_1210
 from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
 from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
+from opendbc.car.tesla.values import GEN2_SWC_PAGE1_TIMEOUT_NS  # KOVA kova_tesladm_1210
+
+ButtonType = structs.CarState.ButtonEvent.Type  # KOVA kova_tesladm_1210
+GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
 
 
 class VehicleBusParser(CANParser):
@@ -25,6 +29,10 @@ class VehicleBusParser(CANParser):
   # KOVA kova_teslasteer_1210: opendbc.can.dbc 는 파티 DBC 에만 카운터·체크섬 검사 → 0x3A1(운전석 버클)에도 같은 테슬라 검사를 붙임
   # KOVA kova_teslasteer_1210: (틀린 장은 안 쓰고, 카운터 틀림이 이어지면 버스 1 무효). 다른 버스 1 장은 그대로 검사 없음
   CHECKED_ADDRS = (0x3A1,)
+  # KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): 0x3C2 VCLEFT_switchStatus (the right scroll wheel press on
+  # page 1) is read without a timeout check (ignore_alive): it never makes bus 1 not valid, a gap reads as not pressed in CarState
+  # KOVA kova_tesladm_1210: 0x3C2(page 1 = 오른쪽 휠 누름)는 시간 검사 없이 읽음 — 버스 1 유효(문·깜빡이·벨트)에 안 듦, 끊기면 CarState 가 '안 누름'
+  UNTIMED_MESSAGES = ("VCLEFT_switchStatus",)
 
   def __init__(self, dbc_name, messages, bus):
     super().__init__(dbc_name, messages, bus)
@@ -33,6 +41,10 @@ class VehicleBusParser(CANParser):
       if msg is not None:
         for sig in msg.sigs.values():
           tesla_setup_signal(sig, dbc_name, 0)
+    for name in self.UNTIMED_MESSAGES:  # KOVA kova_tesladm_1210: 그 DBC 에 있을 때만(버스 1 vehicle DBC), 주기 NaN = ignore_alive
+      msg = self.dbc.name_to_msg.get(name)
+      if msg is not None and msg.address not in self.addresses:
+        self._add_message(name, float("nan"))
 
   @property
   def can_valid(self) -> bool:
@@ -81,6 +93,13 @@ class CarState(CarStateBase):
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 'the car's Autosteer setting was on during this stock cruise' (set in update)
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 '메뉴 켰던 TACC'(update 에서 셈), 처음 거짓
     self.gen2_autosteer_cruise = False
+    # KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): Gen2 right scroll wheel press as the cancel button in Park
+    # (gen2_park_cancel_events): the last fresh page 1 value and its time, armed = released in Park since, held = a press reported
+    # KOVA kova_tesladm_1210: Gen2 오른쪽 휠 누름 = P 에서 취소 단추 — 마지막 page 1 값·시각, armed = P 에서 뗀 뒤, held = 누름을 넘김
+    self.gen2_swc_right_pressed = False
+    self.gen2_swc_page1_nanos = 0
+    self.gen2_park_cancel_armed = False
+    self.gen2_park_cancel_held = False
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
@@ -90,6 +109,42 @@ class CarState(CarStateBase):
       self.autopark = False
     self.autopark_prev = autopark_now
     self.cruise_enabled_prev = cruise_enabled
+
+  def gen2_park_cancel_events(self, cp_vehicle, ret: structs.CarState) -> list[structs.CarState.ButtonEvent]:
+    """KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): the right scroll wheel press (0x3C2 page 1
+    VCLEFT_swcRightPressed, 2 = pressed; 1 not pressed, SNA 0 and FAULT 3 read not pressed) as cancel button events, only in
+    Park at standstill: the existing parked three-cancel driver monitoring gesture (dmonitoringd) reads them as on Hyundai.
+    Every page 1 frame of this update in order (pages 0 and 2 change nothing, no page 1 frame keeps the last value, none for
+    GEN2_SWC_PAGE1_TIMEOUT_NS reads not pressed). Outside Park neither press nor release (a press held into Drive is not
+    released there); a press held when Park starts counts only after a release in Park.
+    KOVA kova_tesladm_1210: P·정지에서만 오른쪽 휠 누름 → cancel 누름·뗌(이 갱신의 page 1 장마다 차례로, page 0·2 는 바뀜 0, 없으면 앞 값,
+    0.5 s 넘게 없으면 '안 누름'). P 밖은 누름·뗌 0, P 로 들어올 때 누른 채면 뗀 뒤 새 누름부터."""
+    frames = cp_vehicle.vl_all["VCLEFT_switchStatus"]
+    samples = [(right == 2, True) for page, right in zip(frames["VCLEFT_switchStatusIndex"], frames["VCLEFT_swcRightPressed"], strict=True)
+               if page == 1]
+    if samples:
+      self.gen2_swc_right_pressed = samples[-1][0]
+      self.gen2_swc_page1_nanos = cp_vehicle.ts_nanos["VCLEFT_switchStatus"]["VCLEFT_switchStatusIndex"]
+    page1_age = cp_vehicle.last_update_nanos - self.gen2_swc_page1_nanos
+    if self.gen2_swc_page1_nanos == 0 or page1_age > GEN2_SWC_PAGE1_TIMEOUT_NS:
+      self.gen2_swc_right_pressed = False
+      samples = [(False, False)]  # not pressed, and no release seen (does not arm)
+    elif not samples:
+      samples = [(self.gen2_swc_right_pressed, True)]
+    in_park = ret.gearShifter == GearShifter.park and ret.standstill
+    events: list[structs.CarState.ButtonEvent] = []
+    for pressed, seen in samples:
+      if not in_park:
+        self.gen2_park_cancel_armed = self.gen2_park_cancel_held = False
+      elif not pressed:
+        if self.gen2_park_cancel_held:
+          events.append(structs.CarState.ButtonEvent(pressed=False, type=ButtonType.cancel))
+        self.gen2_park_cancel_held = False
+        self.gen2_park_cancel_armed = seen
+      elif self.gen2_park_cancel_armed and not self.gen2_park_cancel_held:
+        events.append(structs.CarState.ButtonEvent(pressed=True, type=ButtonType.cancel))
+        self.gen2_park_cancel_held = True
+    return events
 
   def update(self, can_parsers) -> structs.CarState:
     cp_party = can_parsers[Bus.party]
@@ -265,6 +320,11 @@ class CarState(CarStateBase):
       ret.cruiseState.enabled = False
 
     # Buttons # ToDo: add Gap adjust button
+    # KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): on the Gen2 layout with vehicle CAN (bus 1) the right
+    # scroll wheel press is the cancel button in Park (gen2_park_cancel_events); other Teslas send no button events as before
+    # KOVA kova_tesladm_1210: Gen2·버스 1 차만 P 에서 오른쪽 휠 누름 = 취소 단추(다른 테슬라는 그대로 단추 이벤트 0)
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT and kova_flags(self.CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
+      ret.buttonEvents = self.gen2_park_cancel_events(can_parsers[Bus.adas], ret)
 
     # Messages needed by carcontroller
     self.das_control = copy.copy(cp_ap_party.vl["DAS_control"])
