@@ -308,9 +308,13 @@ class CarState(CarStateBase):
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): the setting is on in any update of that cruise, false when it ends
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 '메뉴 켰던 TACC' — 위 TACC(cruise_enabled ∧ 자동주차 아님) 동안 메뉴 켬이
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): 한 장이라도 있으면 참, 그 TACC 가 끝나면(위 값 거짓) 거짓
-    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
+    # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B', 22:56:09 ④): with openpilot longitudinal this wait is not used: a TACC driven with the
+    # car's Autosteer setting on keeps its real state here and carcontroller cancels it (ACC_CANCEL)
+    # KOVA kova_teslalongimpl_1210: 콤마 종방향 켬이면 이 기다림 안 씀 — 순정 오토스티어로 달리는 TACC 도 상태 그대로, carcontroller 가 그 TACC 를 끔
+    gen2_wait = bool(kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT) and not self.CP.openpilotLongitudinalControl
+    if gen2_wait:
       self.gen2_autosteer_cruise = ret.cruiseState.enabled and (self.gen2_autosteer_cruise or ret.invalidLkasSetting)
-    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT and ret.invalidLkasSetting:
+    if gen2_wait and ret.invalidLkasSetting:
       ret.cruiseState.enabled = False
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): with the setting turned off again the stock cruise still reads as not engaged
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): until it ends (openpilot does not engage, does not cancel, no chime); TACC off and on again engages

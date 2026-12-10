@@ -98,12 +98,16 @@ class TestHW45DashcamUnlock(unittest.TestCase):
       with self.subTest(alpha_long=alpha_long):
         CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint(), alpha_long)
         self.assertFalse(CP.dashcamOnly)
-        self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT)])
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned GEN2_LAYOUT -> + LONG_CONTROL with alpha_long (켬 = 4+1)
+        self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
+                         [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))])
         self.assertEqual(CP.kovaFlags, TeslaKovaFlags.PASSIVE_ONLY | TeslaKovaFlags.GEN2_LAYOUT | TeslaKovaFlags.GEN2_VEHICLE_BUS)
         self.assertEqual(CP.steerRatio, HW45_GEN2_STEER_RATIO)
         self.assertEqual(HW45_GEN2_STEER_RATIO, 14.0)
-        self.assertFalse(CP.openpilotLongitudinalControl)
-        self.assertFalse(CP.alphaLongitudinalAvailable)
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned False -> alpha_long (설정 켬 = 콤마 종방향)
+        self.assertEqual(CP.openpilotLongitudinalControl, alpha_long)
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned False -> True (종방향 칸 보임)
+        self.assertTrue(CP.alphaLongitudinalAvailable)
         self.assertTrue(CP.radarUnavailable)
         self.assertTrue(CP.pcmCruise)
 
