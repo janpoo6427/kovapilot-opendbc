@@ -15,7 +15,8 @@ from opendbc.car.tesla.carcontroller import get_gen2_safety_CP, get_safety_CP
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.tests.test_gen2_layout import CLOSED_DOORS, CanHarness, gen1_fingerprint, gen2_fingerprint, get_params, merge
 from opendbc.car.tesla.values import (CANBUS, CAR, GEN2_BUCKLE_PAGE0_TIMEOUT_NS, GEN2_REQUIRED_MSGS, HW45_GEN2_STEER_RATIO,
-                                      CarControllerParams, TeslaFlags, TeslaSafetyFlags)
+                                      CarControllerParams, TeslaSafetyFlags)
+from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.vehicle_model import VehicleModel
 
 SafetyModel = CarParams.SafetyModel
@@ -98,7 +99,7 @@ class TestHW45DashcamUnlock(unittest.TestCase):
         CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint(), alpha_long)
         self.assertFalse(CP.dashcamOnly)
         self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT)])
-        self.assertEqual(CP.flags, TeslaFlags.PASSIVE_ONLY | TeslaFlags.GEN2_LAYOUT | TeslaFlags.GEN2_VEHICLE_BUS)
+        self.assertEqual(CP.kovaFlags, TeslaKovaFlags.PASSIVE_ONLY | TeslaKovaFlags.GEN2_LAYOUT | TeslaKovaFlags.GEN2_VEHICLE_BUS)
         self.assertEqual(CP.steerRatio, HW45_GEN2_STEER_RATIO)
         self.assertEqual(HW45_GEN2_STEER_RATIO, 14.0)
         self.assertFalse(CP.openpilotLongitudinalControl)
@@ -128,7 +129,7 @@ class TestHW45DashcamUnlock(unittest.TestCase):
       del fingerprint[CANBUS.vehicle][addr]
     CP = get_params(CAR.TESLA_MODEL_Y_HW45, fingerprint)
     self.assertTrue(CP.dashcamOnly)
-    self.assertFalse(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS)
+    self.assertFalse(CP.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS)
     self.assertEqual([c.safetyModel for c in CP.safetyConfigs], [SafetyModel.noOutput])
 
   def test_other_tesla_unchanged(self):

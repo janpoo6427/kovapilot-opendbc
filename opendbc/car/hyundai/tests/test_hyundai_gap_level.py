@@ -11,6 +11,7 @@ from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.tests.test_hyundai_blindspot import STEP_NS, ioniq9
 from opendbc.car.hyundai.tests.test_hyundai_cluster_speed import ioniq9_long
 from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 
 def run(CI, packer, bus, distance, frames=3):
@@ -27,7 +28,7 @@ class TestCruiseGapLevel(unittest.TestCase):
     for level in (0, 1, 2, 3, 4):
       CP, CI, packer = ioniq9_long()
       self.assertTrue(CP.openpilotLongitudinalControl)
-      self.assertTrue(CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+      self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
       CS = run(CI, packer, CanBus(CP).CAM, level)
       self.assertEqual(CS.pcmCruiseGap, level)
 
@@ -50,7 +51,7 @@ class TestCruiseGapLevel(unittest.TestCase):
     fingerprint = gen_empty_fingerprint()
     CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_5, fingerprint, [], True, False, False)
     self.assertTrue(CP.flags & HyundaiFlags.CANFD)
-    if not CP.openpilotLongitudinalControl or CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE:
+    if not CP.openpilotLongitudinalControl or CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE:
       self.skipTest("fixture is not openpilot longitudinal without the stock frame template")
     CI = CarInterface(CP)
     packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])

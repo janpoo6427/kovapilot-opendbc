@@ -14,6 +14,7 @@ from opendbc.car.hyundai.tests import test_stock_hda_sync as tsh
 from opendbc.car.hyundai.values import CAR, DBC
 from opendbc.car.structs import CarControl, CarState
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
+from opendbc.car.kova_flags import KovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 AOL = ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL
 SYNC = ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC
@@ -31,7 +32,7 @@ def _drive(long, alt, lfa_only, engaged, phases):
   CP, alt, lfa_only = _cp(long, alt, lfa_only)
   controller = CarController(DBC[CP.carFingerprint], CP)
   CP.alternativeExperience = alt
-  CP.kovaAlwaysOnLateralLfaOnly = lfa_only
+  CP.kovaFlags = (CP.kovaFlags | KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY.value) if lfa_only else (CP.kovaFlags & ~KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY.value)
   out = CarState()
   out.vEgo = out.vEgoRaw = 20.0
   CS = SimpleNamespace(out=out, lfa_alt={}, mdps={"COUNTER": 0, "MDPS_ADASAciActvSta_Lv2": 1, "MDPS_ADAS_AciFltSig_Lv2": 0},
@@ -139,7 +140,7 @@ class TestLfaButtonCarController(unittest.TestCase):
 
   def test_carparams_field_default_off(self):
     CP, _, _ = _cp(False, 0, False)
-    self.assertFalse(CP.kovaAlwaysOnLateralLfaOnly)
+    self.assertFalse(CP.kovaFlags & KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY)
     self.assertFalse(CarControl().kovaAlwaysOnLateralEngaged)
     # Int16 alternativeExperience is not where the setting lives: a CarParams field the panda never sees
     self.assertNotIn("kovaAlwaysOnLateralLfaOnly", dir(ALTERNATIVE_EXPERIENCE))

@@ -24,7 +24,8 @@ from opendbc.car.hyundai.radar_interface import SCC_MAX_DIST, SCC_TRACK_ID, Rada
 from opendbc.car.hyundai.standstill_hold import HoldFrame
 from opendbc.car.hyundai.tests import test_hyundai
 from opendbc.car.hyundai.tests.test_hyundai_radar_group3 import Group3Feed, ioniq9_fingerprint, ioniq9_params, obj
-from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, DBC
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car import gen_empty_fingerprint
 
 DBC_PT = "hyundai_canfd_generated"
@@ -61,8 +62,8 @@ class SccFeed(Group3Feed):
 class TestSccRadarPoint(unittest.TestCase):
   def setUp(self):
     self.CP = ioniq9_params(ioniq9_fingerprint())
-    self.assertTrue(self.CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3)
-    self.assertTrue(self.CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.assertTrue(self.CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3)
+    self.assertTrue(self.CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
     self.feed = SccFeed(self.CP)
     self.feed.warm_up()
 
@@ -134,8 +135,8 @@ class TestSccRadarPoint(unittest.TestCase):
     for addr in range(0x400, 0x400 + 30):
       fingerprint[1][addr] = 24
     CP = CarInterface.get_params(CAR.KIA_EV6, fingerprint, [], False, False, False)
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3)
-    self.assertFalse(CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3)
+    self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
     RI = RadarInterface(CP)
     self.assertIsNone(RI.scc)
     self.assertIsNone(RI.rcp_scc)

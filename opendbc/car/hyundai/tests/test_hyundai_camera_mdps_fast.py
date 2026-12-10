@@ -3,7 +3,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
 from opendbc.car.hyundai.tests import test_hyundai
-from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 # KOVA kova_clusflash_1201: the camera MDPS mirror goes out as soon as card receives the stock MDPS frame
 # (CarController.fast_sends), not at the end of the step, so panda does not reject it as two stock frames late
@@ -94,7 +94,7 @@ class TestHyundaiCameraMdpsFast(unittest.TestCase):
 
   def test_other_steering_sends_nothing_early(self):
     self.controller.CP = self.controller.CP.copy() if hasattr(self.controller.CP, "copy") else self.controller.CP
-    self.controller.CP.flags &= ~HyundaiFlags.CANFD_ANGLE_STEERING.value
+    self.controller.CP.kovaFlags &= ~HyundaiKovaFlags.CANFD_ANGLE_STEERING.value
     self.assertEqual(self.controller.fast_sends([(1, [self._stock(1)])], self.CS), [])
 
 

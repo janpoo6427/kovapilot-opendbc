@@ -18,6 +18,7 @@ from opendbc.car.hyundai.carcontroller import ANGLE_FILTER_RC_BP, ANGLE_FILTER_R
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.tests import test_hyundai
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 EDGES = [0.0, -0.0, 1.0, -1.0, 0.5, 1e-300, -1e-300, math.inf, -math.inf, math.nan, 175.0, -175.0]
 
@@ -25,19 +26,24 @@ CS_FLAGS = {
   "flag_canfd": HyundaiFlags.CANFD,
   "flag_ev": HyundaiFlags.EV,
   "flag_ev_or_hybrid": HyundaiFlags.EV | HyundaiFlags.HYBRID,
-  "flag_angle_steering": HyundaiFlags.CANFD_ANGLE_STEERING,
   "flag_has_bsm": HyundaiFlags.HAS_BSM,
   "flag_canfd_camera_scc": HyundaiFlags.CANFD_CAMERA_SCC,
-  "flag_long_candidate": HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE,
   "flag_lka_steer_msg": HyundaiFlags.CANFD_LKA_STEER_MSG,
   "flag_lka_steer_msg_alt": HyundaiFlags.CANFD_LKA_STEER_MSG_ALT,
-  "flag_side_cells": HyundaiFlags.CANFD_SIDE_CELLS,
 }
 CC_FLAGS = {
   "flag_canfd": HyundaiFlags.CANFD,
-  "flag_angle_steering": HyundaiFlags.CANFD_ANGLE_STEERING,
   "flag_lka_steering": HyundaiFlags.CANFD_LKA_STEER_MSG,
-  "flag_long_candidate": HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE,
+}
+# KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
+CS_KOVA_FLAGS = {
+  "flag_angle_steering": HyundaiKovaFlags.CANFD_ANGLE_STEERING,
+  "flag_long_candidate": HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE,
+  "flag_side_cells": HyundaiKovaFlags.CANFD_SIDE_CELLS,
+}
+CC_KOVA_FLAGS = {
+  "flag_angle_steering": HyundaiKovaFlags.CANFD_ANGLE_STEERING,
+  "flag_long_candidate": HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE,
 }
 
 
@@ -84,12 +90,16 @@ class TestFlagsOnce(unittest.TestCase):
         self.assertEqual(getattr(CI.CS, name), bool(CP.flags & flag), (CP.carFingerprint, name))
       for name, flag in CC_FLAGS.items():
         self.assertEqual(getattr(CI.CC, name), bool(CP.flags & flag), (CP.carFingerprint, name))
+      for name, flag in CS_KOVA_FLAGS.items():
+        self.assertEqual(getattr(CI.CS, name), bool(CP.kovaFlags & flag), (CP.carFingerprint, name))
+      for name, flag in CC_KOVA_FLAGS.items():
+        self.assertEqual(getattr(CI.CC, name), bool(CP.kovaFlags & flag), (CP.carFingerprint, name))
 
   def test_flags_changed_after_the_interface_are_followed(self):
     CP = next(iter(self.car_params()))
     CI = CarInterface(CP)
     self.assertTrue(CI.CC.flag_angle_steering and CI.CS.flag_angle_steering)
-    CP.flags &= ~HyundaiFlags.CANFD_ANGLE_STEERING.value
+    CP.kovaFlags &= ~HyundaiKovaFlags.CANFD_ANGLE_STEERING.value
     CI.CC.read_flags()
     CI.CS.read_flags()
     self.assertFalse(CI.CC.flag_angle_steering)

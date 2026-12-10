@@ -15,7 +15,8 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.radar_interface import (GROUP3_DBC, GROUP3_MSG_COUNT, GROUP3_MSG_LEN, GROUP3_REAR_OFFSET,
                                                  GROUP3_START_ADDR, GROUP3_STARTUP_GRACE_S, RadarInterface)
-from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.hyundai.tests import test_hyundai
 
 CYCLE_NS = 50_000_000  # 20 Hz radar cycle
@@ -81,7 +82,7 @@ def obj(object_id, x, y=0.0, v=0.0, length=4.6):
 class TestGroup3Fingerprint(unittest.TestCase):
   def test_detected_only_with_every_slot_length_24_on_acan(self):
     CP = ioniq9_params(ioniq9_fingerprint())
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3)
     self.assertFalse(CP.radarUnavailable)
 
     base = ioniq9_fingerprint(group3=False)
@@ -93,7 +94,7 @@ class TestGroup3Fingerprint(unittest.TestCase):
                         ioniq9_fingerprint(bus=ecan),
                         ioniq9_fingerprint(bus=cam)):
       CP = ioniq9_params(fingerprint)
-      self.assertFalse(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3)
+      self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3)
       self.assertTrue(CP.radarUnavailable)
 
   def test_only_group3_meaning_changes(self):
@@ -102,7 +103,7 @@ class TestGroup3Fingerprint(unittest.TestCase):
     for alpha_long in (False, True):
       with_radar = ioniq9_params(ioniq9_fingerprint(), alpha_long)
       without = ioniq9_params(ioniq9_fingerprint(group3=False), alpha_long)
-      self.assertEqual(with_radar.flags & ~HyundaiFlags.CANFD_RADAR_GROUP3.value, without.flags)
+      self.assertEqual((with_radar.flags, with_radar.kovaFlags & ~HyundaiKovaFlags.CANFD_RADAR_GROUP3.value), (without.flags, without.kovaFlags))
       self.assertEqual([c.to_dict() for c in with_radar.safetyConfigs], [c.to_dict() for c in without.safetyConfigs])
       for field in ("alphaLongitudinalAvailable", "openpilotLongitudinalControl", "pcmCruise", "dashcamOnly",
                     "steerControlType", "longitudinalActuatorDelay", "radarDelay"):
@@ -113,7 +114,7 @@ class TestGroup3Fingerprint(unittest.TestCase):
     for addr in GROUP3_ADDRS:
       fingerprint[1][addr] = GROUP3_MSG_LEN
     CP = CarInterface.get_params(CAR.HYUNDAI_SONATA, fingerprint, [], False, False, False)
-    self.assertFalse(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3)
+    self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3)
     self.assertTrue(CP.radarUnavailable)
 
   def test_other_canfd_platform_follows_fingerprint(self):
@@ -123,7 +124,7 @@ class TestGroup3Fingerprint(unittest.TestCase):
         for addr in GROUP3_ADDRS:
           fingerprint[1][addr] = GROUP3_MSG_LEN
       CP = CarInterface.get_params(CAR.KIA_EV6, fingerprint, [], False, False, False)
-      self.assertEqual(bool(CP.flags & HyundaiFlags.CANFD_RADAR_GROUP3), group3)
+      self.assertEqual(bool(CP.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3), group3)
       self.assertEqual(CP.radarUnavailable, not group3)
 
   def test_no_group3_keeps_no_parser(self):

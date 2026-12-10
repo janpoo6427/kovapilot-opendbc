@@ -13,6 +13,7 @@ from opendbc.car.tesla.carstate import VehicleBusParser
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.values import (CANBUS, CAR, DI_SPEED_SNA_KPH, GEN2_DOOR_LATCHES, GEN2_REQUIRED_MSGS, TeslaFlags,
                                       TeslaSafetyFlags)
+from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 Ecu = CarParams.Ecu
 SafetyModel = CarParams.SafetyModel
@@ -59,7 +60,7 @@ def merge(*dicts):
 class TestTeslaGen2Layout(unittest.TestCase):
   def test_flag_values_are_unique(self):
     # Keep the existing KOVA values; new Gen2 flags must not reuse any of them
-    self.assertEqual(TeslaFlags.PASSIVE_ONLY, 8)
+    self.assertEqual(TeslaKovaFlags.PASSIVE_ONLY, 1)
     self.assertEqual(TeslaFlags.MISSING_DAS_SETTINGS, 4)
     values = [flag.value for flag in TeslaFlags]
     self.assertEqual(len(values), len(set(values)))
@@ -81,9 +82,9 @@ class TestTeslaGen2Layout(unittest.TestCase):
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
         CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint(), alpha_long)
-        self.assertTrue(CP.flags & TeslaFlags.PASSIVE_ONLY)
-        self.assertTrue(CP.flags & TeslaFlags.GEN2_LAYOUT)
-        self.assertTrue(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS)
+        self.assertTrue(CP.kovaFlags & TeslaKovaFlags.PASSIVE_ONLY)
+        self.assertTrue(CP.kovaFlags & TeslaKovaFlags.GEN2_LAYOUT)
+        self.assertTrue(CP.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS)
         # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): pinned dashcamOnly True -> False
         # KOVA kova_teslasteer_1210: 대시캠 풀림(참 → 거짓)
         self.assertFalse(CP.dashcamOnly)
@@ -115,8 +116,8 @@ class TestTeslaGen2Layout(unittest.TestCase):
         self.assertFalse(CP.alphaLongitudinalAvailable)
         self.assertEqual([c.safetyModel for c in CP.safetyConfigs], [SafetyModel.noOutput])
         gen2_layout = not add and (bus, addr) != (CANBUS.autopilot_party, 0x399)
-        self.assertEqual(bool(CP.flags & TeslaFlags.GEN2_LAYOUT), gen2_layout)
-        self.assertEqual(bool(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS), gen2_layout and (bus, addr) != (CANBUS.vehicle, 0x3F5))
+        self.assertEqual(bool(CP.kovaFlags & TeslaKovaFlags.GEN2_LAYOUT), gen2_layout)
+        self.assertEqual(bool(CP.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS), gen2_layout and (bus, addr) != (CANBUS.vehicle, 0x3F5))
 
   def test_doors_are_required_from_vehicle_bus(self):
     # doors are read from the latch messages on vehicle CAN, VehicleStatus (0x1E5) is not used
@@ -131,7 +132,7 @@ class TestTeslaGen2Layout(unittest.TestCase):
         with self.subTest(platform=platform, alpha_long=alpha_long):
           CP = get_params(platform, gen2_fingerprint(), alpha_long)
           self.assertTrue(CP.dashcamOnly)
-          self.assertFalse(CP.flags & (TeslaFlags.GEN2_LAYOUT | TeslaFlags.GEN2_VEHICLE_BUS))
+          self.assertFalse(CP.kovaFlags & (TeslaKovaFlags.GEN2_LAYOUT | TeslaKovaFlags.GEN2_VEHICLE_BUS))
           self.assertEqual(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.GEN2_LAYOUT, 0)
           self.assertNotIn(Bus.adas, CarInterface.CarState.get_can_parsers(CP))
 
@@ -145,10 +146,10 @@ class TestTeslaGen2Layout(unittest.TestCase):
   def test_gen2_only_on_hw45_among_passive_platforms(self):
     # A passive platform other than TESLA_MODEL_Y_HW45 keeps the plain receive-only configuration
     ret = CarInterface.get_std_params(CAR.TESLA_MODEL_Y)
-    ret.flags = int(TeslaFlags.PASSIVE_ONLY)
+    ret.kovaFlags = int(TeslaKovaFlags.PASSIVE_ONLY)
     CP = CarInterface._get_params(ret, CAR.TESLA_MODEL_Y, gen2_fingerprint(), [], False, False, False)
     self.assertTrue(CP.dashcamOnly)
-    self.assertEqual(CP.flags, TeslaFlags.PASSIVE_ONLY)
+    self.assertEqual(CP.kovaFlags, TeslaKovaFlags.PASSIVE_ONLY)
     self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.noOutput, 0)])
 
   def test_regular_platform_params_unchanged(self):
@@ -321,8 +322,8 @@ class TestTeslaGen2CarState(unittest.TestCase):
     for addr in GEN2_REQUIRED_MSGS[CANBUS.vehicle]:
       del fingerprint[CANBUS.vehicle][addr]
     CP = get_params(CAR.TESLA_MODEL_Y_HW45, fingerprint)
-    self.assertTrue(CP.flags & TeslaFlags.GEN2_LAYOUT)
-    self.assertFalse(CP.flags & TeslaFlags.GEN2_VEHICLE_BUS)
+    self.assertTrue(CP.kovaFlags & TeslaKovaFlags.GEN2_LAYOUT)
+    self.assertFalse(CP.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS)
     h = CanHarness(CP)
     self.assertNotIn(Bus.adas, h.parsers)
     ret = h.run(150)

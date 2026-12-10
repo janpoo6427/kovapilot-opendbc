@@ -15,7 +15,8 @@ from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.spas_blinker import (ADRV_CAM_FRESH_NS, BLINKER_LEFT, BLINKER_OFF, BLINKER_RIGHT, SPAS1_ADDR, SPAS2_ADDR,
                                               SpasStock, adrv_blinker_hold_enabled, adrv_hold_request, create_adrv_hold_copy)
 from opendbc.car.hyundai.tests import test_hyundai
-from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import CAR, DBC, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 SPAS = HyundaiSafetyFlags.CANFD_SPAS_BLINKER.value
 HOLD = HyundaiSafetyFlags.CANFD_ADRV_BLINK_HOLD.value
@@ -45,7 +46,7 @@ class TestAdrvHoldCar(unittest.TestCase):
   def setUp(self, flags=SPAS | HOLD, spas_car=True):
     self.controller, self.CS, self.CC = test_hyundai.TestHyundaiCanFDAngleCommand._angle_controller(60 / 3.6)
     CP = self.controller.CP
-    CP.kovaSpasBlinker = spas_car
+    CP.kovaFlags = (CP.kovaFlags | HyundaiKovaFlags.SPAS_BLINKER.value) if spas_car else (CP.kovaFlags & ~HyundaiKovaFlags.SPAS_BLINKER.value)
     CP.safetyConfigs[-1].safetyParam |= flags
     self.CAN = self.controller.CAN
     self.CS.spas_stock = _stock()
@@ -94,7 +95,7 @@ class TestAdrvHoldCar(unittest.TestCase):
       self.setUp(flags=flags, spas_car=spas_car)
       self.assertFalse(adrv_blinker_hold_enabled(self.controller.CP), (flags, spas_car))
     self.setUp()
-    self.controller.CP.flags &= ~int(HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.controller.CP.kovaFlags &= ~int(HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.assertFalse(adrv_blinker_hold_enabled(self.controller.CP))
 
   def test_request_follows_the_spas_request_of_a_driver_turn_signal(self):
@@ -180,7 +181,8 @@ class TestAdrvHoldCar(unittest.TestCase):
     for _ in range(int(ADRV_CAM_FRESH_NS // 10_000_000) + 2):
       blinker, copies, _ = self._step(left=True, hold=True, camera=False)
       self.assertEqual(copies, [])
-    self.assertEqual(blinker, 3)  # the lamp still comes on by SPAS
+    # KOVA kova_adrvonly2_1210 (proposed, janpoo 12/10 10:17 '가' 4): no SPAS while the camera frame is lost (the stock lamp as is)
+    self.assertIsNone(blinker)
     self.assertEqual(self.controller.adrv_hold_side, BLINKER_OFF)
 
   def test_flag_off_as_before(self):
@@ -219,15 +221,15 @@ class TestAdrvHoldCar(unittest.TestCase):
 
   def test_other_cars_no_copy(self):
     # without angle steering (CAN FD torque steering): fast_sends sends nothing, the flag is not taken
-    self.controller.CP.flags &= ~int(HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.controller.CP.kovaFlags &= ~int(HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.assertFalse(adrv_blinker_hold_enabled(self.controller.CP))
     packets = [(T0, [(0x1EA, adrv_1ea(1), self.CAN.CAM)])]
     self.assertEqual([s for s in self.controller.fast_sends(packets, self.CS) if s[0] == 0x1EA], [])
     # the CAN FD torque steering car of the old tests: its controller sends no ADRV_0x1ea copy either
     CP = CarInterface.get_params(CAR.KIA_EV6, test_hyundai.TestHyundaiFingerprint._ioniq9_fingerprint(), [], False, False, False)
-    CP.kovaSpasBlinker = True
+    CP.kovaFlags |= HyundaiKovaFlags.SPAS_BLINKER.value
     CP.safetyConfigs[-1].safetyParam |= SPAS | HOLD
-    if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+    if not CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
       self.assertFalse(adrv_blinker_hold_enabled(CP))
       controller = CarController(DBC[CP.carFingerprint], CP)
       self.assertEqual([s for s in controller.fast_sends(packets, self.CS) if s[0] == 0x1EA], [])

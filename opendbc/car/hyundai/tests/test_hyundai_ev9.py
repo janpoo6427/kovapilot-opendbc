@@ -23,6 +23,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import (CANFD_ANGLE_LONGITUDINAL_PROFILE, CANFD_ANGLE_STEERING_PROFILE, CAR, DBC,
                                         HyundaiFlags, HyundaiSafetyFlags)
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.interfaces import get_torque_params
 from opendbc.car.structs import CarParams
 from opendbc.car.tests.routes import non_tested_cars
@@ -174,8 +175,8 @@ class TestKiaEV9CarParams(unittest.TestCase):
               self.assertTrue(CP.dashcamOnly)
               self.assertEqual(safety(CP), [(CarParams.SafetyModel.noOutput, 0)])
               continue
-            self.assertTrue(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
-            self.assertTrue(CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+            self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
+            self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
             self.assertEqual(CP.steerControlType, CarParams.SteerControlType.angle)
             self.assertFalse(CP.dashcamOnly)
             self.assertEqual(safety(CP), [(CarParams.SafetyModel.hyundaiCanfd, 1037 if alpha_long else 1033)])
@@ -192,7 +193,7 @@ class TestKiaEV9CarParams(unittest.TestCase):
           with self.subTest(case=name, adas=len(car_fw) == 3, long=alpha_long):
             CP = get_params(CAR.KIA_EV9, fp, car_fw, alpha_long)
             ref = get_params(CAR.HYUNDAI_IONIQ_9, fp, car_fw, alpha_long)
-            self.assertFalse(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+            self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
             self.assertTrue(CP.dashcamOnly)
             self.assertFalse(ref.dashcamOnly)
             self.assertEqual(differing_fields(CP, ref), {"dashcamOnly"})

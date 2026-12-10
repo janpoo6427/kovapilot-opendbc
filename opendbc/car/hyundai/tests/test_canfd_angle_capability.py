@@ -6,6 +6,7 @@ from opendbc.car.structs import CarParams
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 # Messages a CAN-FD angle steering car sends (role, address, length), written out here so the
 # test states the expected capability independently of the profile in values.py.
@@ -34,8 +35,8 @@ def canfd_ev_platforms():
 
 class TestCanFDAngleCapability(unittest.TestCase):
   def assert_angle(self, CP, long_requested):
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
     self.assertEqual(CP.steerControlType, CarParams.SteerControlType.angle)
     self.assertFalse(CP.dashcamOnly)
     self.assertEqual(len(CP.safetyConfigs), 1)
@@ -75,14 +76,14 @@ class TestCanFDAngleCapability(unittest.TestCase):
     reference = {}
     for long_requested in (False, True):
       CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, angle_fingerprint(), [], long_requested, False, False)
-      reference[long_requested] = (CP.flags & (HyundaiFlags.CANFD_ANGLE_STEERING | HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE),
+      reference[long_requested] = (CP.kovaFlags & (HyundaiKovaFlags.CANFD_ANGLE_STEERING | HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE),
                                    CP.safetyConfigs[0].safetyParam & (ANGLE_SAFETY_BITS | HyundaiSafetyFlags.LONG),
                                    CP.openpilotLongitudinalControl, CP.alphaLongitudinalAvailable)
     for platform in canfd_ev_platforms():
       for long_requested in (False, True):
         with self.subTest(platform=platform, long=long_requested):
           CP = CarInterface.get_params(platform, angle_fingerprint(), [], long_requested, False, False)
-          got = (CP.flags & (HyundaiFlags.CANFD_ANGLE_STEERING | HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE),
+          got = (CP.kovaFlags & (HyundaiKovaFlags.CANFD_ANGLE_STEERING | HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE),
                  CP.safetyConfigs[0].safetyParam & (ANGLE_SAFETY_BITS | HyundaiSafetyFlags.LONG),
                  CP.openpilotLongitudinalControl, CP.alphaLongitudinalAvailable)
           self.assertEqual(got, reference[long_requested])
@@ -94,8 +95,8 @@ class TestCanFDAngleCapability(unittest.TestCase):
     for platform in canfd_ev_platforms():
       with self.subTest(platform=platform):
         CP = CarInterface.get_params(platform, angle_fingerprint(messages), [], True, False, False)
-        self.assertFalse(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
-        self.assertFalse(CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE)
+        self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
+        self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
         self.assertEqual(CP.steerControlType, CarParams.SteerControlType.torque)
         self.assertFalse(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ANGLE_STEERING)
 
@@ -106,7 +107,7 @@ class TestCanFDAngleCapability(unittest.TestCase):
     for platform in canfd_ev_platforms():
       with self.subTest(platform=platform):
         CP = CarInterface.get_params(platform, copy.deepcopy(fingerprint), [], False, False, False)
-        self.assertFalse(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+        self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
         self.assertFalse(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ANGLE_STEERING)
 
 

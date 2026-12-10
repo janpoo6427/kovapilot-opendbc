@@ -10,6 +10,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.tests.test_canfd_angle_capability import angle_fingerprint
 from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GearShifter = structs.CarState.GearShifter
@@ -585,7 +586,7 @@ class TestStockHdaSyncGate(unittest.TestCase):
         continue
       CP = CarInterface.get_params(platform, gen_empty_fingerprint(), [], True, False, False)
       CP.alternativeExperience = ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC
-      if not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      if not CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         self.assertFalse(hs.stock_hda_sync_enabled(CP), platform)
 
   def test_press_message(self):

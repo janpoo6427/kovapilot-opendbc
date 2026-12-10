@@ -13,7 +13,8 @@ from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.hyundaicanfd import ccnc_162_vibrate, create_ccnc_vibrate_copy, hkg_can_fd_checksum
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.tests import test_hyundai
-from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, DBC
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 FLAG = ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC
@@ -36,7 +37,7 @@ class TestLdwVibrateCopy(unittest.TestCase):
   def _enable(self, side_cells=True):
     self.controller.CP.alternativeExperience |= FLAG
     if side_cells:
-      self.controller.CP.flags |= int(HyundaiFlags.CANFD_SIDE_CELLS)
+      self.controller.CP.kovaFlags |= int(HyundaiKovaFlags.CANFD_SIDE_CELLS)
     self.controller.lane_departure_haptic = None
 
   def _update(self, left=False, right=False, left_blinker=False, right_blinker=False, now_nanos=10**9):
@@ -73,7 +74,7 @@ class TestLdwVibrateCopy(unittest.TestCase):
     self.assertFalse(self.controller.lane_departure_haptic_enabled())
     # the flag without the camera CCNC_0x162 on this car (no CANFD_SIDE_CELLS): nothing either
     self.controller.CP.alternativeExperience |= FLAG
-    self.controller.CP.flags &= ~int(HyundaiFlags.CANFD_SIDE_CELLS)
+    self.controller.CP.kovaFlags &= ~int(HyundaiKovaFlags.CANFD_SIDE_CELLS)
     self.controller.lane_departure_haptic = None
     self._update(True, True)
     self.assertFalse(self.controller.ldw_vibrate)
@@ -136,7 +137,7 @@ class TestLdwVibrateCopy(unittest.TestCase):
   def test_can_car_and_torque_steering_car_nothing(self):
     for name in (CAR.KIA_SORENTO, CAR.HYUNDAI_IONIQ_5):
       CP = CarInterface.get_params(name, gen_empty_fingerprint(), [], False, False, False)
-      self.assertFalse(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING, name)
+      self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING, name)
       outs = []
       for alt in (0, FLAG):
         CP.alternativeExperience = alt
@@ -157,9 +158,9 @@ class TestLdwVibrateCopy(unittest.TestCase):
 
   def test_supported_needs_the_camera_frame(self):
     CP = test_hyundai.TestHyundaiCanFDAngleCommand._angle_controller(0)[0].CP
-    CP.flags |= int(HyundaiFlags.CANFD_SIDE_CELLS)
+    CP.kovaFlags |= int(HyundaiKovaFlags.CANFD_SIDE_CELLS)
     self.assertTrue(hyundaicanfd.lane_departure_haptic_supported(CP))
-    CP.flags &= ~int(HyundaiFlags.CANFD_SIDE_CELLS)
+    CP.kovaFlags &= ~int(HyundaiKovaFlags.CANFD_SIDE_CELLS)
     self.assertFalse(hyundaicanfd.lane_departure_haptic_supported(CP))
 
 

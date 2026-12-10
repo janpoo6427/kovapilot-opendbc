@@ -18,6 +18,7 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.structs import CarParams
 
 FIXTURE = Path(__file__).with_name("k8_hev_ci_1204_fingerprint.json")
@@ -54,7 +55,7 @@ class TestHyundaiK8Hybrid(unittest.TestCase):
         assert CP.carFingerprint == K8
         for flag in (HyundaiFlags.CANFD, HyundaiFlags.CANFD_LKA_STEER_MSG, HyundaiFlags.HYBRID, HyundaiFlags.HAS_BSM):
           assert CP.flags & flag, flag
-        assert not CP.flags & (HyundaiFlags.CANFD_ANGLE_STEERING | HyundaiFlags.EV | HyundaiFlags.CANFD_LKA_STEER_MSG_ALT)
+        assert not (CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING or CP.flags & (HyundaiFlags.EV | HyundaiFlags.CANFD_LKA_STEER_MSG_ALT))
         assert CP.steerControlType == CarParams.SteerControlType.torque
         assert not CP.dashcamOnly
         assert safety(CP) == [(CarParams.SafetyModel.hyundaiCanfd, LKA_HYBRID)]
@@ -84,7 +85,7 @@ class TestHyundaiK8Hybrid(unittest.TestCase):
       fp[CanBus(None, fp).CAM][0xCB] = 24
       for alpha_long in (False, True):
         CP = get_params(K8, fp, car_fw, alpha_long)
-        assert not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+        assert not CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
         assert CP.dashcamOnly, lka
         assert safety(CP) == [(CarParams.SafetyModel.noOutput, 0)], lka
         assert not CP.alphaLongitudinalAvailable and not CP.openpilotLongitudinalControl and CP.pcmCruise

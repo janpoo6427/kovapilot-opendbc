@@ -13,6 +13,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface, REJECTED_SRC_OFFSET
 from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.hyundai.tests import test_hyundai
 
 
@@ -58,9 +59,8 @@ class TestCopyTxRejected(unittest.TestCase):
     self.assertEqual(CI.update(packets).copyTxRejected, 3)
 
   def test_other_cars_do_not_count(self):
-    from opendbc.car.hyundai.values import HyundaiFlags
     CP, CI = ioniq9()
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     CP2 = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA)
     CI2 = CarInterface(CP2)
     self.assertIsNone(CI2.copy_rejected_src)

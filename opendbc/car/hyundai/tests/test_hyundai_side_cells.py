@@ -14,7 +14,8 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.hyundai.carstate import SIDE_CELLS_FRESH_NS, SIDE_CELLS_NAV_FRESH_NS
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface, side_cells_present
-from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, DBC
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.hyundai.tests import test_hyundai
 
 STEP_NS = 10_000_000  # 100 Hz card loop
@@ -37,22 +38,24 @@ def ioniq9(cells=True, **kw):
 class TestSideCellsFlag(unittest.TestCase):
   def test_flag_from_fingerprint(self):
     CP, _, _ = ioniq9()
-    self.assertTrue(CP.flags & HyundaiFlags.CANFD_SIDE_CELLS)
+    self.assertTrue(CP.kovaFlags & HyundaiKovaFlags.CANFD_SIDE_CELLS)
 
   def test_no_flag_without_cells(self):
     for kw in ({"cells": False}, {"length": 8}, {"bus": 0}, {"bus": 1}):
       with self.subTest(**kw):
         CP, _, _ = ioniq9(**kw)
-        self.assertFalse(CP.flags & HyundaiFlags.CANFD_SIDE_CELLS)
+        self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_SIDE_CELLS)
 
   def test_flag_changes_nothing_else(self):
     with_cells, _, _ = ioniq9()
     without, _, _ = ioniq9(cells=False)
-    self.assertEqual(with_cells.flags & ~HyundaiFlags.CANFD_SIDE_CELLS.value, without.flags)
+    self.assertEqual((with_cells.flags, with_cells.kovaFlags & ~HyundaiKovaFlags.CANFD_SIDE_CELLS.value), (without.flags, without.kovaFlags))
     a = copy.copy(with_cells.to_dict())
     b = copy.copy(without.to_dict())
     a.pop("flags")
     b.pop("flags")
+    a.pop("kovaFlags")  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
+    b.pop("kovaFlags")
     self.assertEqual(a, b)
 
   def test_present_helper(self):
@@ -65,7 +68,7 @@ class TestSideCellsFlag(unittest.TestCase):
     fingerprint = gen_empty_fingerprint()
     fingerprint[2][0x162] = 32
     CP = CarInterface.get_params(CAR.KIA_SELTOS, fingerprint, [], False, False, False)
-    self.assertFalse(CP.flags & HyundaiFlags.CANFD_SIDE_CELLS)
+    self.assertFalse(CP.kovaFlags & HyundaiKovaFlags.CANFD_SIDE_CELLS)
 
 
 class TestSideCellsCarState(unittest.TestCase):

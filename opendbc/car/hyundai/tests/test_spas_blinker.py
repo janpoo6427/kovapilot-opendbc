@@ -10,6 +10,7 @@ from opendbc.car.hyundai.spas_blinker import (BLINKER_LEFT, BLINKER_OFF, BLINKER
                                               SpasStock, create_spas_blinker_messages, spas_blinker_enabled,
                                               spas_blinker_present, turn_signal_request)
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 
 GearShifter = structs.CarState.GearShifter
 CANFD_CAMERA = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC
@@ -41,19 +42,19 @@ def test_present_needs_all_three_frames_and_camera_scc():
 
 def test_car_params_mark_the_car_only():
   CP = car_params()
-  assert CP.kovaSpasBlinker
+  assert CP.kovaFlags & HyundaiKovaFlags.SPAS_BLINKER
   # opendbc never sets the panda flag itself: kovapilot does per session (steering.auto_blinker)
   assert not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_SPAS_BLINKER
   assert not spas_blinker_enabled(CP)
-  assert not car_params(fingerprint(ecan={SPAS1_ADDR: 24, SPAS2_ADDR: 32})).kovaSpasBlinker
-  assert not car_params(fingerprint(cam={0x50: 16})).kovaSpasBlinker  # LKA steering harness
+  assert not car_params(fingerprint(ecan={SPAS1_ADDR: 24, SPAS2_ADDR: 32})).kovaFlags & HyundaiKovaFlags.SPAS_BLINKER
+  assert not car_params(fingerprint(cam={0x50: 16})).kovaFlags & HyundaiKovaFlags.SPAS_BLINKER  # LKA steering harness
 
 
 def test_enabled_needs_flag_and_car():
   CP = car_params()
   CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_SPAS_BLINKER.value
   assert spas_blinker_enabled(CP)
-  CP.kovaSpasBlinker = False
+  CP.kovaFlags &= ~HyundaiKovaFlags.SPAS_BLINKER.value
   assert not spas_blinker_enabled(CP)
 
 
@@ -156,7 +157,7 @@ def test_rejected_frames_counted_as_copies():
 def test_other_cars_unchanged():
   # no SPAS frames in the fingerprint: nothing parsed, nothing counted
   CP = car_params(fingerprint(ecan={}))
-  assert not CP.kovaSpasBlinker
+  assert not CP.kovaFlags & HyundaiKovaFlags.SPAS_BLINKER
   CI = CarInterface(CP)
   CS = CI.update([(10_000_000_000, [(SPAS2_ADDR, b"\x00" * 32, CanBus(CP).ECAN + 192)])])
   assert not CS.blinkerStalkFresh

@@ -28,6 +28,7 @@ from opendbc.car.hyundai.values import (CAR, DATE_FW_ECUS, CANFD_ANGLE_LONGITUDI
                                         HYUNDAI_VERSION_REQUEST_LONG, HyundaiCanFDEcuDisableStrategy, HyundaiCanFDHarnessConnection,
                                         HyundaiCanFDSteeringApi, HyundaiCanFDStockSafetyStatus, HyundaiFlags,
                                         DBC, get_platform_codes, HyundaiSafetyFlags, match_fw_to_car_fuzzy)
+from opendbc.car.hyundai.values import HyundaiKovaFlags  # KOVA kova_adrvonly2_1210 (proposed): the KOVA flags are in CarParams.kovaFlags
 from opendbc.car.hyundai.fingerprints import FW_VERSIONS
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.testing import fuzzy_test
@@ -810,8 +811,8 @@ class TestHyundaiFingerprint(unittest.TestCase):
   def _assert_no_angle(CP):
     # Without the angle steering messages a CAN-FD car takes the regular torque steering path
     # (2026-11-27: previously the angle platform became dashcamOnly with noOutput here).
-    assert not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
-    assert not CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+    assert not CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
+    assert not CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
     assert CP.steerControlType == CarParams.SteerControlType.torque
     assert CP.safetyConfigs[-1].safetyModel == CarParams.SafetyModel.hyundaiCanfd
     assert not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ANGLE_STEERING
@@ -827,7 +828,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
     # Fingerprinting supplies a string in production. Without the user's alpha
     # longitudinal preference the car stays lateral-only (stock ACC owns speed).
     CP = CarInterface.get_params(str(CAR.HYUNDAI_IONIQ_9), fingerprint, car_fw, False, False, False)
-    assert CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+    assert CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
     assert not CP.dashcamOnly
     assert CP.safetyConfigs[0].safetyModel == CarParams.SafetyModel.hyundaiCanfd
     assert CP.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.CANFD_ANGLE_STEERING
@@ -841,8 +842,8 @@ class TestHyundaiFingerprint(unittest.TestCase):
     # (2026-11-27 unlock; previously this asserted it stayed unavailable).
     CP = CarInterface.get_params(str(CAR.HYUNDAI_IONIQ_9), fingerprint, car_fw, True, False, False)
     assert steering_config.api == HyundaiCanFDSteeringApi.ANGLE_LFA_ALT
-    assert CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
-    assert CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+    assert CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
+    assert CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
     assert CP.steerControlType == CarParams.SteerControlType.angle
     assert not CP.dashcamOnly
     assert CP.safetyConfigs[0].safetyModel == CarParams.SafetyModel.hyundaiCanfd
@@ -873,7 +874,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
     # 2026-11-27: the same messages select angle control on another CAN-FD platform as well
     # (previously this asserted torque control for a platform without an angle profile).
     other_CP = CarInterface.get_params(CAR.KIA_EV6, fingerprint, car_fw, False, False, False)
-    assert other_CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+    assert other_CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
     assert other_CP.steerControlType == CarParams.SteerControlType.angle
 
     # Seeing LFA_ALT alone, without the rest of the topology, is not sufficient to select angle control.
@@ -898,7 +899,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
     # with missing or different firmware gives the same result (previously these asserted noOutput).
     expected_param = CP.safetyConfigs[0].safetyParam
     no_fw_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, self._ioniq9_fingerprint(), [], True, False, False)
-    assert no_fw_CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+    assert no_fw_CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
     assert no_fw_CP.safetyConfigs[0].safetyModel == CarParams.SafetyModel.hyundaiCanfd
     assert no_fw_CP.safetyConfigs[0].safetyParam == expected_param
 
@@ -906,7 +907,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
       wrong_fw = self._ioniq9_fw()
       wrong_fw[index].fwVersion = b'\xf1\x00unexpected'
       wrong_fw_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, self._ioniq9_fingerprint(), wrong_fw, True, False, False)
-      assert wrong_fw_CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+      assert wrong_fw_CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
       assert wrong_fw_CP.safetyConfigs[0].safetyModel == CarParams.SafetyModel.hyundaiCanfd
       assert wrong_fw_CP.safetyConfigs[0].safetyParam == expected_param
 
@@ -941,7 +942,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
     CAN = CanBus(None, fingerprint)
 
     CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, fingerprint, car_fw, True, False, False)
-    assert CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+    assert CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
     assert CP.flags & HyundaiFlags.CANFD_CAMERA_SCC
     # 2026-11-27 unlock: the exact candidate is now available and opt-in active.
     assert CP.alphaLongitudinalAvailable
@@ -953,21 +954,21 @@ class TestHyundaiFingerprint(unittest.TestCase):
     no_adas_topology = copy.deepcopy(fingerprint)
     del no_adas_topology[CAN.CAM][0x12A]
     no_adas_topology_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, no_adas_topology, car_fw, True, False, False)
-    assert no_adas_topology_CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
-    assert not no_adas_topology_CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+    assert no_adas_topology_CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
+    assert not no_adas_topology_CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
     assert not no_adas_topology_CP.openpilotLongitudinalControl
 
     for requirement in config.required_messages:
       missing = copy.deepcopy(fingerprint)
       del missing[getattr(CAN, requirement.role.value)][requirement.address]
       missing_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, missing, car_fw, True, False, False)
-      assert not missing_CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+      assert not missing_CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
       if requirement in CANFD_ANGLE_STEERING_PROFILE.required_messages:
         # 2026-11-27: a message angle steering also needs puts the car on the regular CAN-FD path, where
         # alpha longitudinal follows the regular CAN-FD rules (previously the platform stayed without it).
         self._assert_no_angle(missing_CP)
       else:
-        assert missing_CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
+        assert missing_CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
         assert not missing_CP.openpilotLongitudinalControl
         assert not missing_CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LONG
 
@@ -977,7 +978,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
       wrong_fw = self._ioniq9_fw()
       wrong_fw[index].fwVersion = b'\xf1\x00unexpected'
       wrong_fw_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, fingerprint, wrong_fw, True, False, False)
-      assert wrong_fw_CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+      assert wrong_fw_CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
       assert wrong_fw_CP.openpilotLongitudinalControl
       assert wrong_fw_CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LONG
 
@@ -995,7 +996,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
     car_fw = self._ioniq9_fw()
 
     off_CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_9, fingerprint, car_fw, False, False, False)
-    assert off_CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+    assert off_CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
     assert off_CP.alphaLongitudinalAvailable
     assert not off_CP.openpilotLongitudinalControl
     assert off_CP.pcmCruise
@@ -1199,8 +1200,8 @@ class TestHyundaiFingerprint(unittest.TestCase):
     # (previously the angle platform became dashcamOnly with noOutput on an empty fingerprint).
     for platform in CAR:
       CP = CarInterface.get_params(str(platform), gen_empty_fingerprint(), [], True, False, False)
-      assert not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING
-      assert not CP.flags & HyundaiFlags.CANFD_LONGITUDINAL_CANDIDATE
+      assert not CP.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING
+      assert not CP.kovaFlags & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE
       assert CP.steerControlType != CarParams.SteerControlType.angle
 
   def test_alternate_limits(self):
