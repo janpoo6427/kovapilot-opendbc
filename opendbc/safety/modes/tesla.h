@@ -104,6 +104,14 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
         safety.steering_disengage = true;
       }
     }
+
+    // KOVA kova_teslaaolimpl_1210 (janpoo 12/10 17:44 'bfayers hw45 기준', 18:13 '상시조향 켬이 유지, 끔이 끔'): the steering
+    // override above also ends always-on lateral on its rising edge (the edge generic_rx_checks exits controls on) until the
+    // next cruise engagement. Without the always-on lateral flag lateral_engaged is never set, so nothing changes there.
+    // KOVA kova_teslaaolimpl_1210: 핸들 세게(손 감지 3·EAC 오류·Gen2 5 Nm) 오름에 항시 조향 무장도 지움(TACC 다시 켤 때까지), 비트 0 이면 늘 거짓 그대로
+    if (safety.steering_disengage && !safety.steering_disengage_prev) {
+      safety.lateral_engaged = false;
+    }
   }
 
   // Vehicle speed (DI_speed)
@@ -169,7 +177,10 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     uint8_t steering_control_type = msg->data[2] >> 5;  // DAS_steeringControlType
     bool tesla_stock_lkas_now = steering_control_type == 2U;  // "LANE_KEEP_ASSIST"
 
-    tesla_latch_rising_edge(tesla_stock_lkas_now, &safety.tesla_stock_lkas_prev, &safety.tesla_stock_lkas, safety.controls_allowed);
+    // KOVA kova_teslaaolimpl_1210 (janpoo 12/10 17:44 'bfayers hw45 기준', 18:13 '상시조향 켬이 유지, 끔이 끔'): not latched while
+    // our steering is allowed, also by always-on lateral after the brake (was safety.controls_allowed, the same value without the flag)
+    // KOVA kova_teslaaolimpl_1210: 콤마 조향 허락(controls_allowed ∨ 항시 조향 허락) 중엔 순정 LKAS 오름 안 잡음(원래 controls_allowed, 비트 0 이면 같은 값)
+    tesla_latch_rising_edge(tesla_stock_lkas_now, &safety.tesla_stock_lkas_prev, &safety.tesla_stock_lkas, lateral_controls_allowed());
 
     // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): the Gen2 layout latches any stock
     // steering control (not NONE) on its rising edge unless openpilot is steering (controls allowed and its last
@@ -178,7 +189,9 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     // KOVA kova_teslasteer_1210: Gen2 는 순정 조향 종류가 NONE 아니면 오름에 래치(콤마가 조향 중 = 허락 ∧ 마지막 콤마 0x488 ANGLE 이면 안 잡음 —
     // KOVA kova_teslasteer_1210: 이 차는 TACC 켜짐이 순정 오토스티어 각도보다 0.03~0.05 s 먼저), 위 LKAS 래치와 ∨ — 잡히면 순정 것 넘김·콤마 것 막음
     if (safety_setup.tesla_gen2_layout) {
-      const bool openpilot_steering = safety.controls_allowed && safety.tesla_angle_cmd_active;
+      // KOVA kova_teslaaolimpl_1210: our steering is allowed also by always-on lateral (was safety.controls_allowed)
+      // KOVA kova_teslaaolimpl_1210: 콤마 조향 허락 = 항시 조향 허락 포함(원래 controls_allowed, 비트 0 이면 같은 값)
+      const bool openpilot_steering = lateral_controls_allowed() && safety.tesla_angle_cmd_active;
       tesla_latch_rising_edge(steering_control_type != 0U, &safety.tesla_stock_steering_prev, &safety.tesla_stock_steering,
                               openpilot_steering);
       // KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A):
@@ -186,6 +199,10 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
       // KOVA kova_teslasplit_1210: 순정 종류 1(ANGLE = 순정 오토스티어) 장이면 콤마 조향 중이어도·오름이 아니어도(2→1 등) 늘 래치(NONE 에 풂 그대로)
       if (steering_control_type == 1U) {  // ANGLE_CONTROL
         safety.tesla_stock_steering = true;
+        // KOVA kova_teslaaolimpl_1210 (janpoo 12/10 18:13, plan 1-4): the stock Autosteer (the car's Autosteer setting on) also ends
+        // always-on lateral until the next cruise engagement, so comma does not take over when the brake ends that stock cruise
+        // KOVA kova_teslaaolimpl_1210: 순정 오토스티어(메뉴 켬) 장이면 항시 조향 무장도 지움 — 브레이크로 그 TACC 가 끝나도 콤마가 이어 잡지 않음
+        safety.lateral_engaged = false;
       }
       safety.tesla_stock_lkas = safety.tesla_stock_lkas || safety.tesla_stock_steering;
     }
