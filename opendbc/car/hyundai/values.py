@@ -191,6 +191,11 @@ class HyundaiKovaFlags(IntFlag):
   # with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint, spas_blinker.py). Read only
   # until the session sets the panda flag (steering.auto_blinker).
   SPAS_BLINKER = 16
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 1: the camera's ADRV_0x1ea with 32 bytes was on the camera bus in
+  # this start's fingerprint (CAN-FD camera SCC with angle steering): kovapilot holds the driver's turn signal (the one-touch
+  # hold and its lane change) only on such a car, by that frame (spas_blinker.py create_adrv_hold_copy), never by SPAS.
+  # KOVA kova_adrvonly2_1210: 시동 지문 카메라 버스에 0x1EA 32 B 가 보인 카메라 SCC 각도 조향 차 — 운전자 깜빡이 유지는 이 차만, 0x1EA 로.
+  CANFD_ADRV_HOLD_FP = 32
 
 
 @dataclass

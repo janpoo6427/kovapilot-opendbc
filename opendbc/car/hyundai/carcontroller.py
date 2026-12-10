@@ -733,10 +733,14 @@ class CarController(CarControllerBase):
       if self.adrv_hold is None:
         self.adrv_hold = adrv_blinker_hold_enabled(self.CP)
       self.adrv_hold_side = BLINKER_OFF
-      if self.adrv_hold and self.adrv_cam_fresh(now_nanos):
-        self.adrv_hold_side = adrv_hold_request(CC, CS.out)
-        if self.adrv_hold_side != BLINKER_OFF:
-          self.turn_signal = BLINKER_OFF
+      # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 3·4: with CANFD_ADRV_BLINK_HOLD a driver's turn signal
+      # (CarControl.kovaTurnSignalHold) never goes by SPAS: by the ADRV_0x1ea copy while the camera frame is fresh (as before), and
+      # while it is not (more than ADRV_CAM_FRESH_NS) nothing - the stock lamp as it is. The navigation turn signal stays SPAS.
+      # KOVA kova_adrvonly2_1210: 0x1EA 유지 세션의 운전자 깜빡이는 SPAS 로 안 켬 — 카메라 장 새 것이면 0x1EA 사본, 끊기면 그동안 유지 0(순정대로).
+      if self.adrv_hold and bool(getattr(CC, "kovaTurnSignalHold", False)):
+        self.turn_signal = BLINKER_OFF
+        if self.adrv_cam_fresh(now_nanos):
+          self.adrv_hold_side = adrv_hold_request(CC, CS.out)
       can_sends.extend(create_spas_blinker_messages(self.packer, self.CAN, CS.spas_stock, self.turn_signal))
 
     # *** common hyundai stuff ***

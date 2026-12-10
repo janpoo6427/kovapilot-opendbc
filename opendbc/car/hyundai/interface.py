@@ -41,6 +41,17 @@ def side_cells_present(cam_fingerprint) -> bool:
   return isinstance(cam_fingerprint, dict) and cam_fingerprint.get(SIDE_CELLS_ADDR) == SIDE_CELLS_LEN
 
 
+ADRV_HOLD_FP_ADDR = 0x1EA  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 1: ADRV_0x1ea, the camera frame the car holds a turn signal by
+ADRV_HOLD_FP_LEN = 32
+
+
+def adrv_hold_fp_present(cam_fingerprint) -> bool:
+  """KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 1: ADRV_0x1ea with its CAN-FD length on the camera bus
+  (kovaFlags CANFD_ADRV_HOLD_FP, like side_cells_present; carrot sets its CANFD_INDICATOR_HOLD the same way).
+  KOVA kova_adrvonly2_1210: 시동 지문 카메라 버스에 0x1EA 32 B."""
+  return isinstance(cam_fingerprint, dict) and cam_fingerprint.get(ADRV_HOLD_FP_ADDR) == ADRV_HOLD_FP_LEN
+
+
 # KOVA: copies of stock frames that panda may drop by design (only ever sent on angle steering CAN-FD, towards the car)
 COPY_TX_ADDRS = frozenset((0x12A, 0x161, 0x4A3))
 # KOVA: copies towards the camera that panda may drop by design: the camera MDPS mirror 0xEA (panda passes it only when
@@ -214,6 +225,12 @@ class CarInterface(CarInterfaceBase):
       # flag CANFD_SPAS_BLINKER is set per session by kovapilot from the setting.
       if spas_blinker_present(ret.flags, fingerprint.get(CAN.ECAN, {})):
         ret.kovaFlags |= HyundaiKovaFlags.SPAS_BLINKER.value  # KOVA kova_adrvonly2_1210: was CarParams.kovaSpasBlinker
+      # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 1: the driver's turn signal hold by the camera ADRV_0x1ea only on
+      # a camera SCC angle steering car whose camera sent that frame with 32 bytes in this start's fingerprint.
+      # KOVA kova_adrvonly2_1210: 카메라 SCC 각도 조향 차 중 시동 지문 카메라 버스에 0x1EA 32 B 가 있으면 표시(그 차만 0x1EA 유지).
+      if (ret.flags & HyundaiFlags.CANFD_CAMERA_SCC and ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
+          adrv_hold_fp_present(fingerprint.get(CAN.CAM, {}))):
+        ret.kovaFlags |= HyundaiKovaFlags.CANFD_ADRV_HOLD_FP.value
 
     else:
       # Shared configuration for non CAN-FD cars
