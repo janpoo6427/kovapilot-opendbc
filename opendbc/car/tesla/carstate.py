@@ -76,6 +76,9 @@ class CarState(CarStateBase):
     self.gen2_driver_buckled = False
     self.gen2_buckle_page0_nanos = 0
     self.stock_steering_types: list[int] = []
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 'the car's Autosteer setting was on during this stock cruise' (set in update)
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 '메뉴 켰던 TACC'(update 에서 셈), 처음 거짓
+    self.gen2_autosteer_cruise = False
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
@@ -236,6 +239,28 @@ class CarState(CarStateBase):
       # Gen2 layout sends DAS_settings on the party bus
       cp_das_settings = cp_party if self.CP.flags & TeslaFlags.GEN2_LAYOUT else cp_ap_party
       ret.invalidLkasSetting = cp_das_settings.vl["DAS_settings"]["DAS_autosteerEnabled"] != 0
+
+    # KOVA kova_teslasplit_1210 (janpoo 12/10 07:48 '오토스티어 켜면 콤마는 즉시 중단·순정대로', 09:50 진행, 10:10 A,
+    # 11:00·11:22 B '메뉴 켰던 TACC 동안 콤마 기다림'):
+    # on the Gen2 layout the stock cruise reads as not engaged while the car's Autosteer setting is on (the DAS_settings value above):
+    # openpilot does not engage, does not cancel the stock TACC and Autosteer, and lets go (pcmDisable) if engaged.
+    # available, speed and accFaulted above keep the real TACC state.
+    # KOVA kova_teslasplit_1210: Gen2 는 차 메뉴 오토스티어 켬(위 0x293 값)이면 cruiseState.enabled 거짓 — 콤마 안 켜짐·TACC 안 끔·
+    # KOVA kova_teslasplit_1210: 켜져 있으면 pcmDisable(띵 한 번)로 놓음. available·speed·accFaulted 는 실제 TACC 그대로
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 latch from the stock cruise above (cruise_enabled and not autopark): true once
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): the setting is on in any update of that cruise, false when it ends
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): Gen2 '메뉴 켰던 TACC' — 위 TACC(cruise_enabled ∧ 자동주차 아님) 동안 메뉴 켬이
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): 한 장이라도 있으면 참, 그 TACC 가 끝나면(위 값 거짓) 거짓
+    if self.CP.flags & TeslaFlags.GEN2_LAYOUT:
+      self.gen2_autosteer_cruise = ret.cruiseState.enabled and (self.gen2_autosteer_cruise or ret.invalidLkasSetting)
+    if self.CP.flags & TeslaFlags.GEN2_LAYOUT and ret.invalidLkasSetting:
+      ret.cruiseState.enabled = False
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): with the setting turned off again the stock cruise still reads as not engaged
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): until it ends (openpilot does not engage, does not cancel, no chime); TACC off and on again engages
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): 메뉴를 다시 꺼도 그 TACC 가 끝날 때까지 cruiseState.enabled 거짓(콤마 안 켜짐·
+    # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): TACC 안 끔·띵 0), 버튼으로 TACC 끄고 다시 켜면 콤마
+    if self.gen2_autosteer_cruise:
+      ret.cruiseState.enabled = False
 
     # Buttons # ToDo: add Gap adjust button
 
