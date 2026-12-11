@@ -156,6 +156,13 @@ class CarController(CarControllerBase):
         # KOVA kova_teslalongimpl_1210: Gen2 콤마 종방향 켬 + 순정 오토스티어로 달리는 TACC = 끔(13), 콤마가 켜져 있어도
         if self.gen2_layout and CS.out.invalidLkasSetting and CS.out.cruiseState.enabled:
           state = 13
+        # KOVA kova_teslalongwheelimpl_1212 (janpoo 12/12 06:18:35 'A', 1581057636936187966): a real right wheel press while TACC is engaged
+        # cancels TACC like the stock DAS does (its cancel is blocked with openpilot longitudinal): carstate gen2_wheel_cancel_request,
+        # from the next DAS_control until TACC is off or 0.6 s after the press; only the state changes, the rest of the frame stays
+        # KOVA kova_teslalongwheelimpl_1212: TACC 켜진 중 진짜 오른쪽 휠 누름 = 끔(13), 순정 DAS 처럼 — 다음 0x2B9 부터 TACC 꺼질 때까지·누름 뒤 0.6 s 까지,
+        # KOVA kova_teslalongwheelimpl_1212: 상태 값만(보내는 때·카운터·가속 칸 그대로)
+        if CS.gen2_wheel_cancel_request:
+          state = 13
         accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
         cntr = (self.frame // 4) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive))

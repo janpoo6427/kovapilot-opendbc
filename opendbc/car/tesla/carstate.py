@@ -153,6 +153,12 @@ class CarState(CarStateBase):
     self.gen2_swc_right_prev = False
     self.gen2_wheel_press_nanos = 0
     self.gen2_wheel_cancel = False
+    # KOVA kova_teslalongwheelimpl_1212 (janpoo 12/12 06:18:35 'A', 1581057636936187966): with openpilot longitudinal panda blocks the
+    # stock DAS_control, so the car misses the stock DAS cancel of a wheel press; carcontroller sends ACC_CANCEL while this is True:
+    # from a real rising press while TACC is engaged but not at standstill, until TACC is off or WHEEL_CANCEL_NS after the press
+    # KOVA kova_teslalongwheelimpl_1212: 콤마 종방향이면 판다가 순정 0x2B9 를 막아 차가 휠 누름의 순정 DAS 끄기(13)를 못 받음 → 이 칸이 참인 동안
+    # KOVA kova_teslalongwheelimpl_1212: carcontroller 가 13 — TACC 켜진 중(정지 중 뺌) 진짜 누름 오름부터 TACC 꺼질 때까지·누름 뒤 0.6 s 까지
+    self.gen2_wheel_cancel_request = False
 
   def update_gen2_wheel(self, ret: structs.CarState, cp_party, cp_vehicle, cruise_state: int, tacc: bool) -> None:
     """KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10): every page 1 frame of 0x3C2 on bus 1 in this update in order (at this
@@ -172,7 +178,12 @@ class CarState(CarStateBase):
         self.gen2_swc_driver_age = 0
         if not self.gen2_swc_right_prev and (tacc or self.gen2_tacc_engaged):
           self.gen2_wheel_press_nanos = now
+          # KOVA kova_teslalongwheelimpl_1212: not at standstill (its stock meaning is not in the logs) / 정지 중 누름은 뺌(순정 뜻 미확인)
+          self.gen2_wheel_cancel_request = self.can_define.dv["DI_state"]["DI_cruiseState"].get(cruise_state) != "STANDSTILL"
       self.gen2_swc_right_prev = pressed
+    # KOVA kova_teslalongwheelimpl_1212: one window per press, it ends when TACC is off or WHEEL_CANCEL_NS after the press
+    # KOVA kova_teslalongwheelimpl_1212: 누름 하나에 한 창 — TACC 꺼지거나 누름 뒤 0.6 s 넘으면 끝(다시 켜져도 안 살아남)
+    self.gen2_wheel_cancel_request = self.gen2_wheel_cancel_request and tacc and now - self.gen2_wheel_press_nanos <= WHEEL_CANCEL_NS
     self.gen2_wheel_cancel = self.gen2_tacc_engaged and not tacc and self.gen2_wheel_press_nanos > 0 and \
       now - self.gen2_wheel_press_nanos <= WHEEL_CANCEL_NS
     self.gen2_tacc_engaged = tacc
