@@ -69,6 +69,28 @@ class VehicleBusParser(CANParser):
     return self._last_update_nanos
 
 
+class FollowDistanceParser(VehicleBusParser):
+  """KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): Gen2 vehicle CAN (bus 1) 0x3F8 alone, the follow distance setting
+  of the steering wheel button. Read without a timeout check like 0x3C2 (UNTIMED_MESSAGES) in its own parser like the 0x261 door
+  summary, so missing or late it changes neither canValid, canTimeout nor the bus 1 body signals, and the Bus.adas parser keeps
+  its messages. follow_distance() is the step 1-7 (raw 0-6), 0 before the first frame and for raw 7 (not a step); while frames
+  stop it keeps the last value (the setting changes only with a frame: about every 1 s and at once on a change, 12/11 logs).
+  KOVA kova_teslagapimpl_1211: 버스 1 0x3F8(핸들 버튼 차간 거리 단)만 — 시간 검사 없음(0x3C2 꼴)·따로 파서(0x261 꼴): 없거나 늦어도
+  canValid·canTimeout·버스 1 유효(문·깜빡이·벨트) 그대로. 단 = 값 + 1(1~7), 첫 장 전·값 7 = 0, 장이 끊기면 마지막 값."""
+
+  MSG = "ID3F8UI_driverAssistControl"
+  SIG = "UI_followDistanceSetting"
+  STEPS = 7
+  CHECKED_ADDRS = ()
+  UNTIMED_MESSAGES = (MSG,)
+
+  def follow_distance(self) -> int:
+    if self.ts_nanos[self.MSG][self.SIG] == 0:
+      return 0
+    raw = int(self.vl[self.MSG][self.SIG])
+    return raw + 1 if 0 <= raw < self.STEPS else 0
+
+
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
@@ -382,6 +404,12 @@ class CarState(CarStateBase):
     if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT and kova_flags(self.CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
       ret.buttonEvents = self.gen2_park_cancel_events(can_parsers[Bus.adas], ret)
 
+    # KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): on the Gen2 layout with vehicle CAN (bus 1) the follow distance
+    # setting of the steering wheel button (0x3F8, FollowDistanceParser) is pcmCruiseGap 1-7, 0 unknown; other Teslas keep 0
+    # KOVA kova_teslagapimpl_1211: Gen2·버스 1 차만 핸들 버튼 차간 거리 단 → pcmCruiseGap 1~7(모름 0), 다른 테슬라는 그대로 0
+    if kova_flags(self.CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
+      ret.pcmCruiseGap = can_parsers[Bus.alt].follow_distance()
+
     # Messages needed by carcontroller
     self.das_control = copy.copy(cp_ap_party.vl["DAS_control"])
 
@@ -400,4 +428,9 @@ class CarState(CarStateBase):
     # KOVA kova_teslasteer_1210: Gen2 문 요약 0x261(버스 0)은 버스 1 처럼 canValid 밖 — 무효면 문 열림만
     if kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT:
       parsers[Bus.body] = VehicleBusParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party)
+    # KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): the 0x3F8 parser on bus 1 (FollowDistanceParser), kept out of
+    # canValid and canTimeout like the parsers above; only cars with vehicle CAN have it
+    # KOVA kova_teslagapimpl_1211: 0x3F8 파서(버스 1, 시간 검사 없음) — 위 파서들처럼 canValid·canTimeout 밖, 버스 1 차만
+    if kova_flags(CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS:
+      parsers[Bus.alt] = FollowDistanceParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
     return parsers

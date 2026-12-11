@@ -227,6 +227,9 @@ struct CarState {
   rightBlindspot @34 :Bool; # Is there something blocking the right lane change
   blindspotFresh @62 :Bool; # KOVA: the blindspot frame arrived recently (false: no BSM or its frame stopped, values are stale)
   pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
+  # KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): a Tesla with vehicle CAN (Gen2, bus 1) reports its steering wheel
+  # follow distance setting here (0x3F8), steps 1-7 (1 = closest), 0 before the first frame
+  # KOVA kova_teslagapimpl_1211: 테슬라(Gen2·버스 1)는 핸들 버튼 차간 거리 단(0x3F8) 1~7, 첫 장 전 0
   sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
   # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
   # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3; with
