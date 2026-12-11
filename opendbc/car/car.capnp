@@ -268,6 +268,12 @@ struct CarState {
   # while openpilot steers and modeld's lane change reads it (kovapilot AutoLaneChange). False on every other car.
   # KOVA kova_teslasoftovimpl_1211: 핸들 쉼(테슬라 HW4.5) — 화면 글(3초 넘음)·차선 변경이 읽음, 다른 차는 늘 거짓.
   kovaSteerPause @72 :Bool;
+  # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10 '크루즈와 조향이 모두 켜져있는 상태에서 핸들 버튼을 눌렀다면 같이
+  # 해제'): the driver ended the stock cruise with the right scroll wheel in this update - the Tesla Model Y HW4.5 (Gen2 with vehicle CAN):
+  # a real press while TACC was engaged and TACC off within 0.6 s of it (opendbc car/tesla/carstate.py update_gen2_wheel). Always-on
+  # lateral ends with it (kovapilot AlwaysLateralRuntime) and the automatic cruise waits for Park. False on every other car.
+  # KOVA kova_teslaautocruiseimpl_1211: 휠로 TACC 끔(테슬라 HW4.5) — 항시 조향도 같이 끔·자동 크루즈 P 까지 잠금, 다른 차는 늘 거짓.
+  kovaWheelCancel @73 :Bool;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;

@@ -12,6 +12,9 @@ from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우�
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.tesla.values import GEN2_PAUSE_RESUME_ANGLE_ACCEL  # KOVA kova_teslasoftovimpl_1211
 from opendbc.car.tesla.values import TeslaSafetyFlags  # KOVA kova_teslasoftovimpl_1211 4차
+from opendbc.car.can_definitions import CanData  # KOVA kova_teslaautocruiseimpl_1211
+from opendbc.car.tesla.stock_auto_cruise import SWC_ADDR, TeslaAutoCruise, tesla_auto_cruise_enabled  # KOVA kova_teslaautocruiseimpl_1211
+from opendbc.car.tesla.values import CANBUS  # KOVA kova_teslaautocruiseimpl_1211
 
 
 def get_safety_CP():
@@ -57,6 +60,13 @@ class CarController(CarControllerBase):
     # KOVA kova_teslasoftovimpl_1211 4차: 붙듦(CarControl.kovaSteerHold)은 쉼 비트가 있을 때만 봄
     self.gen2_steer_hold_enabled = self.gen2_layout and \
       any(cfg.safetyParam & TeslaSafetyFlags.GEN2_STEER_PAUSE for cfg in CP.safetyConfigs)
+    # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50):
+    # the automatic cruise wheel press (stock_auto_cruise.py), only with ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE. card clears
+    # stock_auto_cruise_allowed when the setting is turned off and sets auto_cruise_entry_blocked while openpilot could not engage.
+    # KOVA: 자동 크루즈 휠 누름 — 설정 비트일 때만, card 가 끔·진입 막힘을 줌
+    self.auto_cruise = TeslaAutoCruise() if tesla_auto_cruise_enabled(CP) else None
+    self.stock_auto_cruise_allowed = True
+    self.auto_cruise_entry_blocked = False
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -155,6 +165,13 @@ class CarController(CarControllerBase):
       if CC.cruiseControl.cancel:
         cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False))
+
+    # KOVA kova_teslaautocruiseimpl_1211: one press frame on the vehicle bus at the accelerator press moment (stock_auto_cruise.py)
+    # KOVA kova_teslaautocruiseimpl_1211: 악셀 밟는 순간 버스 1 에 누름 장 한 장(stock_auto_cruise.py)
+    if self.auto_cruise is not None:
+      press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked)
+      if press is not None:
+        can_sends.append(CanData(SWC_ADDR, press, CANBUS.vehicle))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

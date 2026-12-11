@@ -28,6 +28,15 @@ class CarInterface(CarInterfaceBase):
   CarController = CarController
   RadarInterface = RadarInterface
 
+  # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): the automatic cruise compares the real 0x3C2 page 1
+  # idle frame byte for byte (the DBC leaves bits of it undefined), so it reads the raw frames of this update first; without the
+  # setting (no auto_cruise) nothing changes. KOVA: 자동 크루즈는 진짜 쉼 장을 바이트까지 견줌 → 이번 갱신 원 장을 먼저 봄, 설정 끔이면 바뀜 0
+  def update(self, can_packets):
+    auto_cruise = getattr(self.CC, "auto_cruise", None)
+    if auto_cruise is not None:
+      auto_cruise.observe(can_packets)
+    return super().update(can_packets)
+
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
     ret.brand = "tesla"

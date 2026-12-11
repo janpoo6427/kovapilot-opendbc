@@ -498,6 +498,12 @@ typedef struct {
   // KOVA kova_canmain2_1210: in the Hyundai CAN mode with openpilot longitudinal and ALT_EXP_HYUNDAI_CAN_MAIN_STEER these also hold
   // the host SCC11 MainMode_ACC (hyundai_scc_main_on), the openpilot MAIN off, the last CLU11 MAIN bit and acc_main_on TCS13
   // ACCEnable 0 (one mode runs at a time). KOVA kova_canmain2_1210: CAN openpilot 종방향에서 같은 칸을 다시 씀(새 칸 0).
+  // KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): the Tesla mode
+  // (tesla.h, ALT_EXP_STOCK_AUTO_CRUISE on the Gen2 layout) keeps its automatic cruise state in these Hyundai fields, which it never
+  // uses otherwise (one safety mode runs at a time, set_hooks_copy zeroes them): hyundai_scc_main_on = DI_cruiseState STANDBY,
+  // hyundai_gas_seen/_ts = the accelerator, hyundai_can_host_main_seen/_ts = our last wheel press, hyundai_can_driver_main_seen/_ts =
+  // the last real driver wheel press on bus 1. No new field: the two safety copies keep their size (2048 B MPU region).
+  // KOVA kova_teslaautocruiseimpl_1211: 테슬라 자동 크루즈가 이 현대 칸을 같이 씀(한 번에 한 모드, 새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)

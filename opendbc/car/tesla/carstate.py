@@ -13,6 +13,7 @@ from opendbc.car.tesla.values import GEN2_SWC_PAGE1_TIMEOUT_NS  # KOVA kova_tesl
 from opendbc.car import DT_CTRL  # KOVA kova_teslasoftovimpl_1211
 from opendbc.car.tesla.values import (GEN2_PAUSE_FAULT_GRACE, GEN2_PAUSE_RESUME_TIME, GEN2_PAUSE_RESUME_TORQUE,  # KOVA kova_teslasoftovimpl_1211
                                       TeslaSafetyFlags)
+from opendbc.car.tesla.stock_auto_cruise import AUTOSTEER_MENU_FRESH_NS, WHEEL_CANCEL_NS  # KOVA kova_teslaautocruiseimpl_1211
 
 ButtonType = structs.CarState.ButtonEvent.Type  # KOVA kova_tesladm_1210
 GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
@@ -138,6 +139,49 @@ class CarState(CarStateBase):
     # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A'): the hold the car controller applied last step (CarControl.kovaSteerHold)
     # KOVA kova_teslasoftovimpl_1211 4차: carcontroller 가 지난 걸음에 건 붙듦
     self.steer_hold = False
+    # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): Gen2 with vehicle CAN - the automatic cruise inputs
+    # (stock_auto_cruise.py) and the wheel cancel: the real TACC (panda's DI_cruiseState group), its raw DI_cruiseState, the car's
+    # Autosteer setting (None while 0x293 is not fresh), updates since the last real right wheel press frame on bus 1, the last
+    # rising press while TACC was engaged, and the wheel cancel of this update
+    # KOVA kova_teslaautocruiseimpl_1211: Gen2·버스 1 — 자동 크루즈 입력·휠로 끔: 실제 TACC·DI_cruiseState 값·차 메뉴 오토스티어(0x293 이 묵으면 None)·
+    # KOVA kova_teslaautocruiseimpl_1211: 진짜 오른쪽 휠 누름 장 뒤 갱신 수·TACC 켜진 중 누름 시각·이번 갱신 휠로 끔
+    self.gen2_wheel_inputs = bool(kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT) and bool(kova_flags(CP) & TeslaKovaFlags.GEN2_VEHICLE_BUS)
+    self.gen2_tacc_engaged = False
+    self.gen2_cruise_state: int | None = None
+    self.gen2_autosteer_menu: bool | None = None
+    self.gen2_swc_driver_age = 1_000_000
+    self.gen2_swc_right_prev = False
+    self.gen2_wheel_press_nanos = 0
+    self.gen2_wheel_cancel = False
+
+  def update_gen2_wheel(self, ret: structs.CarState, cp_party, cp_vehicle, cruise_state: int, tacc: bool) -> None:
+    """KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10): every page 1 frame of 0x3C2 on bus 1 in this update in order (at this
+    update's time): a real right wheel press frame (VCLEFT_swcRightPressed 2) restarts gen2_swc_driver_age, its rising edge while TACC
+    is engaged marks the press; TACC off within WHEEL_CANCEL_NS of it is the wheel cancel (carState.kovaWheelCancel). Our own press
+    frames come back as sent frames (src 129), not on bus 1, so they are no driver press.
+    KOVA kova_teslaautocruiseimpl_1211: 이번 갱신 버스 1 page 1 장마다 — 진짜 누름 장이면 나이 0, TACC 켜진 중 누름 시각,
+    그 뒤 0.6 s 안 TACC 꺼짐 = 휠로 끔."""
+    now = cp_vehicle.last_update_nanos
+    self.gen2_swc_driver_age += 1
+    frames = cp_vehicle.vl_all["VCLEFT_switchStatus"]
+    for page, right in zip(frames["VCLEFT_switchStatusIndex"], frames["VCLEFT_swcRightPressed"], strict=True):
+      if page != 1:
+        continue
+      pressed = right == 2
+      if pressed:
+        self.gen2_swc_driver_age = 0
+        if not self.gen2_swc_right_prev and (tacc or self.gen2_tacc_engaged):
+          self.gen2_wheel_press_nanos = now
+      self.gen2_swc_right_prev = pressed
+    self.gen2_wheel_cancel = self.gen2_tacc_engaged and not tacc and self.gen2_wheel_press_nanos > 0 and \
+      now - self.gen2_wheel_press_nanos <= WHEEL_CANCEL_NS
+    self.gen2_tacc_engaged = tacc
+    self.gen2_cruise_state = cruise_state
+    menu_on = cp_party.vl["DAS_settings"]["DAS_autosteerEnabled"] != 0
+    menu_nanos = cp_party.ts_nanos["DAS_settings"]["DAS_autosteerEnabled"]
+    menu_fresh = menu_nanos > 0 and now - menu_nanos <= AUTOSTEER_MENU_FRESH_NS
+    self.gen2_autosteer_menu = menu_on if menu_fresh else None
+    ret.kovaWheelCancel = self.gen2_wheel_cancel
 
   def update_gen2_steer_pause(self, ret: structs.CarState, eac_status: str | None, fast_override: bool) -> None:
     """KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): on the Gen2 layout with
@@ -396,6 +440,13 @@ class CarState(CarStateBase):
     # KOVA kova_teslawait_1210 (janpoo 12/10 11:22 B): TACC 안 끔·띵 0), 버튼으로 TACC 끄고 다시 켜면 콤마
     if self.gen2_autosteer_cruise:
       ret.cruiseState.enabled = False
+
+    # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): the automatic cruise inputs and the wheel cancel
+    # (update_gen2_wheel) from the real TACC, before the Autosteer setting wait above changed cruiseState.enabled
+    # KOVA kova_teslaautocruiseimpl_1211: 자동 크루즈 입력·휠로 끔(update_gen2_wheel) — 위 메뉴 기다림이 바꾸기 전 실제 TACC 로
+    if self.gen2_wheel_inputs:
+      self.update_gen2_wheel(ret, cp_party, can_parsers[Bus.adas], int(cp_party.vl["DI_state"]["DI_cruiseState"]),
+                             cruise_enabled and not self.autopark)
 
     # Buttons # ToDo: add Gap adjust button
     # KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): on the Gen2 layout with vehicle CAN (bus 1) the right
