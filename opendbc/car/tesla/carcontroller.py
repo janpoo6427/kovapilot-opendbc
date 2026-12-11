@@ -99,6 +99,11 @@ class CarController(CarControllerBase):
     if self.CP.openpilotLongitudinalControl:
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B', 22:56:09 ④): on the Gen2 layout a TACC driven with the car's Autosteer setting on
+        # (invalidLkasSetting, its real cruise state with openpilot longitudinal: carstate) is cancelled, also while engaged
+        # KOVA kova_teslalongimpl_1210: Gen2 콤마 종방향 켬 + 순정 오토스티어로 달리는 TACC = 끔(13), 콤마가 켜져 있어도
+        if self.gen2_layout and CS.out.invalidLkasSetting and CS.out.cruiseState.enabled:
+          state = 13
         accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
         cntr = (self.frame // 4) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive))

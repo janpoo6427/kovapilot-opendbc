@@ -208,6 +208,10 @@ GEN2_BUCKLE_PAGE0_TIMEOUT_NS = 500_000_000
 # A torsion bar torque above this (Nm) disengages like EPAS3S_handsOnLevel 3, panda tesla.h does the same on the Gen2 layout.
 # KOVA kova_teslasteer_1210: 핸들 비틀림이 이 값(Nm)을 넘으면 놓음(handsOnLevel 3 과 같게, 판다 tesla.h Gen2 와 같음).
 GEN2_STEER_DISENGAGE_TORQUE = 5.0
+# KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): right scroll wheel press on vehicle CAN 0x3C2 page 1: no page 1 frame
+# for this long reads not pressed (about every 0.1 s, like the 0x3A1 page 0 buckle above).
+# KOVA kova_tesladm_1210: 0x3C2 page 1(오른쪽 휠 누름) 장이 이만큼 안 오면 '안 누름'(약 0.1 s 마다, 위 0x3A1 버클과 같은 값).
+GEN2_SWC_PAGE1_TIMEOUT_NS = 500_000_000
 
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).

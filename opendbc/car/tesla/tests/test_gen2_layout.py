@@ -89,13 +89,16 @@ class TestTeslaGen2Layout(unittest.TestCase):
         # KOVA kova_teslasteer_1210: 대시캠 풀림(참 → 거짓)
         self.assertFalse(CP.dashcamOnly)
         self.assertTrue(CP.radarUnavailable)
-        self.assertFalse(CP.alphaLongitudinalAvailable)
-        self.assertFalse(CP.openpilotLongitudinalControl)
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned False -> True (종방향 칸 보임)
+        self.assertTrue(CP.alphaLongitudinalAvailable)
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned False -> alpha_long (설정 켬 = 콤마 종방향)
+        self.assertEqual(CP.openpilotLongitudinalControl, alpha_long)
         self.assertTrue(CP.pcmCruise)
         self.assertEqual(CP.steerControlType, CarParams.SteerControlType.angle)
         self.assertEqual(len(CP.safetyConfigs), 1)
         self.assertEqual(CP.safetyConfigs[0].safetyModel, SafetyModel.tesla)
-        self.assertEqual(CP.safetyConfigs[0].safetyParam, TeslaSafetyFlags.GEN2_LAYOUT)
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned GEN2_LAYOUT -> + LONG_CONTROL with alpha_long (켬 = 4+1)
+        self.assertEqual(CP.safetyConfigs[0].safetyParam, TeslaSafetyFlags.GEN2_LAYOUT | (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))
 
   def test_incomplete_gen2_layout_stays_no_output(self):
     cases = []
@@ -255,7 +258,8 @@ class TestTeslaGen2CarState(unittest.TestCase):
     self.assertNotIn(0x293, self.parsers[Bus.ap_party].addresses)  # DAS_settings is read on the party bus
     assert 0x293 in self.parsers[Bus.party].addresses
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): + 0x3A1 driver buckle (운전석 버클 더함)
-    self.assertEqual(self.parsers[Bus.adas].addresses, {0x102, 0x103, 0x3F5, 0x3A1})
+    # KOVA kova_tesladm_1210 (janpoo 12/10 20:25:16 'A'): + 0x3C2 right scroll wheel press, no timeout check (오른쪽 휠 누름 더함)
+    self.assertEqual(self.parsers[Bus.adas].addresses, {0x102, 0x103, 0x3F5, 0x3A1, 0x3C2})
     self.assertFalse(ret.doorOpen)
     self.assertTrue(ret.leftBlindspot)
     self.assertFalse(ret.rightBlindspot)

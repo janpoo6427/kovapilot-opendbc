@@ -69,6 +69,13 @@ class CarInterface(CarInterfaceBase):
       if ret.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS:
         ret.dashcamOnly = False
         ret.steerRatio = HW45_GEN2_STEER_RATIO
+        # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B', 22:56:09): openpilot longitudinal during TACC is offered like the stock lines below
+        # (alpha, off by default: KovaLink 'openpilot longitudinal control', saved in P, from the next start), panda param 4 + 1
+        # KOVA kova_teslalongimpl_1210: 콤마 종방향(TACC 동안 가감속도 콤마) — 아래 순정 세 줄과 같은 꼴(알파·기본 꺼짐·P 저장·다음 시동), 판다 4+1
+        ret.alphaLongitudinalAvailable = True
+        if alpha_long:
+          ret.openpilotLongitudinalControl = True
+          ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
       return ret
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla)]
