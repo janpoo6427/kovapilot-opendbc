@@ -141,6 +141,9 @@ class CarState(CarStateBase):
     ret.steeringDisengage = fast_override
     if self.steer_pause and self.steer_override_age_frames < round(GEN2_PAUSE_FAULT_GRACE / DT_CTRL):
       ret.steerFaultTemporary = False
+    # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '3.A'): the pause for selfdrived (the alert) and modeld (the lane change)
+    # KOVA kova_teslasoftovimpl_1211: 쉼을 carState 칸으로(화면 글·차선 변경이 읽음)
+    ret.kovaSteerPause = self.steer_pause
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")

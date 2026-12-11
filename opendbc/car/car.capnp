@@ -258,6 +258,14 @@ struct CarState {
     staleConnected @3; # attachment was observed and disconnection has not been confirmed
   }
 
+  # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '3.A', '자동 차선 변경과 동작 충돌이 되지 않게'): openpilot steering
+  # pauses for the driver - the Tesla Model Y HW4.5 (Gen2 layout, panda TeslaSafetyFlags.GEN2_STEER_PAUSE) from a hard steering
+  # override (hands-on level 3, above 5 Nm) until hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm held 1.0 s (opendbc
+  # car/tesla/carstate.py update_gen2_steer_pause), whether openpilot steers or not. selfdrived shows the alert after 3 s of it
+  # while openpilot steers and modeld's lane change reads it (kovapilot AutoLaneChange). False on every other car.
+  # KOVA kova_teslasoftovimpl_1211: 핸들 쉼(테슬라 HW4.5) — 화면 글(3초 넘음)·차선 변경이 읽음, 다른 차는 늘 거짓.
+  kovaSteerPause @72 :Bool;
+
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
 
