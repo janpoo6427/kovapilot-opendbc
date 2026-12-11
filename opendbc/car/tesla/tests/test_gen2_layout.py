@@ -98,7 +98,10 @@ class TestTeslaGen2Layout(unittest.TestCase):
         self.assertEqual(len(CP.safetyConfigs), 1)
         self.assertEqual(CP.safetyConfigs[0].safetyModel, SafetyModel.tesla)
         # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned GEN2_LAYOUT -> + LONG_CONTROL with alpha_long (켬 = 4+1)
-        self.assertEqual(CP.safetyConfigs[0].safetyParam, TeslaSafetyFlags.GEN2_LAYOUT | (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))
+        # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '1.A'): pinned + GEN2_STEER_PAUSE, always on this path (4+8 / 4+8+1)
+        # KOVA kova_teslasoftovimpl_1211: 기대값 + GEN2_STEER_PAUSE(이 길에 늘 켬, 12/13)
+        self.assertEqual(CP.safetyConfigs[0].safetyParam,
+                         TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE | (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))
 
   def test_incomplete_gen2_layout_stays_no_output(self):
     cases = []

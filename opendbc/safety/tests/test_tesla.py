@@ -493,7 +493,9 @@ class TestTeslaGen2StockSafety(TeslaGen2PinsMixin, TestTeslaStockSafety):  # KOV
     config = CP.safetyConfigs[0]
     self.assertEqual(config.safetyModel, CarParams.SafetyModel.tesla)
     self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, int(config.safetyParam))
-    self.assertEqual(self.safety.get_current_safety_param(), TeslaSafetyFlags.GEN2_LAYOUT)
+    # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '1.A'): pinned GEN2_LAYOUT -> + GEN2_STEER_PAUSE (always on this path, 12)
+    # KOVA kova_teslasoftovimpl_1211: 기대값 + GEN2_STEER_PAUSE(이 길에 늘 켬, 12)
+    self.assertEqual(self.safety.get_current_safety_param(), TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE)
     self.assertEqual(self.safety.get_rx_checks_len(), 8)
 
 

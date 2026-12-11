@@ -99,8 +99,11 @@ class TestHW45DashcamUnlock(unittest.TestCase):
         CP = get_params(CAR.TESLA_MODEL_Y_HW45, gen2_fingerprint(), alpha_long)
         self.assertFalse(CP.dashcamOnly)
         # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B'): pinned GEN2_LAYOUT -> + LONG_CONTROL with alpha_long (켬 = 4+1)
+        # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '1.A'): pinned + GEN2_STEER_PAUSE, always on this path (4+8 / 4+8+1)
+        # KOVA kova_teslasoftovimpl_1211: 기대값 + GEN2_STEER_PAUSE(이 길에 늘 켬, 12/13)
         self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
-                         [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))])
+                         [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE |
+                           (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))])
         self.assertEqual(CP.kovaFlags, TeslaKovaFlags.PASSIVE_ONLY | TeslaKovaFlags.GEN2_LAYOUT | TeslaKovaFlags.GEN2_VEHICLE_BUS)
         self.assertEqual(CP.steerRatio, HW45_GEN2_STEER_RATIO)
         self.assertEqual(HW45_GEN2_STEER_RATIO, 14.0)
@@ -365,7 +368,9 @@ class TestHW45CarController(unittest.TestCase):
       with self.subTest(torque=torque):
         sent = self.run_cc(4, True, torque=torque)
         self.assertEqual(set(sent), {1 if steering else 0})
-        self.assertEqual(self.h.CI.CS.out.steeringDisengage, not steering)
+        # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '1.A'): pinned steeringDisengage not steering -> False (above 5 Nm: pause)
+        # KOVA kova_teslasoftovimpl_1211: 기대값 steeringDisengage 거짓(5 Nm 넘음 = 쉼, 종류 0 은 위 줄 그대로)
+        self.assertEqual(self.h.CI.CS.out.steeringDisengage, False)
 
   def test_never_sends_lkas(self):
     sent = []
