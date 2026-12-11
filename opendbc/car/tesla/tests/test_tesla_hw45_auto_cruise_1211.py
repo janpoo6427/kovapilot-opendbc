@@ -181,6 +181,27 @@ class TestPress(unittest.TestCase):
     rows = [self.car.tick(None, gas=True) for _ in range(50)]
     self.assertEqual(0, presses(rows))
 
+  def test_accelerator_held_from_the_first_update_is_no_press(self):
+    # card start or restart while the accelerator is held: only a press seen from released with valid CAN counts
+    car = Car(CP_with())
+    self.assertEqual(0, presses(car.run(2.0, gas=True)))
+    car.run(0.2)
+    self.assertEqual(1, presses(car.run(0.5, gas=True)))
+
+  def test_press_while_can_not_valid_is_no_press_moment(self):
+    ac = TeslaAutoCruise()
+    cs = fake_cs()
+    cs.out.canValid = False
+    ac.update(0, cs, True, False)
+    cs.out.gasPressed = True
+    ac.update(1, cs, True, False)  # the accelerator goes down while CAN is not valid
+    cs.out.canValid = True
+    out = []
+    for frame in range(2, 50):
+      ac.page1_frame = IDLE_FRAME
+      out.append(ac.update(frame, cs, True, False))
+    self.assertEqual([None] * 48, out)
+
   def test_menu_unread(self):
     ac = TeslaAutoCruise()
     cs = fake_cs(menu=None)

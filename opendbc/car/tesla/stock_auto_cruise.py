@@ -62,7 +62,7 @@ def _frames(seconds: float) -> int:
 class TeslaAutoCruise:
   def __init__(self):
     self.page1_frame: bytes | None = None  # the last real page 1 frame of bus 1 in this update (observe)
-    self.gas_prev = False
+    self.gas_prev: bool | None = None      # None until the first update: the accelerator held then is no press moment
     self.gas_frame: int | None = None      # start of the accelerator press that may press once
     self.press_frame: int | None = None    # our last press
     self.tacc_prev = False
@@ -90,6 +90,8 @@ class TeslaAutoCruise:
     if out.gearShifter == GearShifter.park:
       self.locked = False
     gas = bool(out.gasPressed)
+    if self.gas_prev is None or not out.canValid:
+      self.gas_prev = gas  # card start or restart, CAN not valid: only a press seen from released with valid CAN counts
     if gas and not self.gas_prev:
       self.gas_frame = frame
     self.gas_prev = gas
