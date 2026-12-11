@@ -10,6 +10,9 @@ from opendbc.car.tesla.values import GEN2_BUCKLE_PAGE0_TIMEOUT_NS, GEN2_STEER_DI
 from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
 from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
 from opendbc.car.tesla.values import GEN2_SWC_PAGE1_TIMEOUT_NS  # KOVA kova_tesladm_1210
+from opendbc.car import DT_CTRL  # KOVA kova_teslasoftovimpl_1211
+from opendbc.car.tesla.values import (GEN2_PAUSE_FAULT_GRACE, GEN2_PAUSE_RESUME_TIME, GEN2_PAUSE_RESUME_TORQUE,  # KOVA kova_teslasoftovimpl_1211
+                                      TeslaSafetyFlags)
 
 ButtonType = structs.CarState.ButtonEvent.Type  # KOVA kova_tesladm_1210
 GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
@@ -100,6 +103,44 @@ class CarState(CarStateBase):
     self.gen2_swc_page1_nanos = 0
     self.gen2_park_cancel_armed = False
     self.gen2_park_cancel_held = False
+    # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): Gen2 steering pause on a
+    # driver override (TeslaSafetyFlags.GEN2_STEER_PAUSE in the panda param): paused, the frames the resume condition has held,
+    # the frames since the last override frame (for the EAC_INHIBITED fault grace), set True on the update the pause ends
+    # KOVA kova_teslasoftovimpl_1211: Gen2 핸들 쉼 — 쉼 중·풀림 조건이 이어진 갱신 수·마지막 세게 잡은 뒤 갱신 수·쉼이 끝난 갱신에 참
+    self.gen2_steer_pause_enabled = bool(kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT) and \
+      any(cfg.safetyParam & TeslaSafetyFlags.GEN2_STEER_PAUSE for cfg in CP.safetyConfigs)
+    self.steer_pause = False
+    self.steer_pause_clear_frames = 0
+    self.steer_override_age_frames = 0
+    self.steer_pause_ended = False
+
+  def update_gen2_steer_pause(self, ret: structs.CarState, eac_status: str | None, fast_override: bool) -> None:
+    """KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): on the Gen2 layout with
+    GEN2_STEER_PAUSE a driver override (hands-on level 3, above 5 Nm) is not steeringDisengage (no disengage, no cancel, always-on
+    lateral stays): steering pauses until hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm held 1.0 s. The fast override
+    (EAC_INHIBITED with the high angle rate error) still disengages. EAC_INHIBITED is no steering fault during the pause up to
+    1.0 s after the last override frame.
+    KOVA kova_teslasoftovimpl_1211: 세게 잡음(손 감지 3·5 Nm) = steeringDisengage 아님(해제·TACC 끔·항시 조향 끔 0) → 조향만 쉼, 손 감지 < 3 ∧
+    EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 1.0 s 면 다시 · 빠른 급조향(EAC 오류 9)은 지금처럼 해제 · 쉼 중 EAC_INHIBITED 는 세게 잡은 뒤 1.0 s 까지 고장 아님."""
+    override = self.hands_on_level >= 3 or abs(ret.steeringTorque) > GEN2_STEER_DISENGAGE_TORQUE + 0.005
+    self.steer_pause_ended = False
+    if override:
+      self.steer_pause = True
+      self.steer_pause_clear_frames = 0
+      self.steer_override_age_frames = 0
+    else:
+      self.steer_override_age_frames += 1
+      if self.steer_pause:
+        # half a 0.01 Nm step below 0.5 Nm: the same raw values as panda tesla.h (|raw| < 50)
+        clear = eac_status == "EAC_AVAILABLE" and abs(ret.steeringTorque) < GEN2_PAUSE_RESUME_TORQUE - 0.005
+        self.steer_pause_clear_frames = self.steer_pause_clear_frames + 1 if clear else 0
+        if self.steer_pause_clear_frames >= round(GEN2_PAUSE_RESUME_TIME / DT_CTRL):
+          self.steer_pause = False
+          self.steer_pause_clear_frames = 0
+          self.steer_pause_ended = True
+    ret.steeringDisengage = fast_override
+    if self.steer_pause and self.steer_override_age_frames < round(GEN2_PAUSE_FAULT_GRACE / DT_CTRL):
+      ret.steerFaultTemporary = False
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
@@ -192,6 +233,10 @@ class CarState(CarStateBase):
     # KOVA kova_teslasteer_1210: Gen2 는 핸들 비틀림 5 Nm 넘음도 놓음(판다 tesla.h 와 같은 값 — 0.01 Nm 반 칸 위로 셈)
     if kova_flags(self.CP) & TeslaKovaFlags.GEN2_LAYOUT:
       ret.steeringDisengage = ret.steeringDisengage or abs(ret.steeringTorque) > GEN2_STEER_DISENGAGE_TORQUE + 0.005
+    # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): Gen2 steering pause, see update_gen2_steer_pause
+    # KOVA kova_teslasoftovimpl_1211: Gen2 핸들 쉼(update_gen2_steer_pause)
+    if self.gen2_steer_pause_enabled:
+      self.update_gen2_steer_pause(ret, eac_status, eac_status == "EAC_INHIBITED" and eac_error_code == "EAC_ERROR_HIGH_ANGLE_RATE_SAFETY")
 
     # Cruise state
     cruise_state = self.can_define.dv["DI_state"]["DI_cruiseState"].get(int(cp_party.vl["DI_state"]["DI_cruiseState"]), None)

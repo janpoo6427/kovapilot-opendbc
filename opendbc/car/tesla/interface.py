@@ -76,6 +76,10 @@ class CarInterface(CarInterfaceBase):
         if alpha_long:
           ret.openpilotLongitudinalControl = True
           ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
+        # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): a driver steering override
+        # pauses steering instead of disengaging, always on this path (no setting): panda param + 8 (carstate, carcontroller, tesla.h)
+        # KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡으면 해제 대신 조향만 쉼 — 설정 없이 이 길에 늘 켬, 판다 + 8
+        ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.GEN2_STEER_PAUSE.value
       return ret
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla)]

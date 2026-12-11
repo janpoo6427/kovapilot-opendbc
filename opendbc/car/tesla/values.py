@@ -142,6 +142,10 @@ class TeslaSafetyFlags(IntFlag):
   LONG_CONTROL = 1
   # Gen2 bus layout: panda does not expect UI_warning (0x311)
   GEN2_LAYOUT = 4
+  # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): with GEN2_LAYOUT, a driver steering
+  # override (hands-on level 3, above 5 Nm) pauses openpilot steering instead of disengaging (panda tesla.h)
+  # KOVA kova_teslasoftovimpl_1211: Gen2 + 이 비트 = 핸들 세게(손 감지 3·5 Nm) 잡으면 해제 대신 조향만 쉼(판다 tesla.h)
+  GEN2_STEER_PAUSE = 8
 
   # deprecated flags
   DAS_STEERING_3_BIT_DEPRECATED = 2
@@ -212,6 +216,20 @@ GEN2_STEER_DISENGAGE_TORQUE = 5.0
 # for this long reads not pressed (about every 0.1 s, like the 0x3A1 page 0 buckle above).
 # KOVA kova_tesladm_1210: 0x3C2 page 1(오른쪽 휠 누름) 장이 이만큼 안 오면 '안 누름'(약 0.1 s 마다, 위 0x3A1 버클과 같은 값).
 GEN2_SWC_PAGE1_TIMEOUT_NS = 500_000_000
+# KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): steering pause on a driver override
+# (TeslaSafetyFlags.GEN2_STEER_PAUSE). The pause ends after the hands-on level is below 3, the EPS reads EAC_AVAILABLE and
+# the torsion bar torque is below GEN2_PAUSE_RESUME_TORQUE for GEN2_PAUSE_RESUME_TIME without a break (panda tesla.h ends its
+# pause on the first such frame, so it is already over). openpilot then takes the wheel back from the measured angle with its
+# angle rate growing by GEN2_PAUSE_RESUME_ANGLE_ACCEL until the normal limits. The EPS reads EAC_INHIBITED while the driver
+# holds the wheel (it is back 0.06-0.53 s after hands-on < 3 on this car, RESULT 2-2): during the pause and up to
+# GEN2_PAUSE_FAULT_GRACE after the last override frame that is not a steering fault (no alert), later it is again.
+# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 이 1.0 s 이어지면
+# KOVA kova_teslasoftovimpl_1211: 다시 잡음(판다는 그 첫 장에 이미 풂). 되돌릴 땐 지금 각에서 각속도를 300 °/s² 로 키워 감(보통 한계까지).
+# KOVA kova_teslasoftovimpl_1211: 잡는 동안 EPS 는 EAC_INHIBITED → 쉼 중·마지막 세게 잡은 장 뒤 1.0 s 까지는 조향 고장 아님(알림 0), 그 뒤엔 고장.
+GEN2_PAUSE_RESUME_TORQUE = 0.5  # Nm
+GEN2_PAUSE_RESUME_TIME = 1.0  # s
+GEN2_PAUSE_RESUME_ANGLE_ACCEL = 300.0  # deg/s^2
+GEN2_PAUSE_FAULT_GRACE = 1.0  # s
 
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).

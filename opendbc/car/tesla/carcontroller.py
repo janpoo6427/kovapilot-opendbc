@@ -1,6 +1,7 @@
 import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus
+from opendbc.car import DT_CTRL  # KOVA kova_teslasoftovimpl_1211
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.tesla.teslacan import TeslaCAN
@@ -9,6 +10,7 @@ from opendbc.car.tesla.values import GEN2_STEER_DISENGAGE_TORQUE, HW45_GEN2_STEE
 from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
 from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.car.tesla.values import GEN2_PAUSE_RESUME_ANGLE_ACCEL  # KOVA kova_teslasoftovimpl_1211
 
 
 def get_safety_CP():
@@ -45,6 +47,10 @@ class CarController(CarControllerBase):
     self.stock_steering_latched = False
     self.stock_steering_prev = False
     self.angle_cmd_sent = False
+    # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): after a steering pause
+    # (carstate steer_pause) the angle rate openpilot may use grows from 0 (deg/s), None = not limited
+    # KOVA kova_teslasoftovimpl_1211: 쉼이 끝난 뒤 쓸 수 있는 각속도(°/s, 0 부터 키움), None = 제한 없음
+    self.resume_rate_dps: float | None = None
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -76,11 +82,34 @@ class CarController(CarControllerBase):
         self.stock_steering_prev = stock_now
       torsion_ok = abs(CS.out.steeringTorque) <= GEN2_STEER_DISENGAGE_TORQUE + 0.005
       lat_active = lat_active and torsion_ok and not self.stock_steering_latched
+      # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): no steering during the
+      # pause (DAS_steeringControl NONE at the measured angle, like the hands-on level 3 line above)
+      # KOVA kova_teslasoftovimpl_1211: 쉼 동안 조향 0(종류 NONE·지금 각, 위 손 감지 3 줄과 같은 꼴)
+      if CS.steer_pause:
+        lat_active = False
+        self.resume_rate_dps = 0.0
 
     if self.frame % 2 == 0:
+      apply_angle_prev = self.apply_angle_last  # KOVA kova_teslasoftovimpl_1211: 아래 되잡기 덩이가 씀(the resume block below uses it)
       # Angular rate limit based on speed
       self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                           lat_active, CarControllerParams, self.VM)
+      # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): taking the wheel back after a
+      # pause, the request moves from the last sent angle by at most the growing rate, then the same limits as the line above,
+      # until that rate is above the largest per frame rate (MAX_ANGLE_RATE) or steering stops again
+      # KOVA kova_teslasoftovimpl_1211: 쉼 뒤 되잡을 땐 요청을 마지막 보낸 각에서 키워 가는 각속도 안으로 → 위 줄과 같은 한계로 다시 셈,
+      # KOVA kova_teslasoftovimpl_1211: 그 각속도가 한 장 최대(MAX_ANGLE_RATE)를 넘거나 조향이 다시 멈추면 끝
+      if self.resume_rate_dps is not None:
+        if lat_active:
+          self.resume_rate_dps += GEN2_PAUSE_RESUME_ANGLE_ACCEL * DT_CTRL * CarControllerParams.STEER_STEP
+          step = self.resume_rate_dps * DT_CTRL * CarControllerParams.STEER_STEP
+          angle_request = float(np.clip(actuators.steeringAngleDeg, apply_angle_prev - step, apply_angle_prev + step))
+          self.apply_angle_last = apply_steer_angle_limits_vm(angle_request, apply_angle_prev, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
+                                                              lat_active, CarControllerParams, self.VM)
+          if step > CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE:
+            self.resume_rate_dps = None
+        elif not CS.steer_pause:
+          self.resume_rate_dps = None
 
       can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
       # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 stock steering

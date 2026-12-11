@@ -103,6 +103,27 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
       if (safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE)) {
         safety.steering_disengage = true;
       }
+
+      // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): with param 8 the driver
+      // override (hands-on level 3, above 5 Nm) pauses steering instead of disengaging: controls_allowed, lateral_engaged and
+      // longitudinal stay, ANGLE_CONTROL is blocked (tx hook) until a frame with hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm.
+      // The fast override (EAC_INHIBITED with the high angle rate error) still disengages.
+      // KOVA kova_teslasoftovimpl_1211: param 8 이면 세게 잡음(손 감지 3·5 Nm) = 해제 대신 조향만 쉼 — 허락·항시 조향·종방향 그대로, 손 감지 < 3 ∧
+      // KOVA kova_teslasoftovimpl_1211: EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 장까지 ANGLE 막음(tx 훅) · 빠른 급조향(EAC 오류 9)은 그대로 해제
+      const uint16_t TESLA_FLAG_GEN2_STEER_PAUSE = 8;
+      if (GET_FLAG(safety_setup.current_safety_param, TESLA_FLAG_GEN2_STEER_PAUSE)) {
+        const int TESLA_GEN2_RESUME_TORQUE = 49;  // 0.01 Nm, |torque| < 0.5 Nm
+        const bool driver_override = (hands_on_level >= 3U) ||
+                                     safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE);
+        if (driver_override) {
+          safety.tesla_steer_pause = true;
+        } else if ((eac_status == 1U) && !safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_RESUME_TORQUE, -TESLA_GEN2_RESUME_TORQUE)) {
+          safety.tesla_steer_pause = false;  // EAC_AVAILABLE
+        } else {
+          // still paused, or not paused
+        }
+        safety.steering_disengage = (eac_status == 0U) && (eac_error_code == 9U);
+      }
     }
 
     // KOVA kova_teslaaolimpl_1210 (janpoo 12/10 17:44 'bfayers hw45 기준', 18:13 '상시조향 켬이 유지, 끔이 끔'): the steering
@@ -269,6 +290,12 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
 
     if (safety.tesla_stock_lkas) {
       // Don't allow any steering commands when stock LKAS is active
+      violation = true;
+    }
+
+    // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): no ANGLE_CONTROL during the
+    // Gen2 steering pause (rx hook, param 8). KOVA kova_teslasoftovimpl_1211: Gen2 핸들 쉼 동안 ANGLE 막음(rx 훅, param 8)
+    if (safety.tesla_steer_pause && steer_control_enabled) {
       violation = true;
     }
   }

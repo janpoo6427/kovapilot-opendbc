@@ -415,6 +415,10 @@ typedef struct {
   bool steering_disengage;
   bool steering_disengage_prev;
   bool cruise_engaged_prev;
+  // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): Tesla Gen2 steering pause (param 8,
+  // tesla.h). Here it takes the padding byte before vehicle_speed, so the state copies keep their size (2048 B MPU region).
+  // KOVA kova_teslasoftovimpl_1211: 테슬라 Gen2 핸들 쉼(param 8, tesla.h) — vehicle_speed 앞 빈 바이트 자리라 안전 상태 크기 그대로.
+  bool tesla_steer_pause;
   struct sample_t vehicle_speed;
   struct sample_t vehicle_speed_2;
   bool vehicle_moving;
