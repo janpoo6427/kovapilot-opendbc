@@ -93,7 +93,7 @@ class TestStockLfaChime(unittest.TestCase):
   def test_chime_with_a_text_left_stays(self):
     texts = [("ALERTS_1", v) for v in (1, 2, 11, 21, 33)] + [("ALERTS_2", v) for v in (5, 7, 8, 9, 10, 12, 16, 21)]
     texts += [("ALERTS_3", v) for v in (17, 18, 26)] + [("ALERTS_4", v) for v in (3, 5, 64, 120, 245)]
-    texts += [("ALERTS_5", v) for v in (1, 2, 6, 11, 12)]
+    texts += [("ALERTS_5", v) for v in (1, 2, 7, 11, 12)]  # KOVA kova_trailerwarnfix_1211: 6 (trailer) is listed now, 7 stays
     for (name, value), long in itertools.product(texts, (False, True)):
       self._check_kept({**CAMERA, name: value}, long=long)
     # a listed ADAS text with a text that stays

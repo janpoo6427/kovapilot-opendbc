@@ -259,7 +259,11 @@ CLEAR_LANE_CHANGE_OK_PROMPT = True
 #             20 SPEED_REDUCED_FOR_SAFETY_CONSTRUCTION_ZONE_DETECTED, 21 VEHICLE_SPEED_LIMITED_SENSOR_DETECTION_RANGE_LIMITED,
 #             29 VEHICLE_SPEED_LIMITED_MERGING_LANES_AHEAD, 30 VEHICLE_SPEED_LIMITED_CONSTRUCTION_ZONE_DETECTED,
 #             31 VEHICLE_SPEED_TEMPORARILY_LIMITED_FOR_SAFETY
-#   ALERTS_5: 3 SMART_CRUISE_CONTROL_DEACTIVATED, 4 SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET, 5 USE_SWITCH_OR_PEDAL_TO_ACCELERATE
+#   ALERTS_5: 3 SMART_CRUISE_CONTROL_DEACTIVATED, 4 SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET, 5 USE_SWITCH_OR_PEDAL_TO_ACCELERATE,
+#             KOVA kova_trailerwarnfix_1211 (janpoo 12/11 14:29 "1. A", "3. A"): 6 DRIVER_ASSISTNCE_SYSTEM_LIMITED_TRAILER_ATTACHED
+#             (IONIQ 9 rlog 00000808 segments 16 to 27 with a trailer: 8 times, no sound value; like carrot
+#             _suppress_trailer_mode_warning, here with openpilot longitudinal like the rest of this list)
+#             KOVA kova_trailerwarnfix_1211: 트레일러 연결 '주행보조 제한' 글(6)도 콤마 종방향일 때 지움.
 # Every other value (ALERTS_1 collision and emergency warnings, take control, hands on, faults; ALERTS_3 17 and 18 and ALERTS_5
 # 2, 11 and 12 by decision, janpoo 12/03 12:37 "3. A") and the sounds stay stock.
 # rlogs 000007cf, 000007cb and 000007c8: ALERTS_2 6 37 times, ALERTS_3 8/9/10 33 times, 19 4 times (about 0.1 s after the turn
@@ -268,7 +272,7 @@ CCNC_ADAS_TEXTS = {
   "ALERTS_2": (3, 4, 6),
   "ALERTS_3": (1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28),
   "ALERTS_4": (1, 2, 16, 19, 20, 21, 29, 30, 31),
-  "ALERTS_5": (3, 4, 5),
+  "ALERTS_5": (3, 4, 5, 6),  # KOVA kova_trailerwarnfix_1211: + 6 trailer attached
 }
 
 # CCNC_0x161 LFA_ICON (DBC VAL_ 353 LFA_ICON): 1 GRAY, 2 GREEN. The stock camera keeps the cluster LFA icon gray

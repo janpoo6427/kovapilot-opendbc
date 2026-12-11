@@ -969,7 +969,11 @@ static uint8_t hyundai_canfd_ccnc_display_bits(uint8_t i) {
 //   ALERTS_4: 1 and 2 take the foot off the accelerator or the brake pedal, 16 set speed changed, 19 to 21 and 29 to 31 the
 //             stock cruise's vehicle speed reduced or limited (merging lanes ahead, construction zone, sensor detection range
 //             limited, temporarily for safety; kova_advmsg2_1203, janpoo 12/03 12:37 '2. A', not seen in these rlogs)
-//   ALERTS_5: 3 smart cruise deactivated, 4 smart cruise conditions not met, 5 use the switch or the pedal to accelerate
+//   ALERTS_5: 3 smart cruise deactivated, 4 smart cruise conditions not met, 5 use the switch or the pedal to accelerate,
+//             KOVA kova_trailerwarnfix_1211 (janpoo 12/11 14:29 '1. A', '3. A'): 6 driver assistance limited, trailer attached
+//             (IONIQ 9 rlog 00000808 segments 16 to 27 with a trailer: 8 times, 10 s when it was attached and 4 s about 2 s
+//             after the cruise came on, SOUNDS_1 to SOUNDS_4 0 in all of them; like carrot _suppress_trailer_mode_warning)
+//             KOVA kova_trailerwarnfix_1211: 트레일러 연결 '주행보조 제한' 글(6)도 콤마 종방향일 때 지움.
 // Every other value (the ALERTS_1 collision and emergency warnings, take control, hands on, faults; ALERTS_3 17 and 18 and
 // ALERTS_5 2, 11 and 12 stay by decision, janpoo 12/03 12:37 '3. A'), the sounds, every other
 // bit and frame, the counter and the number of frames stay stock; the checksum is redone. The host copy clears the same list
@@ -1002,7 +1006,7 @@ static bool hyundai_canfd_ccnc_text_listed(uint8_t field, uint8_t value) {
     0x00000058U,  // ALERTS_2: 3, 4, 6
     0x1BF8079EU,  // ALERTS_3: 1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28
     0xE0390006U,  // ALERTS_4: 1, 2, 16, 19, 20, 21, 29, 30, 31
-    0x00000038U,  // ALERTS_5: 3, 4, 5
+    0x00000078U,  // ALERTS_5: 3, 4, 5, 6 (KOVA kova_trailerwarnfix_1211: + 6 trailer attached)
   };
   return (value < 32U) && (((HYUNDAI_CANFD_CCNC_TEXT_LISTED[field] >> value) & 1U) != 0U);
 }
