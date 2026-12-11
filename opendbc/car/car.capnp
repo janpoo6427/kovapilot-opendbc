@@ -443,6 +443,13 @@ struct CarControl {
   # panda flag CANFD_ADRV_BLINK_HOLD the car controller holds it by the camera ADRV_0x1ea byte 3 bits 5-6 instead of SPAS.
   # KOVA kova_adrvhold2_1209: 그 깜빡이가 운전자 것(원터치 유지·그 차선 변경) — 판다 비트가 있으면 SPAS 대신 0x1EA 유지 비트로.
   kovaTurnSignalHold @24: Bool;
+  # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A', 글 1580904340313481348): openpilot does not take the wheel back after
+  # the driver ended a lane change against it during the Tesla steering pause, until the model ends that lane change
+  # (modelV2.meta.kovaSteerHold, with latActive; kovapilot AutoLaneChange). On the Tesla Gen2 layout with GEN2_STEER_PAUSE the car
+  # controller steers as in the pause (DAS_steeringControl NONE, the slow take back after it) and carState.kovaSteerPause stays
+  # true; every other car ignores it.
+  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 — ② 로 차선 변경을 끝낸 뒤 모델이 끝낼 때까지 다시 안 잡음, 테슬라 Gen2 쉼 비트 차만 봄.
+  kovaSteerHold @25: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);

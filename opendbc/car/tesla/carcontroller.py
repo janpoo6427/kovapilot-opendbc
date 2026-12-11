@@ -11,6 +11,7 @@ from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_adrvonly2_1210:
 from opendbc.car.kova_flags import kova_flags  # KOVA kova_adrvonly2_1210: 우리 표시는 kovaFlags 칸에
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.tesla.values import GEN2_PAUSE_RESUME_ANGLE_ACCEL  # KOVA kova_teslasoftovimpl_1211
+from opendbc.car.tesla.values import TeslaSafetyFlags  # KOVA kova_teslasoftovimpl_1211 4차
 
 
 def get_safety_CP():
@@ -51,6 +52,11 @@ class CarController(CarControllerBase):
     # (carstate steer_pause) the angle rate openpilot may use grows from 0 (deg/s), None = not limited
     # KOVA kova_teslasoftovimpl_1211: 쉼이 끝난 뒤 쓸 수 있는 각속도(°/s, 0 부터 키움), None = 제한 없음
     self.resume_rate_dps: float | None = None
+    # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A'): CarControl.kovaSteerHold is read with the pause bit only
+    # (other Teslas and the bit off never hold)
+    # KOVA kova_teslasoftovimpl_1211 4차: 붙듦(CarControl.kovaSteerHold)은 쉼 비트가 있을 때만 봄
+    self.gen2_steer_hold_enabled = self.gen2_layout and \
+      any(cfg.safetyParam & TeslaSafetyFlags.GEN2_STEER_PAUSE for cfg in CP.safetyConfigs)
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -67,6 +73,7 @@ class CarController(CarControllerBase):
     # KOVA kova_teslasteer_1210: Gen2 는 판다 tesla.h 처럼 비틀림 5 Nm 넘으면 놓고, 순정 조향 래치(NONE 아닌 종류의 오름 —
     # KOVA kova_teslasteer_1210: 마지막으로 보낸 것이 ANGLE 이면 안 잡음, NONE 에 풀림)를 따라 셈 — 래치 중엔 판다가 순정 것을 넘기고
     # KOVA kova_teslasteer_1210: 우리 것은 막으니 조향도 보냄도 안 함
+    steer_hold = False  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦(아래 Gen2 덩이)
     if self.gen2_layout:
       for stock_type in CS.stock_steering_types:
         stock_now = stock_type != 0
@@ -85,7 +92,13 @@ class CarController(CarControllerBase):
       # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): no steering during the
       # pause (DAS_steeringControl NONE at the measured angle, like the hands-on level 3 line above)
       # KOVA kova_teslasoftovimpl_1211: 쉼 동안 조향 0(종류 NONE·지금 각, 위 손 감지 3 줄과 같은 꼴)
-      if CS.steer_pause:
+      # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A', 글 1580904340313481348): the hold after a lane change the
+      # driver ended against it (CarControl.kovaSteerHold with latActive) steers as the pause: NONE, then the slow take back;
+      # carstate shows it in carState.kovaSteerPause from its next update
+      # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 = 쉼과 같은 조향(NONE·뒤에 천천히 되잡기), 다음 갱신부터 carState.kovaSteerPause 도 참
+      steer_hold = self.gen2_steer_hold_enabled and CC.latActive and bool(getattr(CC, "kovaSteerHold", False))
+      CS.steer_hold = steer_hold
+      if CS.steer_pause or steer_hold:
         lat_active = False
         self.resume_rate_dps = 0.0
 
@@ -108,7 +121,7 @@ class CarController(CarControllerBase):
                                                               lat_active, CarControllerParams, self.VM)
           if step > CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE:
             self.resume_rate_dps = None
-        elif not CS.steer_pause:
+        elif not CS.steer_pause and not steer_hold:  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 동안도 되잡기 기다림
           self.resume_rate_dps = None
 
       can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))

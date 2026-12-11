@@ -113,6 +113,9 @@ class CarState(CarStateBase):
     self.steer_pause_clear_frames = 0
     self.steer_override_age_frames = 0
     self.steer_pause_ended = False
+    # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A'): the hold the car controller applied last step (CarControl.kovaSteerHold)
+    # KOVA kova_teslasoftovimpl_1211 4차: carcontroller 가 지난 걸음에 건 붙듦
+    self.steer_hold = False
 
   def update_gen2_steer_pause(self, ret: structs.CarState, eac_status: str | None, fast_override: bool) -> None:
     """KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): on the Gen2 layout with
@@ -143,7 +146,8 @@ class CarState(CarStateBase):
       ret.steerFaultTemporary = False
     # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '3.A'): the pause for selfdrived (the alert) and modeld (the lane change)
     # KOVA kova_teslasoftovimpl_1211: 쉼을 carState 칸으로(화면 글·차선 변경이 읽음)
-    ret.kovaSteerPause = self.steer_pause
+    # KOVA kova_teslasoftovimpl_1211 4차: the hold shows as the pause (the alert's 3 s, no lane change start). KOVA 4차: 붙듦도 쉼으로 보임
+    ret.kovaSteerPause = self.steer_pause or self.steer_hold
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
     autopark_now = autopark_state in ("ACTIVE", "COMPLETE", "SELFPARK_STARTED")
