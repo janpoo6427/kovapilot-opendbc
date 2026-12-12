@@ -15,6 +15,8 @@ from opendbc.car.tesla.values import TeslaSafetyFlags  # KOVA kova_teslasoftovim
 from opendbc.car.can_definitions import CanData  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.stock_auto_cruise import SWC_ADDR, TeslaAutoCruise, tesla_auto_cruise_enabled  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.values import CANBUS  # KOVA kova_teslaautocruiseimpl_1211
+from opendbc.car.tesla.teslacan import lane_departure_haptic_supported  # KOVA kova_teslasettingsimpl_1212
+from opendbc.safety import ALTERNATIVE_EXPERIENCE  # KOVA kova_teslasettingsimpl_1212
 
 
 def get_safety_CP():
@@ -67,6 +69,19 @@ class CarController(CarControllerBase):
     self.auto_cruise = TeslaAutoCruise() if tesla_auto_cruise_enabled(CP) else None
     self.stock_auto_cruise_allowed = True
     self.auto_cruise_entry_blocked = False
+    # KOVA kova_teslasettingsimpl_1212 (janpoo 12/12 12:28:02 '1.A', 14:17:39 승인 1581178197377159190): ALTERNATIVE_EXPERIENCE.
+    # LANE_DEPARTURE_HAPTIC on the Gen2 layout (teslacan.lane_departure_haptic_supported), read at the first use (the host sets
+    # alternativeExperience after the controller exists), like the Hyundai carcontroller
+    # KOVA kova_teslasettingsimpl_1212: 차선 이탈 진동 비트(Gen2 만) — 처음 쓸 때 읽음(host 가 컨트롤러를 만든 뒤 비트를 넣음, 현대와 같은 꼴)
+    self.lane_departure_haptic = None
+
+  def lane_departure_haptic_enabled(self):
+    """KOVA kova_teslasettingsimpl_1212: ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC on the Gen2 layout, read once at the first use (from the
+    next start, like the panda flag). KOVA: 차선 이탈 진동 비트(Gen2), 처음 한 번 읽음."""
+    if self.lane_departure_haptic is None:
+      self.lane_departure_haptic = bool(lane_departure_haptic_supported(self.CP) and
+                                        self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
+    return self.lane_departure_haptic
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -134,7 +149,16 @@ class CarController(CarControllerBase):
         elif not CS.steer_pause and not steer_hold:  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 동안도 되잡기 기다림
           self.resume_rate_dps = None
 
-      can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active))
+      # KOVA kova_teslasettingsimpl_1212 (janpoo 12/12 12:28:02 '1.A', 14:17:39 승인 1581178197377159190): with the flag the wheel
+      # vibration (DAS_steeringHapticRequest) while kovapilot warns a lane departure (hudControl.left/rightLaneDepart from controlsd)
+      # on a side whose turn signal is off, like the Hyundai carcontroller; without it always 0 (the stock lane departure values never go
+      # out). The angle, control type, counter and timing stay, also in the frames sent while not steering (NONE).
+      # KOVA kova_teslasettingsimpl_1212: 비트 켬이면 그쪽 깜빡이가 꺼진 쪽 이탈 경고(controlsd hud) 때 진동 1, 끔이면 늘 0(순정 ldw 값 안 옮김) —
+      # KOVA kova_teslasettingsimpl_1212: 각·종류·카운터·보내는 때 그대로, 조향 안 할 때(NONE) 장도 같은 규칙
+      hud = CC.hudControl
+      haptic = self.lane_departure_haptic_enabled() and \
+        bool((hud.leftLaneDepart and not CS.out.leftBlinker) or (hud.rightLaneDepart and not CS.out.rightBlinker))
+      can_sends.append(self.tesla_can.create_steering_control(self.apply_angle_last, lat_active, haptic))  # KOVA kova_teslasettingsimpl_1212: + haptic
       # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 stock steering
       # latch: not sent (panda forwards the stock one), else remember what we sent
       # KOVA kova_teslasteer_1210: Gen2 순정 조향 래치 중엔 안 보냄(판다가 순정 것을 넘김), 아니면 보낸 종류를 기억
