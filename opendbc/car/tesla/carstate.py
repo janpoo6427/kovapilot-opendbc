@@ -17,6 +17,11 @@ from opendbc.car.tesla.stock_auto_cruise import AUTOSTEER_MENU_FRESH_NS, WHEEL_C
 
 ButtonType = structs.CarState.ButtonEvent.Type  # KOVA kova_tesladm_1210
 GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
+# KOVA kova_teslasettingsimpl_1212 2부 (janpoo 12/12 14:17:39, 글 1581178197377159190): the Gen2 blind-spot frame 0x399 DAS_statusGen2 comes
+# every 0.5 s (12/10 and 12/11 logs: 2,275 gaps, median 0.500 s, largest 0.512 s), so it is fresh (carState.blindspotFresh) within this:
+# one lost frame (about 1.0 s) still reads fresh, two (1.5 s) do not
+# KOVA kova_teslasettingsimpl_1212 2부: 0x399 는 0.5초마다(잰 틈 최대 0.512 s) → 1.2 s 안에 오면 살아 있음(한 장 빠져도 살아 있음, 두 장이면 끊김)
+GEN2_BLINDSPOT_FRESH_NS = 1_200_000_000
 
 
 class VehicleBusParser(CANParser):
@@ -348,6 +353,14 @@ class CarState(CarStateBase):
       # Gen2 layout has no UI_warning (0x311) and sends DAS_status as 0x399
       ret.leftBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearLeft"] != 0
       ret.rightBlindspot = cp_ap_party.vl["DAS_statusGen2"]["DAS_blindSpotRearRight"] != 0
+      # KOVA kova_teslasettingsimpl_1212 2부: the blind-spot signal is alive (the automatic lane change and KovaLink read it): a 0x399
+      # frame came within GEN2_BLINDSPOT_FRESH_NS and neither side reads SNA (3; 1 and 2 are the warning levels, a car there)
+      # KOVA kova_teslasettingsimpl_1212 2부: 사각지대 신호 살아 있음 = 0x399 가 1.2 s 안에 옴 ∧ 왼·오 모두 SNA(3) 아님(1·2 = 경고 단계, 차 있음)
+      blindspot_seen = cp_ap_party.ts_nanos["DAS_statusGen2"]["DAS_blindSpotRearLeft"]
+      blindspot_sna = any(self.can_define.dv["DAS_statusGen2"][sig].get(int(cp_ap_party.vl["DAS_statusGen2"][sig])) == "SNA"
+                          for sig in ("DAS_blindSpotRearLeft", "DAS_blindSpotRearRight"))
+      ret.blindspotFresh = blindspot_seen > 0 and 0 <= cp_ap_party._last_update_nanos - blindspot_seen <= GEN2_BLINDSPOT_FRESH_NS and \
+        not blindspot_sna
 
       # Doors and turn signals come from vehicle CAN (bus 1). Without that bus, or while it is not valid, the doors
       # read as open and no turn signal is reported, so a missing source never reads as closed.
