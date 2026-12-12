@@ -32,7 +32,11 @@ class CarInterface(CarInterfaceBase):
   # idle frame byte for byte (the DBC leaves bits of it undefined), so it reads the raw frames of this update first; without the
   # setting (no auto_cruise) nothing changes. KOVA: 자동 크루즈는 진짜 쉼 장을 바이트까지 견줌 → 이번 갱신 원 장을 먼저 봄, 설정 끔이면 바뀜 0
   def update(self, can_packets):
-    auto_cruise = getattr(self.CC, "auto_cruise", None)
+    # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478):
+    # the controller is made at the first use (card sets the flag after the controller exists): from the first update, before observe
+    # KOVA kova_teslaacfix_1212: 처음 쓸 때 만듦(card 는 컨트롤러를 만든 뒤 비트) — 첫 갱신부터, observe 앞에서
+    make = getattr(self.CC, "auto_cruise_controller", None)
+    auto_cruise = make() if make is not None else None
     if auto_cruise is not None:
       auto_cruise.observe(can_packets)
     return super().update(can_packets)

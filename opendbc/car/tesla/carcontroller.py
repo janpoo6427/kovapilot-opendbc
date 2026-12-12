@@ -69,6 +69,11 @@ class CarController(CarControllerBase):
     self.auto_cruise = TeslaAutoCruise() if tesla_auto_cruise_enabled(CP) else None
     self.stock_auto_cruise_allowed = True
     self.auto_cruise_entry_blocked = False
+    # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478): card sets
+    # alternativeExperience after the controller exists (card.py get_car, then the flags), so without the flag here it is read once at
+    # the first use (auto_cruise_controller, also from the interface update before observe), like lane_departure_haptic_enabled below
+    # KOVA kova_teslaacfix_1212: card 는 컨트롤러를 만든 뒤 비트를 넣음 → 여기서 비트가 없으면 처음 쓸 때 한 번 읽음(interface update 의 observe 앞에서도)
+    self.auto_cruise_read = self.auto_cruise is not None
     # KOVA kova_teslasettingsimpl_1212 (janpoo 12/12 12:28:02 '1.A', 14:17:39 승인 1581178197377159190): ALTERNATIVE_EXPERIENCE.
     # LANE_DEPARTURE_HAPTIC on the Gen2 layout (teslacan.lane_departure_haptic_supported), read at the first use (the host sets
     # alternativeExperience after the controller exists), like the Hyundai carcontroller
@@ -82,6 +87,17 @@ class CarController(CarControllerBase):
       self.lane_departure_haptic = bool(lane_departure_haptic_supported(self.CP) and
                                         self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
     return self.lane_departure_haptic
+
+  def auto_cruise_controller(self):
+    """KOVA kova_teslaacfix_1212: the automatic cruise controller (TeslaAutoCruise) or None. Made in __init__ when the flag was
+    already set (the order before, unchanged), else at the first use with the flag read once then; it stays for this start (a changed
+    setting from the next start, like the panda flag). KOVA: 자동 크루즈 컨트롤러 — 비트가 먼저면 __init__ 에서(그대로), 아니면 처음 쓸 때
+    한 번 읽어 만듦, 그 시동 동안 그대로."""
+    if not self.auto_cruise_read:
+      self.auto_cruise_read = True
+      if tesla_auto_cruise_enabled(self.CP):
+        self.auto_cruise = TeslaAutoCruise()
+    return self.auto_cruise
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -199,6 +215,7 @@ class CarController(CarControllerBase):
 
     # KOVA kova_teslaautocruiseimpl_1211: one press frame on the vehicle bus at the accelerator press moment (stock_auto_cruise.py)
     # KOVA kova_teslaautocruiseimpl_1211: 악셀 밟는 순간 버스 1 에 누름 장 한 장(stock_auto_cruise.py)
+    self.auto_cruise_controller()  # KOVA kova_teslaacfix_1212: the flag read at the first use / 처음 쓸 때 비트 읽음
     if self.auto_cruise is not None:
       press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked)
       if press is not None:
