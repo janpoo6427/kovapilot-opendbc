@@ -1294,11 +1294,15 @@ FW_VERSIONS = {
     (Ecu.fwdRadar, 0x7d0, None): [
       b'\xf1\x00MV__ RDR -----      1.00 1.02 99110-DO700         ',
       b'\xf1\x00MV__ RDR -----      1.00 1.02 99110-DO000         ',
+      # KOVA kova_ev9fw_1216: janpoo EV9 KOR (EV9_Kova_fingerprint_20261216-1.txt)
+      b'\xf1\x00MV__ RDR -----      1.00 1.04 99110-DO000         ',
     ],
     (Ecu.fwdCamera, 0x7c4, None): [
       b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.01 99211-DO000 230419',
       b'\xf1\x00MV  MFC  AT USA LHD 1.00 1.02 99211-DO000 230616',
       b'\xf1\x00MV  MFC  AT EUR LHD 1.00 1.02 99211-DO000 230616',
+      # KOVA kova_ev9fw_1216: janpoo EV9 KOR (EV9_Kova_fingerprint_20261216-1.txt)
+      b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.02 99211-DO100 241223',
     ],
   },
   CAR.HYUNDAI_STARIA_4TH_GEN: {

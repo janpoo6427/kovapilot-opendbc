@@ -2,13 +2,16 @@
 
 kova picks CAN-FD angle steering and longitudinal from the messages a car sends, not from its name, so an EV9 that sends the
 IONIQ 9 messages takes the IONIQ 9 path (decision 1A: no EV9 longitudinal line). The EV9 adds only:
-- its platform (wheelbase 3.1, steer ratio 16.02, decision 4A) and the five carrot firmware rows, fuzzy rules not widened (2A)
+- its platform (wheelbase 3.1, steer ratio 16.02, decision 4A) and the five carrot firmware rows, fuzzy rules not widened (2A);
+  kova_ev9fw_1216 adds janpoo's two EV9 KOR rows (2026-12-16) as they are, so the fuzzy range is the one the seven rows give
+  (2A changed, janpoo 2026-12-16 18:47)
 - an EV9 whose messages the angle steering profile does not take (LKA, HDA2 LKAS_ALT, no 0xCB, one length off) is dashcam
   only, dashcamOnly alone: the safety configs and the longitudinal fields stay what the shared code gives (3A)
 - turn signals: on the EV9 only, LAMP or LAMP_ALT even when USE_ALT_LAMP is 0 (5A)
-No EV9 drive has been seen: the fingerprints are synthetic (the IONIQ 9 test fingerprint and one change at a time).
+No EV9 drive has been seen: the CAN fingerprints are synthetic (the IONIQ 9 test fingerprint and one change at a time).
 KOVA: EV9(carrot 등록 차). 각도 조향·종방향은 메시지로 정해져 아이오닉 9 꼴이면 아이오닉 9와 같은 길. FW 5줄(대략 일치 넓히지
 않음), 각도 프로필이 안 맞으면 대시캠(dashcamOnly만), 깜빡이는 EV9만 LAMP 또는 LAMP_ALT. EV9 기록이 없어 지문은 합성.
+kova_ev9fw_1216: 장푸님 EV9 KOR FW 2줄(12/16)을 그대로 더함 → 대략 일치는 7줄이 주는 범위(카메라 DO000·DO100, 230419~241223).
 """
 import copy
 import unittest
@@ -40,6 +43,13 @@ CARROT_CAMERA = (
   b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.01 99211-DO000 230419',
   b'\xf1\x00MV  MFC  AT USA LHD 1.00 1.02 99211-DO000 230616',
   b'\xf1\x00MV  MFC  AT EUR LHD 1.00 1.02 99211-DO000 230616',
+)
+# KOVA kova_ev9fw_1216: janpoo EV9 KOR (EV9_Kova_fingerprint_20261216-1.txt), added as they are (janpoo 2026-12-16 18:47)
+JANPOO_RADAR = (
+  b'\xf1\x00MV__ RDR -----      1.00 1.04 99110-DO000         ',
+)
+JANPOO_CAMERA = (
+  b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.02 99211-DO100 241223',
 )
 # CarParams fields set from the platform name and specs only (EV9 3.1 m / 16.02 against IONIQ 9 3.13 m / 16.02)
 SPEC_FIELDS = {"carFingerprint", "wheelbase", "steerRatio", "centerToFront", "rotationalInertiaPerMass",
@@ -126,8 +136,9 @@ class TestKiaEV9Platform(unittest.TestCase):
   def test_carrot_firmware_rows_only(self):
     fws = FW_VERSIONS[CAR.KIA_EV9]
     self.assertEqual(set(fws), {(Ecu.fwdRadar, 0x7d0, None), (Ecu.fwdCamera, 0x7c4, None)})
-    self.assertEqual(tuple(fws[(Ecu.fwdRadar, 0x7d0, None)]), CARROT_RADAR)
-    self.assertEqual(tuple(fws[(Ecu.fwdCamera, 0x7c4, None)]), CARROT_CAMERA)
+    # the carrot rows, then janpoo's 2026-12-16 rows (kova_ev9fw_1216)
+    self.assertEqual(tuple(fws[(Ecu.fwdRadar, 0x7d0, None)]), CARROT_RADAR + JANPOO_RADAR)
+    self.assertEqual(tuple(fws[(Ecu.fwdCamera, 0x7c4, None)]), CARROT_CAMERA + JANPOO_CAMERA)
 
   def test_exact_fingerprint(self):
     for radar in CARROT_RADAR:
@@ -148,11 +159,23 @@ class TestKiaEV9Platform(unittest.TestCase):
           self.assertEqual(match_fw_to_car(fw(radar, camera), "", log=False), (False, {EV9_NAME}))
 
   def test_fuzzy_rules_not_widened(self):
-    # decision 2A: a camera date outside 2023-04-19..06-16 or another part number is not an EV9 (and no other car)
-    for camera in (b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO000 240403',  # date after the carrot rows
-                   b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO000 230418',  # date before
-                   b'\xf1\x00MV  MFC  AT CAN LHD 1.00 1.00 99211-DO100 240403'):  # sunnypilot ev9-new row, not taken
+    # decision 2A: a camera date outside 2023-04-19..06-16 or another part number is not an EV9 (and no other car).
+    # kova_ev9fw_1216 (2A changed, janpoo 2026-12-16 18:47): janpoo's camera row (DO100 241223) makes the range part DO000 or
+    # DO100 and a date inside 2023-04-19..2024-12-23, so the first and the third camera are an EV9 now
+    for camera, expected in ((b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO000 240403', (False, {EV9_NAME})),  # date after the carrot rows, inside now
+                             (b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO000 230418', (True, set())),  # date before
+                             (b'\xf1\x00MV  MFC  AT CAN LHD 1.00 1.00 99211-DO100 240403', (False, {EV9_NAME}))):  # sunnypilot ev9-new row, taken now
       for radar in (CARROT_RADAR[1], b'\xf1\x00MV__ RDR -----      1.00 1.03 99110-DO000         '):
+        with self.subTest(radar=radar, camera=camera):
+          self.assertEqual(match_fw_to_car(fw(radar, camera), "", log=False), expected)
+
+  def test_janpoo_rows_and_the_new_range_end(self):
+    # KOVA kova_ev9fw_1216: janpoo's EV9 KOR pair is an exact EV9; the wider range still ends at 2024-12-23 and takes no
+    # other part number (and no other car)
+    self.assertEqual(match_fw_to_car(fw(JANPOO_RADAR[0], JANPOO_CAMERA[0]), "", allow_fuzzy=False, log=False), (True, {EV9_NAME}))
+    for camera in (b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO100 241224',  # date after janpoo's row
+                   b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.05 99211-DO200 240403'):  # another part number
+      for radar in (JANPOO_RADAR[0], b'\xf1\x00MV__ RDR -----      1.00 1.05 99110-DO000         '):
         with self.subTest(radar=radar, camera=camera):
           self.assertEqual(match_fw_to_car(fw(radar, camera), "", log=False), (True, set()))
 
