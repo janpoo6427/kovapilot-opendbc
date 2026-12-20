@@ -64,8 +64,10 @@ class TestWheelRelease(unittest.TestCase):
     rows = car.drive(0.04, cruise=ENABLED) + car.drive(1.0, cruise=STANDBY, brake=True)  # the brake while held
     self.assertEqual({ACC_ON}, {s for _, s in car.states_from(p)})
     self.assertFalse(any(cs.kovaWheelCancel for cs, _, _ in rows))
-    car.drive(0.5)
-    self.assertEqual([PRESS_FRAME], [o for _, _, ours in car.drive(0.5, gas=True) + car.drive(0.5) for o in ours])  # no lock
+    # KOVA kova_teslabrakeresume_1220: the press is at that brake release while moving now (the tap then within 1.5 s): one, no lock
+    # KOVA kova_teslabrakeresume_1220: 이제 달리며 브레이크를 뗀 그때 누름(악셀은 1.5 s 안) — 한 번, 잠금 없음
+    released = car.drive(0.5)
+    self.assertEqual([PRESS_FRAME], [o for _, _, ours in released + car.drive(0.5, gas=True) + car.drive(0.5) for o in ours])  # no lock
 
   def test_override_press_the_same(self):
     car = LongCar(CP_with(alt_exp=0, alpha_long=True))

@@ -53,7 +53,7 @@ class TestTeslaFingerprint(unittest.TestCase):
   def test_fw_platform_code(self):
     # Verify the platform letter for the established EPS firmware families.
     for car_model, ecus in FW_VERSIONS.items():
-      if car_model == CAR.TESLA_MODEL_Y_HW45:
+      if car_model in (CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L):
         continue
       for fw in ecus.get((Ecu.eps, 0x730, None), []):
         m = FW_RE.match(fw)

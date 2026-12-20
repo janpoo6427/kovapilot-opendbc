@@ -152,7 +152,7 @@ class CarInterfaceBase(ABC):
 
   @classmethod
   def get_params(cls, candidate: str, fingerprint: dict[int, dict[int, int]], car_fw: list[structs.CarParams.CarFw],
-                 alpha_long: bool, is_release: bool, docs: bool, kova_radar_scc_moved: bool = False) -> structs.CarParams:
+                 alpha_long: bool, is_release: bool, docs: bool, kova_radar_scc_moved: object = False) -> structs.CarParams:
     ret = CarInterfaceBase.get_std_params(candidate)
 
     platform = PLATFORMS[candidate]
@@ -166,8 +166,10 @@ class CarInterfaceBase(ABC):
 
     # KOVA kova_sorentolongimpl_1207: the radar rewiring kovapilot found goes only to the interfaces that take it; every
     # other call is the one before. KOVA: 레이더 개조 확인값은 받는 인터페이스(현대)에만, 나머지 부름은 그대로.
+    # KOVA kova_seltos_engage_1220: the value as it came (the 12/07 True, or a vehicle-bound RadarSccKept of hyundai/radar_scc_moved.py).
     if kova_radar_scc_moved and cls.KOVA_RADAR_SCC_MOVED:
-      ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs, kova_radar_scc_moved=True)  # type: ignore[call-arg]
+      ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs,  # type: ignore[call-arg]
+                            kova_radar_scc_moved=kova_radar_scc_moved)
     else:
       ret = cls._get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs)
 

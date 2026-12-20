@@ -11,8 +11,9 @@ set only with those settings) panda also takes our MAIN press, and the steering 
 CanStockAutoCruise is the CAN form of the CAN FD stock automatic cruise (stock_auto_cruise.py StockAutoCruise, the same rules
 and constants): after ignition and at every stop in Park it presses MAIN while the MAIN is off, standing still with the brake
 released, once per Park stop and never against a driver press there. With the automatic cruise on (STOCK_AUTO_CRUISE) it also
-presses SET in Drive (MAIN first while it is off): not in the first 20 s in Drive, at the accelerator press or release, above
-10 km/h or with a lead, the wheel below 70 degrees, no blinker, not after the driver turned cruise off. The camera MAIN of CAN FD
+presses SET in Drive (MAIN first while it is off): not in the first 20 s in Drive, at the accelerator press or release, at or
+above the setting '앞차 없이 켜는 속도' (kova_lowspeedlead_1220, default 25 km/h; before: above 10 km/h) or with a lead, the wheel
+below 70 degrees, no blinker, not after the driver turned cruise off. The camera MAIN of CAN FD
 is the radar MAIN here (SCC11 MainMode_ACC = carState.cruiseState.available), there is no LFA standby. A press is the CAN FD
 length (ButtonPress: 3 copies 20 ms apart), CLU11 copies of the last cluster frame with the MAIN bit or SET, the counter and
 bus of the RES and CANCEL copies (hyundaican.create_clu11). A MAIN the radar did not follow within VERIFY_S counts; after

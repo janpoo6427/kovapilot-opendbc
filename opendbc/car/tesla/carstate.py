@@ -114,6 +114,9 @@ class CarState(CarStateBase):
     # TESLA_MODEL_Y_HW45 sends DI_vehicleSpeed raw 4095 (SNA) for a few frames when it powers down in P (11/29 and 11/30
     # logs). Other platforms keep reading the raw value as before.
     self.filter_speed_sna = CP.carFingerprint == CAR.TESLA_MODEL_Y_HW45
+    # KOVA kova_modelyl_1218 (장푸님 12/18 05:50:10 'B'): the Model Y L too, its control path reads this speed (whether it sends SNA is not
+    # known). KOVA kova_modelyl_1218: Y L 도 같은 SNA 거름(제어 길이 이 속도를 씀, Y L 이 SNA 를 보내는지는 미확인)
+    self.filter_speed_sna = self.filter_speed_sna or CP.carFingerprint == CAR.TESLA_MODEL_Y_L
     self.di_speed_valid = 0.0  # km/h, last DI_vehicleSpeed that was not SNA
 
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 driver buckle from the last

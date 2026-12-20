@@ -130,7 +130,9 @@ class CarState(CarStateBase):
 
     self.params = CarControllerParams(CP)
     # KOVA kova_sorentolongimpl_1207 (decision 2 A): the moved radar's SCC11 / FCA11 watch, with openpilot longitudinal only
-    self.radar_signal_watch = RadarSignalWatch() if CP.openpilotLongitudinalControl and radar_scc_moved(CP.flags) else None
+    # KOVA kova_seltos_engage_1220: with the car, so the Seltos's moved path has it too. KOVA: 셀토스 옮김 길도 감시.
+    self.radar_signal_watch = (RadarSignalWatch() if CP.openpilotLongitudinalControl and
+                               radar_scc_moved(CP.flags, CP.carFingerprint) else None)
 
     # KOVA kova_cpu50_1202: the flags update() and update_canfd() test in every 100 Hz step are tested once and again only
     # when CP.flags changed (card never changes them after the interface is made; some tests do). An IntFlag & costs an

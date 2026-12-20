@@ -202,6 +202,7 @@ static bool rx_msg_safety_check(const CANPacket_t *msg,
   if (!valid) {
     exit_controls();
     safety.lateral_engaged = false;
+    lateral_departure_rx_invalid();  // KOVA kova_aldep_1219
   }
   return valid;
 }
@@ -355,6 +356,7 @@ static void tick_copy(void) {
       rx_checks_invalid = true;
       exit_controls();
       safety.lateral_engaged = false;
+      lateral_departure_rx_invalid();  // KOVA kova_aldep_1219
     }
   }
 

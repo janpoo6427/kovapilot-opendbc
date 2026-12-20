@@ -37,6 +37,15 @@ Each start presses MAIN at most once and SET at most once; the press is the driv
 (panda: 1 s). Never while the driver uses a cruise button and for DRIVER_HOLDOFF_S after. panda (ALT_EXP_STOCK_AUTO_CRUISE)
 allows the copies only with the camera cruise off, the brake released and the accelerator pressed or released within 0.5 s,
 and allows controls only when the camera cruise state turns on, like after a driver SET or MAIN.
+
+KOVA kova_lowspeedlead_1220 (janpoo 12/20 16:48:27 글 1584115250754617357 '현대기아에도 동일하게 적용해줘', 17:00:02 '사용자 설정으로
+빼자', 17:26:50 글 1584124912447127553 '승인'): the speed condition at the accelerator press and release (was: above MIN_SPEED_KPH
+10 km/h or a lead) is the one rule of opendbc/car/kova_auto_cruise_speed.py with the host setting '앞차 없이 켜는 속도'
+(no_lead_min_kph, the host sets it like allowed, default 25): a lead (CarControl hudControl.leadVisible), or at or above the setting;
+setting 0 any speed. CanStockAutoCruise (can_main_steer.py) takes the same update. The standby presses in Park, the 20 s in Drive,
+the lock and panda are unchanged.
+KOVA kova_lowspeedlead_1220: 악셀 밟음·뗌의 속도 조건(시속 10 넘음 또는 앞차) → 한 규칙(앞차 또는 설정 이상, 기본 25, 0 이면 무관).
+CAN 차도 같은 update. P 대기 누름·D 뒤 20 s·잠금·판다 그대로.
 """
 from opendbc.car import structs
 from opendbc.car.hyundai.stock_hda_sync import LFA, ButtonPress, DT_CTRL, MAIN, SET
@@ -44,12 +53,14 @@ from opendbc.car.hyundai.values import Buttons, HyundaiFlags
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import kova_flags
+from opendbc.car.kova_auto_cruise_speed import DEFAULT_KPH, no_lead_start_allowed  # KOVA kova_lowspeedlead_1220
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GAS_RELEASE_S = 0.4         # SET or MAIN only this long after the accelerator release (panda allows 0.5 s)
 PRESS_GAP_S = 1.05          # panda allows a new press 1 s after the start of the last one
 VERIFY_S = 1.5              # the camera follows MAIN in about 0.1 s (rlogs 79b-7a5); a press it ignored ends the start
 DRIVER_HOLDOFF_S = 1.0      # after the last driver cruise button frame
+# KOVA kova_lowspeedlead_1220: no longer the check (the setting '앞차 없이 켜는 속도' is, default kova_auto_cruise_speed.DEFAULT_KPH)
 MIN_SPEED_KPH = 10.0        # carrot make_spam_button: hud_control.leadVisible or v_ego_kph > 10
 MAX_STEERING_ANGLE_DEG = 70.0  # carrot AUTO_CRUISE_MAX_STEERING_ANGLE
 STANDBY_IN_PARK = True      # janpoo 11/29 (a): MAIN and LFA standby in Park; False: (b) MAIN and SET at the start
@@ -78,6 +89,7 @@ def _frames(seconds):
 class StockAutoCruise:
   def __init__(self):
     self.allowed = True        # the host clears it at once when the setting is turned off
+    self.no_lead_min_kph = DEFAULT_KPH  # KOVA kova_lowspeedlead_1220: the setting '앞차 없이 켜는 속도', the host sets it like allowed
     self.press = ButtonPress()
     self.gas_prev = False
     self.gas_release_frame = None
@@ -190,7 +202,9 @@ class StockAutoCruise:
       return None
     if self.press_frame is not None and frame - self.press_frame < _frames(PRESS_GAP_S):
       return None
-    moving = out.vEgo * 3.6 > MIN_SPEED_KPH or bool(CC.hudControl.leadVisible)
+    # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): was 'above MIN_SPEED_KPH or a lead'; a lead or at or above the setting
+    # KOVA: 시속 10 문턱 → 설정(기본 25), 밑은 앞차 볼 때만(0 이면 무관)
+    moving = no_lead_start_allowed(out.vEgo * 3.6, bool(CC.hudControl.leadVisible), self.no_lead_min_kph)
     if not moving or abs(out.steeringAngleDeg) >= MAX_STEERING_ANGLE_DEG or out.leftBlinker or out.rightBlinker:
       return None
 

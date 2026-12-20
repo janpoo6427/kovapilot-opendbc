@@ -13,11 +13,34 @@ static bool always_on_lateral_enabled(void) {
   return (((uint32_t)safety_setup.alternative_experience) & flags) != 0U;
 }
 
+// KOVA kova_aldep_1219: safety.lateral_departure bits (LATERAL_DEPARTURE_*, hyundai_canfd.h). KOVA: 출발 조향 비트 읽기·쓰기
+static bool lateral_departure_get(uint8_t bit) {
+  return (safety.lateral_departure & bit) != 0U;
+}
+
+static void lateral_departure_set(uint8_t bits, bool on) {
+  if (on) {
+    safety.lateral_departure |= bits;
+  } else {
+    safety.lateral_departure &= (uint8_t)(~bits);
+  }
+}
+
+// KOVA kova_aldep_1219: an RX fault drops the permission, a waiting start, the P seen and the D start (the lock stays)
+static void lateral_departure_rx_invalid(void) {
+  lateral_departure_set(LATERAL_DEPARTURE_AUTHORIZED | LATERAL_DEPARTURE_PENDING | LATERAL_DEPARTURE_PARK_SEEN |
+                        LATERAL_DEPARTURE_IN_DRIVE, false);
+}
+
 // Lateral control is allowed with controls_allowed, or with always-on lateral after a driver
 // engagement while the car moves and the RX checks are valid. Braking exits controls_allowed
 // (longitudinal) but keeps always-on lateral, so steering does not drop while the driver brakes.
 static bool lateral_controls_allowed(void) {
-  const bool always_on_allowed = always_on_lateral_enabled() && safety.lateral_engaged &&
+  // KOVA kova_aldep_1219: or the CAN FD EV departure permission (steering only). KOVA: 출발 조향 허락(조향만)
+  const uint32_t flags = (uint32_t)safety_setup.alternative_experience;
+  const bool departure_allowed = lateral_departure_get(LATERAL_DEPARTURE_AUTHORIZED) && ((flags & ALT_EXP_CANFD_LATERAL_DEPARTURE) != 0U) &&
+                                 ((flags & (ALT_EXP_PEDAL_RESUME | ALT_EXP_STOCK_AUTO_CRUISE)) == 0U);
+  const bool always_on_allowed = always_on_lateral_enabled() && (safety.lateral_engaged || departure_allowed) &&
                                  safety.vehicle_moving && !safety.safety_rx_checks_invalid;
   return safety.controls_allowed || always_on_allowed;
 }

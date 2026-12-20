@@ -14,9 +14,11 @@ from opendbc.car.tesla.values import GEN2_PAUSE_RESUME_ANGLE_ACCEL  # KOVA kova_
 from opendbc.car.tesla.values import TeslaSafetyFlags  # KOVA kova_teslasoftovimpl_1211 4차
 from opendbc.car.can_definitions import CanData  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.stock_auto_cruise import SWC_ADDR, TeslaAutoCruise, tesla_auto_cruise_enabled  # KOVA kova_teslaautocruiseimpl_1211
+from opendbc.car.kova_auto_cruise_speed import DEFAULT_KPH as AUTO_CRUISE_NO_LEAD_KPH  # KOVA kova_lowspeedlead_1220
 from opendbc.car.tesla.values import CANBUS  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.teslacan import lane_departure_haptic_supported  # KOVA kova_teslasettingsimpl_1212
 from opendbc.safety import ALTERNATIVE_EXPERIENCE  # KOVA kova_teslasettingsimpl_1212
+from opendbc.car.tesla.stock_set_speed_tick import PRESS_HOLDOFF_S, TeslaSetSpeedTick, tesla_set_speed_tick_enabled  # KOVA kova_teslatick_1219
 
 
 def get_safety_CP():
@@ -66,9 +68,12 @@ class CarController(CarControllerBase):
     # the automatic cruise wheel press (stock_auto_cruise.py), only with ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE. card clears
     # stock_auto_cruise_allowed when the setting is turned off and sets auto_cruise_entry_blocked while openpilot could not engage.
     # KOVA: 자동 크루즈 휠 누름 — 설정 비트일 때만, card 가 끔·진입 막힘을 줌
-    self.auto_cruise = TeslaAutoCruise() if tesla_auto_cruise_enabled(CP) else None
+    self.auto_cruise = TeslaAutoCruise(CP.carFingerprint) if tesla_auto_cruise_enabled(CP) else None  # KOVA kova_modelyl_1218_ilufix: car's forms
     self.stock_auto_cruise_allowed = True
     self.auto_cruise_entry_blocked = False
+    # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): the setting '앞차 없이 켜는 속도' (km/h), card sets it like
+    # stock_auto_cruise_allowed. KOVA: 앞차 없이 켜는 속도(card 가 넣음, 기본 25)
+    self.auto_cruise_no_lead_min_kph = AUTO_CRUISE_NO_LEAD_KPH
     # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478): card sets
     # alternativeExperience after the controller exists (card.py get_car, then the flags), so without the flag here it is read once at
     # the first use (auto_cruise_controller, also from the interface update before observe), like lane_departure_haptic_enabled below
@@ -79,6 +84,21 @@ class CarController(CarControllerBase):
     # alternativeExperience after the controller exists), like the Hyundai carcontroller
     # KOVA kova_teslasettingsimpl_1212: 차선 이탈 진동 비트(Gen2 만) — 처음 쓸 때 읽음(host 가 컨트롤러를 만든 뒤 비트를 넣음, 현대와 같은 꼴)
     self.lane_departure_haptic = None
+    # KOVA kova_teslatick_1219 (janpoo 12/19 17:19:10 '1. A', 17:27:18 '추천대로 진행해봐'): the cruise accelerator sync wheel tick
+    # (stock_set_speed_tick.py), only with its flag (read at the first use like the automatic cruise); card clears
+    # stock_set_speed_tick_allowed when the setting is turned off. KOVA: 악셀 동기화 휠 한 칸 올림 — 비트일 때만, card 가 끔을 줌
+    self.set_speed_tick = None
+    self.set_speed_tick_read = False
+    self.stock_set_speed_tick_allowed = True
+
+  def set_speed_tick_controller(self):
+    """KOVA kova_teslatick_1219: the wheel tick controller (TeslaSetSpeedTick) or None, made at the first use with the flag read once then
+    (the host sets alternativeExperience after the controller exists); it stays for this start. KOVA: 처음 쓸 때 비트를 읽어 만듦."""
+    if not self.set_speed_tick_read:
+      self.set_speed_tick_read = True
+      if tesla_set_speed_tick_enabled(self.CP):
+        self.set_speed_tick = TeslaSetSpeedTick()
+    return self.set_speed_tick
 
   def lane_departure_haptic_enabled(self):
     """KOVA kova_teslasettingsimpl_1212: ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC on the Gen2 layout, read once at the first use (from the
@@ -96,7 +116,7 @@ class CarController(CarControllerBase):
     if not self.auto_cruise_read:
       self.auto_cruise_read = True
       if tesla_auto_cruise_enabled(self.CP):
-        self.auto_cruise = TeslaAutoCruise()
+        self.auto_cruise = TeslaAutoCruise(self.CP.carFingerprint)  # KOVA kova_modelyl_1218_ilufix: the car's press forms / 이 차 꼴
     return self.auto_cruise
 
   def update(self, CC, CS, now_nanos):
@@ -219,10 +239,22 @@ class CarController(CarControllerBase):
     # KOVA kova_teslaautocruiseimpl_1211: one press frame on the vehicle bus at the accelerator press moment (stock_auto_cruise.py)
     # KOVA kova_teslaautocruiseimpl_1211: 악셀 밟는 순간 버스 1 에 누름 장 한 장(stock_auto_cruise.py)
     self.auto_cruise_controller()  # KOVA kova_teslaacfix_1212: the flag read at the first use / 처음 쓸 때 비트 읽음
+    # KOVA kova_teslatick_1219: no press within PRESS_HOLDOFF_S after a wheel tick (the press waits, its window stays) / 틱 뒤 1 s 누름 0
+    tick = self.set_speed_tick_controller()
+    tick_recent = tick is not None and tick.tick_frame is not None and self.frame - tick.tick_frame < round(PRESS_HOLDOFF_S / DT_CTRL)
     if self.auto_cruise is not None:
-      press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked)
+      # KOVA kova_lowspeedlead_1220: + comma's lead and the setting '앞차 없이 켜는 속도' / 콤마 앞차와 설정을 넘김
+      press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked or tick_recent,
+                                      bool(CC.hudControl.leadVisible), self.auto_cruise_no_lead_min_kph)
       if press is not None:
         can_sends.append(CanData(SWC_ADDR, press, CANBUS.vehicle))
+    # KOVA kova_teslatick_1219: one wheel tick up toward the accelerator sync target (stock_set_speed_tick.py), never with a press
+    # KOVA kova_teslatick_1219: 악셀 동기화 목표 쪽으로 휠 한 칸 올림(누름과 같은 걸음 0)
+    if tick is not None:
+      press_frame = self.auto_cruise.press_frame if self.auto_cruise is not None else None
+      up = tick.update(self.frame, CC, CS, self.stock_set_speed_tick_allowed, press_frame)
+      if up is not None:
+        can_sends.append(CanData(SWC_ADDR, up, CANBUS.vehicle))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

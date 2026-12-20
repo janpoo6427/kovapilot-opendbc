@@ -6,6 +6,8 @@ from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, 
 from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
 from opendbc.car.tesla.values import HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
 from opendbc.car.tesla.values import KOVA_PLATFORM_FLAGS, TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
+from opendbc.car.tesla.values import GEN2_CONTROL_PLATFORMS, GEN2_RECEIVE_PLATFORMS
+from opendbc.car.tesla.values import GEN2_CONTROL_VEHICLE_MODEL  # KOVA kova_modelyl_1218
 
 
 def has_gen2_layout(fingerprint) -> bool:
@@ -39,6 +41,12 @@ class CarInterface(CarInterfaceBase):
     auto_cruise = make() if make is not None else None
     if auto_cruise is not None:
       auto_cruise.observe(can_packets)
+    # KOVA kova_teslatick_1219: the accelerator sync wheel tick reads the raw page 1 frames too (made at the first use, its flag only)
+    # KOVA kova_teslatick_1219: 휠 올림도 이번 갱신 원 장을 먼저 봄(비트 없으면 바뀜 0)
+    make_tick = getattr(self.CC, "set_speed_tick_controller", None)
+    tick = make_tick() if make_tick is not None else None
+    if tick is not None:
+      tick.observe(can_packets)
     return super().update(can_packets)
 
   @staticmethod
@@ -56,18 +64,16 @@ class CarInterface(CarInterfaceBase):
       ret.dashcamOnly = True
       ret.radarUnavailable = True
 
-      # The Gen2 layout has only been measured on TESLA_MODEL_Y_HW45 (Model Y, EPS Y4OC003.11.2, 11/29 and 11/30 logs).
-      # Any other passive platform keeps the plain receive-only configuration, even when its CAN looks the same.
-      gen2_platform = gen2_layout and candidate == CAR.TESLA_MODEL_Y_HW45
+      gen2_platform = gen2_layout and candidate in GEN2_RECEIVE_PLATFORMS
       if gen2_platform:
         ret.kovaFlags |= TeslaKovaFlags.GEN2_LAYOUT.value
         if 0x3F5 in fingerprint[CANBUS.vehicle]:
           ret.kovaFlags |= TeslaKovaFlags.GEN2_VEHICLE_BUS.value
 
-      # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
-      # dashcamOnly until the configuration is validated on a target vehicle, which keeps the
-      # panda in noOutput. Longitudinal control is not offered in this stage.
-      if not gen2_platform or gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint):
+      # A complete receive layout is necessary for the shared control path. The platform
+      # must also be covered by the steering limits enforced by Panda.
+      if (candidate not in GEN2_CONTROL_PLATFORMS or not gen2_platform or
+          gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint)):
         ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
         return ret
 
@@ -82,6 +88,19 @@ class CarInterface(CarInterfaceBase):
       if ret.kovaFlags & TeslaKovaFlags.GEN2_VEHICLE_BUS:
         ret.dashcamOnly = False
         ret.steerRatio = HW45_GEN2_STEER_RATIO
+        # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): a platform in GEN2_CONTROL_VEHICLE_MODEL (the Model Y L)
+        # drives with that vehicle model (kova_modelyl_1218_b: its own specs and the steer ratio, ilufix 14.0): wheelbase, steer ratio, centre of
+        # gravity and tire stiffness factor here, the per mass values from them in get_params. The HW4.5 is not in it (unchanged).
+        # KOVA kova_modelyl_1218_b: Y L 제어 길 차량 모델 = 그 칸 값(Y L 제원 + 조향비 14.0(ilufix) — 축거·조향비·무게중심·타이어 강성 계수,
+        # KOVA kova_modelyl_1218: 질량당 값은 get_params 가 셈) — 덮는 곳 여기 하나
+        model = GEN2_CONTROL_VEHICLE_MODEL.get(candidate)
+        if model is not None:
+          ret.wheelbase = model.wheelbase
+          ret.steerRatio = model.steerRatio
+          ret.centerToFront = model.wheelbase * model.centerToFrontRatio
+          ret.tireStiffnessFactor = model.tireStiffnessFactor
+          ret.minSteerSpeed = model.minSteerSpeed
+          ret.minEnableSpeed = model.minEnableSpeed
         # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B', 22:56:09): openpilot longitudinal during TACC is offered like the stock lines below
         # (alpha, off by default: KovaLink 'openpilot longitudinal control', saved in P, from the next start), panda param 4 + 1
         # KOVA kova_teslalongimpl_1210: 콤마 종방향(TACC 동안 가감속도 콤마) — 아래 순정 세 줄과 같은 꼴(알파·기본 꺼짐·P 저장·다음 시동), 판다 4+1

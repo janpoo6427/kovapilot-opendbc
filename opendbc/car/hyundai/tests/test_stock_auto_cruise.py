@@ -131,7 +131,10 @@ class TestStockAutoCruise(unittest.TestCase):
     self.assertEqual(car.starts(), [])
     car.v_ego = 11.0 / 3.6
     car.step(5)
-    self.assertEqual(car.starts(), [hs.SET])
+    # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): 11 km/h without a lead is below the setting 25 (was above 10: SET);
+    # the same meaning at 26 km/h and with the setting 10: opendbc/car/tests/test_kova_lowspeedlead_1220.py
+    # test_waits_for_speed_or_lead_while_pressed_default_25
+    self.assertEqual(car.starts(), [])
     car = Car(v_ego=0.0)
     car.lead = True
     car.gas = True

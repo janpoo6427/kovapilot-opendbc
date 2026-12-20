@@ -14,6 +14,7 @@ from opendbc.car.hyundai.spas_blinker import (ADRV_CAM_FRESH_NS, BLINKER_OFF, ad
                                               adrv_hold_request, create_adrv_hold_copy)
 from opendbc.car.hyundai.standstill_hold import StandstillHold, slope_accel
 from opendbc.car.hyundai.stock_auto_cruise import StockAutoCruise, stock_auto_cruise_enabled
+from opendbc.car.kova_auto_cruise_speed import DEFAULT_KPH as AUTO_CRUISE_NO_LEAD_KPH  # KOVA kova_lowspeedlead_1220
 from opendbc.car.hyundai.can_main_steer import (CanStockAutoCruise, can_auto_main_enabled, can_main_steer_enabled,  # KOVA kova_canmain_1209
                                                create_clu11_press)
 from opendbc.car.hyundai.can_oplong_main import can_oplong_main_enabled  # KOVA kova_canmain2_1210
@@ -27,6 +28,7 @@ from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParam
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import KovaFlags, kova_flags
+from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -507,6 +509,9 @@ class CarController(CarControllerBase):
     self.stock_auto_cruise = None
     self.stock_auto_cruise_checked = False
     self.stock_auto_cruise_allowed = True
+    # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): the setting '앞차 없이 켜는 속도' (km/h), card sets it like
+    # stock_auto_cruise_allowed, for the CAN FD and the CAN automatic cruise. KOVA: 앞차 없이 켜는 속도(card 가 넣음, 기본 25)
+    self.auto_cruise_no_lead_min_kph = AUTO_CRUISE_NO_LEAD_KPH
     # KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): Hyundai/Kia CAN
     # with stock longitudinal and HYUNDAI_CAN_MAIN_STEER: the cruise MAIN is the steering switch (always-on lateral for the
     # cluster, always_on_lateral_now), and with a setting flag the MAIN (and SET) press copies of can_main_steer.py; read at
@@ -546,6 +551,10 @@ class CarController(CarControllerBase):
     self.flag_angle_steering = bool(kova & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.flag_long_candidate = bool(kova & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A'): the raised steering torque limit of this start (kovaFlags
+    # STEER_TORQUE_LIMIT_*, set by kovapilot card after this controller is made - so read here, never only in __init__); None = stock.
+    # KOVA kova_latdelay_1219: 조향 힘 한도(card 가 이 컨트롤러를 만든 뒤 비트를 실음 — 여기서 읽음), 없으면 순정.
+    self.steer_torque_limit = torque_limit(self.CP)
 
   def stock_lfa_green_enabled(self):
     """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
@@ -667,6 +676,12 @@ class CarController(CarControllerBase):
     # steering torque
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params)
+    # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A', 09:19 받음 '255 까지는 같은 요구에 같은 힘'): with a raised limit the
+    # same command on the same 255 scale, up to the chosen limit while the driver does not push against it (kova_steer_limit.py).
+    # KOVA kova_latdelay_1219: 한도 비트가 있으면 같은 눈금(255)으로 고른 한도까지 — 운전자가 반대로 미는 동안은 지금 한도.
+    if self.steer_torque_limit is not None:
+      apply_torque = raised_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
+                                          self.steer_torque_limit)
 
     # >90 degree steering fault prevention
     self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, CC.latActive,
@@ -829,6 +844,7 @@ class CarController(CarControllerBase):
           self.can_auto_cruise = CanStockAutoCruise(self.CP)
       if self.can_auto_cruise is not None:
         self.can_auto_cruise.drive_allowed = self.stock_auto_cruise_allowed
+        self.can_auto_cruise.no_lead_min_kph = self.auto_cruise_no_lead_min_kph  # KOVA kova_lowspeedlead_1220
         self.can_auto_cruise.update(self.frame, CC, CS)
         press = self.can_auto_cruise.press_copy(self.frame, CS)
         if press is not None and self.cancel_counter <= CANCEL_BUTTON_DELAY_FRAMES and not CC.cruiseControl.resume:
@@ -1066,6 +1082,7 @@ class CarController(CarControllerBase):
           self.stock_auto_cruise = StockAutoCruise()
       if self.stock_auto_cruise is not None:
         self.stock_auto_cruise.allowed = self.stock_auto_cruise_allowed
+        self.stock_auto_cruise.no_lead_min_kph = self.auto_cruise_no_lead_min_kph  # KOVA kova_lowspeedlead_1220
         self.stock_auto_cruise.update(self.frame, CC, CS)
         cruise_button = self.stock_auto_cruise.press_copy(self.frame, CS)
         if cruise_button is not None:

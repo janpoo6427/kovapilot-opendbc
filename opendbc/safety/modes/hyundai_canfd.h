@@ -1391,6 +1391,59 @@ static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *
   return replaced;
 }
 
+// KOVA kova_aldep_1219 (janpoo c21f74f01·15ae3fe3c): CAN FD EV departure lateral (ALT_EXP_CANFD_LATERAL_DEPARTURE). State bits
+// safety.lateral_departure (lateral.h), times in Hyundai CAN mode fields this mode never uses otherwise (declarations.h):
+// hyundai_can_press_start_ts = the D start, hyundai_can_driver_main_ts = the accelerator change.
+// KOVA kova_aldep_1219: CAN-FD 전기차 출발 조향 — 비트는 lateral.h, 시각 둘은 CAN 모드 칸(D 시작·페달 바뀜).
+static bool hyundai_canfd_lateral_departure_enabled(void) {
+  const uint32_t flags = (uint32_t)safety_setup.alternative_experience;
+  return safety_setup.hyundai_ev_gas_signal && always_on_lateral_enabled() &&
+         ((flags & ALT_EXP_CANFD_LATERAL_DEPARTURE) != 0U) &&
+         ((flags & (ALT_EXP_PEDAL_RESUME | ALT_EXP_STOCK_AUTO_CRUISE)) == 0U);
+}
+
+static void hyundai_canfd_lateral_departure_cancel(void) {
+  lateral_departure_set(LATERAL_DEPARTURE_AUTHORIZED | LATERAL_DEPARTURE_PENDING, false);
+  lateral_departure_set(LATERAL_DEPARTURE_LOCKED, true);
+}
+
+static void hyundai_canfd_lateral_departure_pedal(uint8_t gear) {
+  // ACCELERATOR already has CAN CRC and counter checks. Other shifter message layouts are not used here.
+  if ((gear == 0U) && !safety.vehicle_moving) {
+    lateral_departure_set(LATERAL_DEPARTURE_PARK_SEEN, true);
+    lateral_departure_set(LATERAL_DEPARTURE_LOCKED, false);
+  }
+  if (gear != 5U) {
+    lateral_departure_set(LATERAL_DEPARTURE_AUTHORIZED | LATERAL_DEPARTURE_PENDING | LATERAL_DEPARTURE_IN_DRIVE, false);
+  } else if (!lateral_departure_get(LATERAL_DEPARTURE_IN_DRIVE)) {
+    safety.hyundai_can_press_start_ts = safety_ts;
+    lateral_departure_set(LATERAL_DEPARTURE_IN_DRIVE, true);
+  } else if (lateral_departure_get(LATERAL_DEPARTURE_PARK_SEEN) && !lateral_departure_get(LATERAL_DEPARTURE_LOCKED) &&
+             !lateral_departure_get(LATERAL_DEPARTURE_AUTHORIZED) && !safety.brake_pressed &&
+             !safety.safety_rx_checks_invalid &&
+             safety_get_ts_elapsed(safety_ts, safety.hyundai_can_press_start_ts) >= 20000000U &&
+             safety.gas_pressed != safety.gas_pressed_prev) {
+    safety.hyundai_can_driver_main_ts = safety_ts;
+    lateral_departure_set(LATERAL_DEPARTURE_PENDING, true);
+    lateral_departure_set(LATERAL_DEPARTURE_PRESSED, safety.gas_pressed);
+  } else {
+  }
+}
+
+static void hyundai_canfd_lateral_departure_update(void) {
+  if (lateral_departure_get(LATERAL_DEPARTURE_PENDING)) {
+    const uint32_t window = lateral_departure_get(LATERAL_DEPARTURE_PRESSED) ? 1500000U : 500000U;
+    if (safety.brake_pressed || safety.safety_rx_checks_invalid ||
+        safety_get_ts_elapsed(safety_ts, safety.hyundai_can_driver_main_ts) > window) {
+      lateral_departure_set(LATERAL_DEPARTURE_PENDING, false);
+    } else if (safety.vehicle_moving) {
+      lateral_departure_set(LATERAL_DEPARTURE_PENDING, false);
+      lateral_departure_set(LATERAL_DEPARTURE_AUTHORIZED | LATERAL_DEPARTURE_LOCKED, true);
+    } else {
+    }
+  }
+}
+
 static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   const unsigned pt_bus = safety_setup.hyundai_canfd_lka_steer_msg ? 1U : 0U;
   const unsigned int scc_bus = safety_setup.hyundai_camera_scc ? 2U : pt_bus;
@@ -1504,6 +1557,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       }
     }
 
+    if (hyundai_canfd_lateral_departure_enabled() && (lfa_button || main_button || (cruise_button == HYUNDAI_BTN_CANCEL))) {
+      hyundai_canfd_lateral_departure_cancel();  // KOVA kova_aldep_1219: LFA, MAIN or CANCEL ends the departure steering
+    }
     // the LFA button is a driver engagement for always-on lateral
     if (lfa_button && always_on_lateral_enabled()) {
       safety.lateral_engaged = true;
@@ -1514,6 +1570,10 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   bool gas_msg = false;
   if (msg_matches(msg, 0x35U, pt_bus) && safety_setup.hyundai_ev_gas_signal) {
     safety.gas_pressed = msg->data[5] != 0U;
+    if (hyundai_canfd_lateral_departure_enabled()) {  // KOVA kova_aldep_1219: gear (data[24] & 7) and accelerator
+      hyundai_canfd_lateral_departure_pedal(msg->data[24] & 0x7U);
+      hyundai_canfd_lateral_departure_update();
+    }
     gas_msg = true;
   }
   if (msg_matches(msg, 0x105U, pt_bus) && safety_setup.hyundai_hybrid_gas_signal) {
@@ -1538,6 +1598,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   // brake press
   if (msg_matches(msg, 0x175U, pt_bus)) {
     safety.brake_pressed = GET_BIT(msg, 81U);
+    if (safety.brake_pressed) {
+      lateral_departure_set(LATERAL_DEPARTURE_PENDING, false);  // KOVA kova_aldep_1219
+    }
     if (hyundai_canfd_pedal_resume_enabled()) {
       // TCS ACCEnable: 0 means the car allows cruise (CarState.cruiseState.available)
       safety.acc_main_on = ((msg->data[8] >> 2) & 0x3U) == 0U;
@@ -1557,6 +1620,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     uint32_t rr = (GET_BYTES_LE(msg, 14, 2)) & 0x3FFFU;
     safety.vehicle_moving = (fl > HYUNDAI_STANDSTILL_THRSLD) || (fr > HYUNDAI_STANDSTILL_THRSLD) ||
                      (rl > HYUNDAI_STANDSTILL_THRSLD) || (rr > HYUNDAI_STANDSTILL_THRSLD);
+    if (hyundai_canfd_lateral_departure_enabled()) {  // KOVA kova_aldep_1219: the car starts moving
+      hyundai_canfd_lateral_departure_update();
+    }
     if (safety_setup.hyundai_canfd_angle_steering) {
       const float speed_kph = ((float)(fl + fr + rl + rr) / 4.0f) * 0.03125f;
       UPDATE_VEHICLE_SPEED(speed_kph * KPH_TO_MS);

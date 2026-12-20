@@ -103,7 +103,11 @@ class TestKovaFlagsField(unittest.TestCase):
 
   def test_kova_flag_values(self):
     self.assertEqual({"CANFD_ANGLE_STEERING": 1, "CANFD_LONGITUDINAL_CANDIDATE": 2, "CANFD_RADAR_GROUP3": 4, "CANFD_SIDE_CELLS": 8,
-                      "SPAS_BLINKER": 16}, {k: v for k, v in members(HyundaiKovaFlags).items() if k != "CANFD_ADRV_HOLD_FP"})
+                      "SPAS_BLINKER": 16,
+                      # KOVA kova_latdelay_1219: + the steering torque limit bits (kova_steer_limit.py)
+                      "STEER_TORQUE_LIMIT_288": 64, "STEER_TORQUE_LIMIT_320": 128, "STEER_TORQUE_LIMIT_352": 256,
+                      "STEER_TORQUE_LIMIT_384": 512},
+                     {k: v for k, v in members(HyundaiKovaFlags).items() if k != "CANFD_ADRV_HOLD_FP"})
     self.assertEqual({"PASSIVE_ONLY": 1, "GEN2_LAYOUT": 2, "GEN2_VEHICLE_BUS": 4}, members(TeslaKovaFlags))
     self.assertEqual({"ALWAYS_ON_LATERAL_LFA_ONLY": 2 ** 31}, members(KovaFlags))
     # brand flags from the lowest bit up, brand-independent ones from the highest bit down: they never meet

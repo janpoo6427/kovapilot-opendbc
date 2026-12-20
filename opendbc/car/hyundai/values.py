@@ -196,6 +196,14 @@ class HyundaiKovaFlags(IntFlag):
   # hold and its lane change) only on such a car, by that frame (spas_blinker.py create_adrv_hold_copy), never by SPAS.
   # KOVA kova_adrvonly2_1210: 시동 지문 카메라 버스에 0x1EA 32 B 가 보인 카메라 SCC 각도 조향 차 — 운전자 깜빡이 유지는 이 차만, 0x1EA 로.
   CANFD_ADRV_HOLD_FP = 32
+  # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A', 09:19 받음): the steering torque limit chosen with steering.torque_limit
+  # (kovapilot vehicle/steer_torque_limit.py, once per start) on a CAN car whose stock STEER_MAX is 255 and whose panda limit is 384
+  # (kova_steer_limit.raisable): one bit a value, none = the stock 255; the command scale stays 255 (kova_steer_limit.py).
+  # KOVA kova_latdelay_1219: 조향 힘 한도 비트(값 하나에 비트 하나, 없으면 순정 255) — 255 목록 CAN 차·판다 384 차만.
+  STEER_TORQUE_LIMIT_288 = 64
+  STEER_TORQUE_LIMIT_320 = 128
+  STEER_TORQUE_LIMIT_352 = 256
+  STEER_TORQUE_LIMIT_384 = 512
 
 
 @dataclass

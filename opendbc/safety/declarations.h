@@ -304,6 +304,16 @@ void safety_alternative_experience(int alt_exp);
 // Always-on lateral: once the driver engages, lateral control may outlive cruise and stays
 // allowed while braking. It is still blocked at standstill and on RX faults (see lateral_controls_allowed).
 #define ALT_EXP_ALWAYS_ON_LATERAL 1024U
+// KOVA kova_aldep_1219 (janpoo c21f74f01·15ae3fe3c): Hyundai CAN FD EV with always-on lateral and no automatic cruise, the
+// first accelerator change 20 s after D (P seen before) allows steering only (hyundai_canfd.h). Bits of safety.lateral_departure.
+// KOVA kova_aldep_1219: CAN-FD 전기차 D 20초 뒤 첫 가속 페달 = 조향만 허락, 상태는 safety.lateral_departure 비트.
+#define ALT_EXP_CANFD_LATERAL_DEPARTURE 4U
+#define LATERAL_DEPARTURE_AUTHORIZED 0x01U  // steering allowed (lateral_controls_allowed)
+#define LATERAL_DEPARTURE_PARK_SEEN 0x02U   // P seen at standstill since the last RX fault
+#define LATERAL_DEPARTURE_IN_DRIVE 0x04U    // in D, the D start time is kept
+#define LATERAL_DEPARTURE_LOCKED 0x08U      // used or cancelled: P again before the next start
+#define LATERAL_DEPARTURE_PENDING 0x10U     // the pedal changed, waits for the car to move
+#define LATERAL_DEPARTURE_PRESSED 0x20U     // that change was a press (1.5 s window, a release 0.5 s)
 
 // Pedal resume (Hyundai CAN FD with openpilot longitudinal): the driver releasing the brake or the
 // accelerator re-allows controls while the car reports cruise available, unless the driver pressed
@@ -318,6 +328,8 @@ void safety_alternative_experience(int alt_exp);
 // adaptive cruise MAIN or the LFA button towards the camera so the camera keeps its own MAIN and LFA in step with
 // openpilot. No other button, no release frame, and never on other Hyundai CAN FD configurations.
 #define ALT_EXP_STOCK_HDA_SYNC 4096U
+// KOVA kova_teslatick_1219: the Tesla mode reads this bit as the accelerator sync wheel tick (tesla.h, Gen2 with openpilot longitudinal)
+// KOVA kova_teslatick_1219: 테슬라 모드는 이 비트를 악셀 동기화 휠 올림으로 읽음(Gen2·콤마 종방향, 한 번에 한 모드)
 
 // Stock HDA road class (Hyundai CAN FD angle steering, openpilot longitudinal): the host may send the navigation road
 // info frame 0x4A3 of the car towards the camera with the road class (byte 0 bits 0-2) set to 1 (highway), or the all
@@ -425,6 +437,10 @@ typedef struct {
   uint8_t cruise_button_prev;
   bool safety_rx_checks_invalid;
   bool lateral_engaged;  // driver engaged always-on lateral since the safety mode was set
+  // KOVA kova_aldep_1219: LATERAL_DEPARTURE_* bits in a padding byte after lateral_engaged, the two times in Hyundai CAN mode
+  // fields (see hyundai_can_main_seen): the two safety copies keep their size (2048 B MPU region).
+  // KOVA kova_aldep_1219: 출발 조향 비트(빈 바이트 자리)·시각 둘은 CAN 모드 칸 — 안전 상태 크기 그대로.
+  uint8_t lateral_departure;
 
   // for safety modes with torque steering control
   int desired_torque_last;       // last desired steer torque
@@ -503,6 +519,15 @@ typedef struct {
   // hyundai_gas_seen/_ts = the accelerator, hyundai_can_host_main_seen/_ts = our last wheel press, hyundai_can_driver_main_seen/_ts =
   // the last real driver wheel press on bus 1. No new field: the two safety copies keep their size (2048 B MPU region).
   // KOVA kova_teslaautocruiseimpl_1211: 테슬라 자동 크루즈가 이 현대 칸을 같이 씀(한 번에 한 모드, 새 칸 0 — 크기 그대로).
+  // KOVA kova_aldep_1219: the Hyundai CAN FD mode (ALT_EXP_CANFD_LATERAL_DEPARTURE) keeps its departure times here, the CAN FD
+  // mode never uses these CAN fields otherwise: hyundai_can_press_start_ts = the D start, hyundai_can_driver_main_ts = the
+  // accelerator change. KOVA kova_aldep_1219: CAN-FD 출발 조향 시각 둘(D 시작·페달 바뀜)이 이 CAN 칸을 같이 씀(새 칸 0).
+  // KOVA kova_teslatick_1219: the Tesla wheel tick (tesla.h, ALT_EXP_STOCK_HDA_SYNC on the Gen2 layout) keeps hyundai_cam_cruise_engaged =
+  // DI_cruiseState ENABLED or OVERRIDE, hyundai_can_main_seen / hyundai_can_press_start_ts = the last real page 1 frame not the idle frame.
+  // KOVA kova_teslatick_1219: 테슬라 휠 올림이 이 현대 칸 셋을 같이 씀(테슬라 모드는 이 칸을 안 썼음, 새 칸 0 — 크기 그대로).
+  // KOVA kova_teslabrakeresume_1220: the Tesla automatic cruise also keeps the last brake release while moving in hyundai_cam_hda_seen /
+  // hyundai_cam_hda_ts below (tesla.h; the Hyundai CAN FD mode's camera LFAHDA_CLUSTER fields, never used by the Tesla mode otherwise).
+  // KOVA kova_teslabrakeresume_1220: 테슬라 자동 크루즈가 달리며 브레이크 뗀 시각을 아래 hyundai_cam_hda_seen/_ts 에 같이 씀(새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)
@@ -537,6 +562,7 @@ typedef struct {
   uint32_t hyundai_hda_host_ts;        // when the newest one was kept
   uint8_t hyundai_hda_host_button;     // its button byte (0 idle, 0x08 MAIN, 0x80 LFA, 1 RES, 2 SET)
   // KOVA kova_hdasync_1201: camera LFAHDA_CLUSTER (0x1E0, bus 2) HDA_CntrlModSta and the 0x4B9 wake up frames
+  // KOVA kova_teslabrakeresume_1220: in the Tesla mode hyundai_cam_hda_seen/_ts = the last brake release while moving (tesla.h)
   bool hyundai_cam_hda_seen;           // a valid camera LFAHDA_CLUSTER frame arrived since the safety mode was set
   uint32_t hyundai_cam_hda_ts;         // the last one
   uint8_t hyundai_cam_hda_mode;        // its HDA_CntrlModSta (0 off, 1 ready, 2 active)

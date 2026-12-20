@@ -167,8 +167,10 @@ class TestPress(unittest.TestCase):
         car.run(1.5, **kw)
         self.assertEqual(0, presses(tap(car, **kw)))  # KOVA kova_teslaliftfix_1214: pressed and released with it / 그 조건에서 밟고 뗌
         # the same car presses once the condition is gone (a new accelerator press)
-        car.run(0.5)
-        self.assertEqual(1, presses(tap(car)), name)
+        # KOVA kova_teslabrakeresume_1220: 'brake' presses at that release while moving (the tap is then within 1.5 s): one in both
+        # KOVA kova_teslabrakeresume_1220: '브레이크' 칸은 달리며 뗀 그때 누름(악셀은 1.5 s 안) — 둘 합 한 번
+        released = car.run(0.5)
+        self.assertEqual(1, presses(released) + presses(tap(car)), name)
 
   def test_passing_values(self):
     for name, kw in {"kph_26": dict(kph=26.0), "angle_69": dict(angle=69.0), "angle_-69": dict(angle=-69.0)}.items():

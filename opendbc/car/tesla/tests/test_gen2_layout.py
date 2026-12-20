@@ -187,13 +187,43 @@ class TestTeslaGen2Layout(unittest.TestCase):
     self.assertEqual(CAR.TESLA_MODEL_Y_HW45.config.specs.wheelbase, CAR.TESLA_MODEL_Y.config.specs.wheelbase)
     self.assertAlmostEqual(get_safety_CP().wheelbase, 2.89, places=5)
     assert "wheelbase = 2.89f" in SAFETY_HEADER.read_text()
-    # Model Y L (wheelbase 3.040 m) responses reported by an external fork are not identified as any platform
+    # Exact firmware seen on the Model Y L must identify only the receive-only platform.
+    fw = [CarParams.CarFw(ecu=Ecu.eps, address=0x730, brand="tesla",
+                          fwVersion=b"TeMYG4_Main_0.0.0 (92),Y4OC.E80.003.11.2")]
+    self.assertEqual(match_fw_to_car(fw, "", log=False), (True, {CAR.TESLA_MODEL_Y_L}))
+    # Other reported firmware variants remain unregistered.
     for version in (b"TeMYG4_Main_0.0.0 (78),Y4OC.E80.003.07.0",
                     b"\x01\x0113\x04\x00\x01\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\xff\xff"):
       with self.subTest(version=version):
         fw = [CarParams.CarFw(ecu=Ecu.eps, address=0x730, brand="tesla", fwVersion=version)]
         exact, matches = match_fw_to_car(fw, "", log=False)
         self.assertEqual(matches, set())
+
+  def test_model_y_l_keeps_no_output_with_gen2_can(self):
+    for fingerprint in (gen1_fingerprint(), gen2_fingerprint()):
+      for alpha_long in (False, True):
+        with self.subTest(fingerprint=fingerprint, alpha_long=alpha_long):
+          CP = get_params(CAR.TESLA_MODEL_Y_L, fingerprint, alpha_long)
+          # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): pinned 3.040 m, dashcam and noOutput with every
+          # fingerprint -> the complete Gen2 layout with vehicle CAN (gen2_fingerprint) is the control path: not dashcam, panda tesla 4 + 8;
+          # the Gen1 fingerprint stays as before. The longitudinal lines below stay. KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42
+          # 'B'): the control path drives with the Model Y L's own 3.040 m again (2.890 m in kova_modelyl_1218), the pinned value before.
+          # KOVA kova_modelyl_1218: 기대값 — Gen2 지문(버스 1 포함)이면 제어 길(대시캠 아님·tesla 12), Gen1 은 그대로. 종방향 두 줄 그대로
+          # KOVA kova_modelyl_1218_b: 축거는 두 지문 모두 3.040(앞 일 2.890 → 바탕 기대값으로)
+          # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391 'Y에서 되는 기능은 모두 동일하게 허용'): pinned no openpilot
+          # longitudinal on the control path -> the HW4.5's (the setting offered, + 1 with it on); the Gen1 fingerprint stays receive only.
+          # KOVA kova_modelyl_1218_b: 기대값 제어 길 종방향 못 함 → HW4.5 와 같음(설정 칸·켬이면 콤마 종방향·판다 +1), Gen1 은 그대로
+          control = 0x399 in fingerprint[CANBUS.autopilot_party]
+          self.assertAlmostEqual(CP.wheelbase, 3.040, places=3)
+          self.assertEqual(CP.dashcamOnly, not control)
+          self.assertEqual(CP.alphaLongitudinalAvailable, control)
+          self.assertEqual(CP.openpilotLongitudinalControl, control and alpha_long)
+          self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
+                           [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE |
+                             (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))] if control else
+                           [(SafetyModel.noOutput, 0)])
+          parsers = CarInterface.CarState.get_can_parsers(CP)
+          self.assertEqual(Bus.adas in parsers, 0x399 in fingerprint[CANBUS.autopilot_party])
 
 
 class CanHarness:

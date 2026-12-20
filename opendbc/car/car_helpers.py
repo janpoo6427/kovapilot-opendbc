@@ -10,6 +10,7 @@ from opendbc.car.fw_versions import ObdCallback, get_fw_versions_ordered, get_pr
 from opendbc.car.mock.values import CAR as MOCK
 from opendbc.car.values import BRANDS
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
+from opendbc.car.hyundai.radar_scc_moved import kept_for_start  # KOVA kova_seltos_engage_1220
 
 FRAME_FINGERPRINT = 100  # 1s
 
@@ -149,7 +150,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
 
 
 def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, alpha_long_allowed: bool,
-            is_release: bool, cached_params: CarParamsT | None = None, kova_radar_scc_moved: bool = False):
+            is_release: bool, cached_params: CarParamsT | None = None, kova_radar_scc_moved: object = False):
   # KOVA kova_sorentolongimpl_1207: kova_radar_scc_moved = the radar rewired to bus 2, as kovapilot's check found it at an
   # earlier start (hyundai/radar_scc_moved.py); only the interfaces that take it get it (CarInterfaceBase.get_params)
   candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, cached_params)
@@ -159,6 +160,9 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
     candidate = "MOCK"
 
   CarInterface = interfaces[candidate]
+  # KOVA kova_seltos_engage_1220 (janpoo 12/20 14:41 A): a check result bound to a vehicle (the Seltos, hyundai/radar_scc_moved.py)
+  # goes on only at a start of the car and the VIN it was measured on. KOVA: 차량에 묶인 확인값은 그 차·그 VIN 시동에만.
+  kova_radar_scc_moved = kept_for_start(kova_radar_scc_moved, candidate, vin)
   CP: CarParams = CarInterface.get_params(candidate, fingerprints, car_fw, alpha_long_allowed, is_release, docs=False,
                                           kova_radar_scc_moved=kova_radar_scc_moved)
   CP.carVin = vin

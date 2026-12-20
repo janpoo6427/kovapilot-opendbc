@@ -832,6 +832,8 @@ FW_VERSIONS = {
   CAR.KIA_SELTOS: {
     (Ecu.fwdRadar, 0x7d0, None): [
       b'\xf1\x00SP2_ SCC FHCUP      1.01 1.05 99110-Q5100         ',
+      # KOVA kova_seltos_engage_1220: the Korean Seltos of 12/20 (its ECU answers, janpoo 14:25 A)
+      b'\xf1\x00SP2_ SCC FHCUP      1.01 1.04 99110-Q5000         ',
     ],
     (Ecu.abs, 0x7d1, None): [
       b'\xf1\x00SP ESC \x07 101\x19\t\x05 58910-Q5450',
@@ -840,10 +842,14 @@ FW_VERSIONS = {
     (Ecu.eps, 0x7d4, None): [
       b'\xf1\x00SP2 MDPS C 1.00 1.04 56300Q5200          ',
       b'\xf1\x00SP2 MDPS C 1.01 1.05 56300Q5200          ',
+      # KOVA kova_seltos_engage_1220: the Korean Seltos of 12/20 (its ECU answers, janpoo 14:25 A)
+      b'\xf1\x00SP2 MDPS C 1.01 1.05 56300Q5201          ',
     ],
     (Ecu.fwdCamera, 0x7c4, None): [
       b'\xf1\x00SP2 MFC  AT USA LHD 1.00 1.04 99210-Q5000 191114',
       b'\xf1\x00SP2 MFC  AT USA LHD 1.00 1.05 99210-Q5000 201012',
+      # KOVA kova_seltos_engage_1220: the Korean Seltos of 12/20 (its ECU answers, janpoo 14:25 A)
+      b'\xf1\x00SP2 MFC  AT KOR LHD 1.00 1.00 99210-Q5100 210209',
     ],
   },
   CAR.KIA_OPTIMA_G4: {
