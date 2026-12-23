@@ -168,6 +168,18 @@ class CarController(CarControllerBase):
       # Angular rate limit based on speed
       self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                           lat_active, CarControllerParams, self.VM)
+      # KOVA kova_teslacoop_1211 (janpoo 12/11 17:59:29 ① B, 20:05:20 ② B): steering help on the Gen2 layout with the steering
+      # pause: the driver's torque moves the target angle (coop_steer.py), then the same limits as the line above from the same
+      # last angle. No help while paused or taking the wheel back (then the resume block below runs instead).
+      # KOVA kova_teslacoop_1211: Gen2(핸들 쉼 있는 차) 도움 — 운전자 비틀림만큼 목표 각을 옮김(coop_steer.py),
+      # KOVA kova_teslacoop_1211: 위 줄과 같은 한계로 같은 앞 각에서 다시 셈 · 쉼·되잡기(아래 덩이) 중엔 도움 0
+      # KOVA kova_teslacoop_1224 (janpoo 12/24 06:58:17 글 1585416284307464304): put back on 12/24, this 12/11 block as it was
+      # KOVA kova_teslacoop_1224: 12/24 다시 넣음(12/11 덩이 그대로)
+      from opendbc.car.tesla.coop_steer import coop_target_angle
+      coop_angle = coop_target_angle(self.CP, self.VM, CS, actuators.steeringAngleDeg, lat_active, self.resume_rate_dps is not None)
+      if coop_angle is not None:
+        self.apply_angle_last = apply_steer_angle_limits_vm(coop_angle, apply_angle_prev, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
+                                                            lat_active, CarControllerParams, self.VM)
       # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): taking the wheel back after a
       # pause, the request moves from the last sent angle by at most the growing rate, then the same limits as the line above,
       # until that rate is above the largest per frame rate (MAX_ANGLE_RATE) or steering stops again
