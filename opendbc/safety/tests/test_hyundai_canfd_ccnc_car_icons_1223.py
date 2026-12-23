@@ -9,11 +9,11 @@
 # departure haptic copy both changes and one checksum; without the flag, other cars, buses, ids and lengths: the camera bytes as
 # before. New tests only; the old safety tests are unchanged.
 # KOVA kova_caricons_1223b: 판다 쪽 계기판 흰 네모→흰 승용 새 시험(다섯 칸 2→4 만, 회색 1·그 밖 바이트·비트 그대로, 비트 없으면 지금 그대로).
-# KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): the boxes now become the
-# driver's two pictures only while the host copy is fresh (test_hyundai_canfd_ccnc_car_icons_1223c.py); here no copy is sent, so the
-# flag alone keeps every box (CAR_OF empty), and the two copy cases expect the copy's pictures. Only those expectations changed
-# (janpoo 12/05 A: the decided change); everything else as in kova_caricons_1223b.
-# KOVA kova_caricons_1223c: 사본 없으면 네모 그대로·사본 칸은 그 번호대로 — 바뀐 결정에 걸리는 기대만 고침.
+# KOVA kova_caricons_1223d (janpoo 12/23 21:43:07 글 1585276571076268043 '사용자 설정에서 다시 빼자 … 흰색 네모는 흰색 승용 회색 네모는
+# 회색 승용으로 표시하고 만약 카메라에서 데이터가 차량모양에 맞게 나온다면 그대로 쓰고'): the gray box (1) now also as a gray car (3)
+# (CAR_OF {1: 3, 2: 4}); a cell the camera already sends as a shape (3-14) or any other value stays. Only the cells this rule
+# changes got new expectations, plus two new cases (test_camera_shapes_stay, test_mixed_frame_boxes_and_shapes).
+# KOVA kova_caricons_1223d: 회색 네모(1)→회색 승용(3)도. 바뀐 규칙에 걸리는 칸만 기대를 고치고 새 칸 둘(카메라가 보낸 모양 3~14 그대로·섞인 장).
 import random
 import unittest
 
@@ -31,25 +31,7 @@ CELLS = {"FF": 64, "LF": 112, "RF": 136, "LR": 163, "RR": 192}
 ALT = 88  # LEAD_ALT 88|5: 1-2 boxes, 3-4 cones - never changed
 CELL_MASK = sum(0x1F << b for b in CELLS.values())
 CHECKSUM_MASK = 0xFFFF
-CAR_OF: dict[int, int] = {}  # KOVA kova_caricons_1223c: without a host copy every box stays (kova_caricons_1223b: {2: 4})
-
-
-def expected_pictures(dat, white, gray):
-  """KOVA kova_caricons_1223c: the model with a fresh host copy carrying (white, gray): the five cells 2 -> white and 1 -> gray,
-  each only 3-12; checksum redone only if a cell changed."""
-  v = int.from_bytes(dat, "little")
-  nv = v
-  for bit in CELLS.values():
-    t = (v >> bit) & 0x1F
-    pic = white if t == 2 else gray if t == 1 else 0
-    if 3 <= pic <= 12:
-      nv = (nv & ~(0x1F << bit)) | (pic << bit)
-  if nv == v:
-    return dat
-  d = bytearray(nv.to_bytes(32, "little"))
-  chk = hkg_can_fd_checksum(0x162, None, d)
-  d[0], d[1] = chk & 0xFF, (chk >> 8) & 0xFF
-  return bytes(d)
+CAR_OF = {1: 3, 2: 4}  # KOVA kova_caricons_1223d: the gray box 1 -> gray car 3, the white box 2 -> white car 4; every other value stays
 
 
 def cell(dat, bit):
@@ -78,7 +60,7 @@ def ccnc_162(counter, seed=3, values=None, vib=0, alt=None):
 
 
 def expected_cars(dat):
-  """The model of the change: the five cells 2 -> 4 (1 and every other value stay); checksum redone only if a cell changed."""
+  """The model of the change: the five cells 1 -> 3 and 2 -> 4 (every other value stays); checksum redone only if a cell changed."""
   v = int.from_bytes(dat, "little")
   nv = v
   for bit in CELLS.values():
@@ -112,6 +94,7 @@ def random_frame(rng, counter):
 # the car - 17 of them with a white box (front 14, front right 3), 26 with gray boxes only, 2 with neither
 REAL_WHITE = 17
 REAL_GRAY_ONLY = 26
+REAL_NEITHER = 2  # KOVA kova_caricons_1223d: with the flag the 17 + 26 = 43 frames with a box change, these 2 stay
 REAL_FRAMES: list[str] = [
   '7d45992100000000c0ff00000000000000000000000000000000000000000000', '1f3d8741321b0000c0ff000000000000000000000000000041df010000000000',
   '7bd3812100000000c0ff0000000000000000000008fa02000000000000000000', '54f5352100000000c0ff0000000000000021121e000000000000000000000000',
@@ -197,7 +180,7 @@ class CarIconsCases:
   def test_real_ioniq9_frames(self):
     self.assertEqual(len(REAL_FRAMES), 45)
     t = 1_000_000
-    changed = gray_kept = 0
+    changed = gray_kept = neither_kept = 0
     for k, h in enumerate(REAL_FRAMES):
       camera = bytes.fromhex(h)
       sent, replaced = self._camera(t + k * 50_000, camera)
@@ -205,11 +188,15 @@ class CarIconsCases:
       cells = [cell(camera, bit) for bit in CELLS.values()]
       changed += replaced
       gray_kept += (1 in cells and 2 not in cells and sent == camera)
-    self.assertEqual(changed, 0)  # KOVA kova_caricons_1223c: no host copy here, every box stays (kova_caricons_1223b: REAL_WHITE)
-    self.assertEqual(gray_kept, REAL_GRAY_ONLY)  # gray boxes only: the bytes as the camera sent them, flag or not
+      neither_kept += (1 not in cells and 2 not in cells and sent == camera)
+    # KOVA kova_caricons_1223d: with the flag the gray boxes change too (17 + 26 = 43 frames); without it the camera bytes
+    self.assertEqual(changed, REAL_WHITE + REAL_GRAY_ONLY if self.FLAG_ON else 0)
+    self.assertEqual(gray_kept, 0 if self.FLAG_ON else REAL_GRAY_ONLY)  # gray boxes only: gray cars with the flag
+    self.assertEqual(neither_kept, REAL_NEITHER)  # no box: the bytes as the camera sent them, flag or not
 
   def test_every_value_of_each_cell(self):
-    # one cell at a time 0-31, the others hidden: only 2 -> 4 changes (1, 30 and 31 stay); LEAD_ALT 0-31 never changes
+    # one cell at a time 0-31, the others hidden: only 1 -> 3 and 2 -> 4 change (kova_caricons_1223d; 0, 3-31 stay); LEAD_ALT
+    # 0-31 never changes
     t = 1_000_000
     for name in CELLS:
       for value in range(32):
@@ -217,7 +204,7 @@ class CarIconsCases:
         sent, replaced = self._camera(t, camera)
         t += 50_000
         self._check_cars(camera, sent, replaced)
-        self.assertFalse(replaced, (name, value))  # KOVA kova_caricons_1223c: no host copy (kova_caricons_1223b: the flag and 2)
+        self.assertEqual(replaced, self.FLAG_ON and value in (1, 2), (name, value))
     for value in range(32):
       camera = ccnc_162(value, values=dict.fromkeys(CELLS, 0), alt=value)
       sent, replaced = self._camera(t, camera)
@@ -226,28 +213,64 @@ class CarIconsCases:
       self.assertEqual(sent, camera, value)
 
   def test_all_boxes_at_once(self):
-    for values, white in (({n: 1 for n in CELLS}, False), ({n: 2 for n in CELLS}, True),
+    # KOVA kova_caricons_1223d: all gray boxes now change too (1 -> 3)
+    for values, boxed in (({n: 1 for n in CELLS}, True), ({n: 2 for n in CELLS}, True),
                           ({"FF": 2, "LF": 1, "RF": 2, "LR": 1, "RR": 1}, True)):
       camera = ccnc_162(7, values=values, alt=2)
       sent, replaced = self._camera(1_000_000, camera)
       self._check_cars(camera, sent, replaced)
-      self.assertFalse(replaced, (values, white))  # KOVA kova_caricons_1223c: no host copy (kova_caricons_1223b: the flag and white)
+      self.assertEqual(replaced, self.FLAG_ON and boxed)
 
   def test_gray_boxes_stay_gray(self):
-    # gray boxes (1) on every cell, alone or with hidden (0) and standstill (30) cells: the bytes as the camera sent them, also
-    # with a bad checksum (not redone), flag or not
+    # KOVA kova_caricons_1223d: gray boxes (1) on every cell, alone or with hidden (0) and standstill (30) cells, stay gray - as
+    # gray cars (3) with the flag, 0 and 30 as they are, the checksum redone (from a bad camera checksum too, like a white box);
+    # without the flag the bytes as the camera sent them, a bad checksum not redone
     for values in (dict.fromkeys(CELLS, 1), {"FF": 1, "LF": 0, "RF": 30, "LR": 1, "RR": 30}, {"FF": 0, "LF": 1, "RF": 1, "LR": 0, "RR": 1}):
       camera = ccnc_162(5, values=values, alt=1)
       sent, replaced = self._camera(1_000_000, camera)
-      self.assertFalse(replaced, values)
-      self.assertEqual(sent, camera, values)
+      self._check_cars(camera, sent, replaced)
+      self.assertEqual(replaced, self.FLAG_ON, values)
       bad = bytearray(camera)
       bad[1] ^= 0x33
       sent, replaced = self._camera(1_050_000, bytes(bad))
-      self.assertFalse(replaced, values)
-      self.assertEqual(sent, bytes(bad), values)
+      self._check_cars(bytes(bad), sent, replaced)
+      self.assertEqual(replaced, self.FLAG_ON, values)
       for bit in CELLS.values():
-        self.assertEqual(cell(sent, bit), cell(camera, bit))
+        t = cell(camera, bit)
+        self.assertEqual(cell(sent, bit), (3 if t == 1 else t) if self.FLAG_ON else t)
+
+  def test_camera_shapes_stay(self):
+    # KOVA kova_caricons_1223d: a cell the camera already sends as a shape (3 gray car, 4 white car, 5/6 truck, 7/8 person,
+    # 9/10 bicycle, 11/12 motorcycle, 13/14 cone) is used as it is: one cell at a time and on all five cells, flag or not
+    t = 1_000_000
+    for value in range(3, 15):
+      for name in CELLS:
+        camera = ccnc_162(value, values={n: (value if n == name else 0) for n in CELLS}, alt=value)
+        sent, replaced = self._camera(t, camera)
+        t += 50_000
+        self._check_cars(camera, sent, replaced)
+        self.assertFalse(replaced, (name, value))
+        self.assertEqual(sent, camera, (name, value))
+      camera = ccnc_162(value, values=dict.fromkeys(CELLS, value))
+      sent, replaced = self._camera(t, camera)
+      t += 50_000
+      self.assertFalse(replaced, value)
+      self.assertEqual(sent, camera, value)
+
+  def test_mixed_frame_boxes_and_shapes(self):
+    # KOVA kova_caricons_1223d: one frame with 1, 2, 3, 4 and 13 on the five cells (every rotation): only the boxes change
+    # (1 -> 3, 2 -> 4), the camera's car shapes 3, 4 and the cone 13 stay, one checksum
+    order = [1, 2, 3, 4, 13]
+    names = list(CELLS)
+    for k in range(len(order)):
+      values = dict(zip(names, order[k:] + order[:k], strict=True))
+      camera = ccnc_162(11 + k, values=values, alt=4)
+      sent, replaced = self._camera(1_000_000 + k * 50_000, camera)
+      self._check_cars(camera, sent, replaced)
+      self.assertEqual(replaced, self.FLAG_ON, values)
+      for name in names:
+        t = values[name]
+        self.assertEqual(cell(sent, CELLS[name]), {1: 3, 2: 4}.get(t, t) if self.FLAG_ON else t, (name, values))
 
   def test_no_box_keeps_the_bytes_even_a_bad_checksum(self):
     # no cell at 2 (stopped: 30 on the four side cells): the bytes as the camera sent them, checksum not redone
@@ -276,8 +299,6 @@ class CarIconsCases:
   def test_host_copies_judged_as_before(self):
     # the host 0x162 copy is only the lane departure haptic copy (VIBRATE 0/1, valid checksum, with that flag); a copy with
     # other cells (3/4) is judged the same, and its cells never reach the car
-    # KOVA kova_caricons_1223c: or with the pictures flag (the copy also carries the two pictures: its LEAD and LEAD_LEFT cells,
-    # here 4 from the last copy - so the white boxes show 4, as before). KOVA: 그림 비트면 사본도 받음(그 칸 = 그림 번호)
     first = ccnc_162(1, values=dict.fromkeys(CELLS, 1))
     self._camera(1_000_000, first)
     for values in ({}, dict.fromkeys(CELLS, 3), dict.fromkeys(CELLS, 4)):
@@ -285,7 +306,7 @@ class CarIconsCases:
       d[6] = (d[6] & 0x8F) | 0x10
       chk = hkg_can_fd_checksum(0x162, None, d)
       d[0], d[1] = chk & 0xFF, (chk >> 8) & 0xFF
-      self.assertEqual(self._copy(1_005_000, bytes(d)), self.HAPTIC_ON or self.FLAG_ON, values)
+      self.assertEqual(self._copy(1_005_000, bytes(d)), self.HAPTIC_ON, values)
     camera = ccnc_162(2, values=dict.fromkeys(CELLS, 2))
     sent, replaced = self._camera(1_020_000, camera)
     for name, bit in CELLS.items():
@@ -309,9 +330,7 @@ class CarIconsCases:
     sent, replaced = self._camera(1_020_000, camera)
     self.assertTrue(replaced)
     self.assertEqual((sent[6] >> 4) & 0x7, 1)
-    # KOVA kova_caricons_1223c: the copy's own cells are its pictures (LEAD 27 = not one: the white box stays; LEAD_LEFT 5: the gray
-    # boxes show 5) (kova_caricons_1223b: expected_cars(camera), the white box 4)
-    want = bytearray(expected_pictures(camera, cell(d, CELLS["FF"]), cell(d, CELLS["LF"])) if self.FLAG_ON else camera)
+    want = bytearray(expected_cars(camera) if self.FLAG_ON else camera)
     want[6] |= 0x10
     chk = hkg_can_fd_checksum(0x162, None, want)
     want[0], want[1] = chk & 0xFF, (chk >> 8) & 0xFF

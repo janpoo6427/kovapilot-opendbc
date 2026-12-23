@@ -333,18 +333,6 @@ static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t
 // KOVA kova_ldwvib_1209: 차선 이탈 진동(각도 조향 + 비트일 때만). 카메라 0x162 를 차로 넘길 때 사본이 새 것·1 이고 카메라 0 이면
 // 바이트 6 비트 4 만 켬(체크섬 다시), 그 밖 바이트는 카메라 것, 카메라 진동은 안 끔, 조향 허락 없어도 됨. 비트 끔이면 사본 거절·지금 그대로.
 #define HYUNDAI_CANFD_CCNC_162_VIBRATE_BIT 0x10U
-// KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623 '사용자 설정으로 네모상자인 경우에만 … 어떤 모양으로
-// 표시할건지 선택해서 반영되게', 18:11:40 글 1585223357798813769 'A' = while driving): the same host copy also carries the two
-// pictures the driver chose (KovaParams, kovapilot card -> carcontroller.py vibrate_copies): its own LEAD cell (64|5, byte 8 bits
-// 0-4) is the picture for a white box and its LEAD_LEFT cell (112|5, byte 14 bits 0-4) the picture for a gray box (the copy never
-// goes out, so its cells are a note to panda; 0 or a value outside 3-12 = keep the box). VIBRATE, the counter and the checksum keep
-// their meaning; panda judges the vibration and the pictures apart.
-// KOVA kova_caricons_1223c: 같은 사본이 운전자가 고른 그림 둘도 실음 — 사본의 앞 칸(바이트 8 비트 0~4) = 흰 네모 그림, 좌전 칸(바이트 14
-// 비트 0~4) = 회색 네모 그림(사본은 차로 안 나가니 판다에게 보내는 글, 0 이나 3~12 밖이면 네모 그대로). 진동·카운터·체크섬은 그대로,
-// 진동 판정과 그림 판정은 따로.
-#define HYUNDAI_CANFD_CCNC_162_HOST_WHITE_BYTE 8U   // the copy's LEAD (64|5): the picture for a white box
-#define HYUNDAI_CANFD_CCNC_162_HOST_GRAY_BYTE 14U   // the copy's LEAD_LEFT (112|5): the picture for a gray box
-#define HYUNDAI_CANFD_CCNC_162_HOST_PICTURE_MASK 0x1FU
 static bool hyundai_canfd_lane_departure_haptic_enabled(void) {
   return safety_setup.hyundai_canfd_angle_steering &&
          ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_LANE_DEPARTURE_HAPTIC) != 0U);
@@ -354,28 +342,18 @@ static uint8_t hyundai_canfd_ccnc_162_vibrate(const uint8_t *data) {
   return (uint8_t)(((uint32_t)data[6] >> 4U) & 0x7U);
 }
 
-// KOVA kova_caricons_1223c: a copy is taken with the vibration flag or (new) with CANFD_CCNC_CAR_ICONS (angle steering only, the
-// flag kovapilot sets every start on a supported car), VIBRATE 0 or 1 and its checksum; its picture numbers are not judged here
-// (a wrong one only keeps the box). KOVA kova_caricons_1223c: 사본 받기 = 진동 비트 또는 그림 비트(각도 조향) + 진동 0·1 +
-// 체크섬, 그림 번호는 여기서 안 봄(틀리면 네모 그대로일 뿐).
 static bool hyundai_canfd_ldw_host_valid(const CANPacket_t *msg) {
-  return (hyundai_canfd_lane_departure_haptic_enabled() || safety_setup.hyundai_canfd_ccnc_car_icons) &&
-         (hyundai_canfd_ccnc_162_vibrate(msg->data) <= 1U) &&
+  return hyundai_canfd_lane_departure_haptic_enabled() && (hyundai_canfd_ccnc_162_vibrate(msg->data) <= 1U) &&
          (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
 }
 
 // safety_tx_kept (CCNC_0x162 part): keeps the VIBRATE of an accepted host copy (the check runs again here)
-// KOVA kova_caricons_1223c: and its two picture numbers (seen and time shared). KOVA kova_caricons_1223c: 그림 번호 둘도 같이 듦.
 static bool hyundai_canfd_ldw_tx_kept(const CANPacket_t *msg) {
   const bool ldw = safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x162U, 0U, 32U);
   if (ldw && hyundai_canfd_ldw_host_valid(msg)) {
     safety.hyundai_ldw_host_vibrate = hyundai_canfd_ccnc_162_vibrate(msg->data);
     safety.hyundai_ldw_host_seen = true;
     safety.hyundai_ldw_host_ts = safety_ts;
-    safety.hyundai_icons_host_white = (uint8_t)(((uint32_t)msg->data[HYUNDAI_CANFD_CCNC_162_HOST_WHITE_BYTE]) &
-                                                HYUNDAI_CANFD_CCNC_162_HOST_PICTURE_MASK);
-    safety.hyundai_icons_host_gray = (uint8_t)(((uint32_t)msg->data[HYUNDAI_CANFD_CCNC_162_HOST_GRAY_BYTE]) &
-                                               HYUNDAI_CANFD_CCNC_162_HOST_PICTURE_MASK);
   }
   return ldw;
 }
@@ -384,38 +362,33 @@ static bool hyundai_canfd_ldw_tx_kept(const CANPacket_t *msg) {
 // 14:55:38 글 1585174023539789946 'D', 15:56:39 글 1585189378257461290 '사용자 설정없이 카메라에서 전달되는 데이터가 흰색 네모인
 // 경우는 바꿔서 보내게'): with CANFD_CCNC_CAR_ICONS (angle steering only; no setting - kovapilot sets it every start on a supported
 // car) the camera CCNC_0x162 (bus 2, 32 bytes) on its way to the car shows a white box (2, the car the camera follows) in its five
-// cluster cells as a white car (4); a gray box (1) stays a gray box. The cells (5 bits each, our DBC BO_ 354): LEAD 64|5 (byte 8
+// cluster cells as a white car (4) and, since kova_caricons_1223d, a gray box (1) as a gray car (3). The cells (5 bits each, our DBC BO_ 354): LEAD 64|5 (byte 8
 // bits 0-4), LEAD_LEFT 112|5 (byte 14 bits 0-4), LEAD_RIGHT 136|5 (byte 17 bits 0-4), LEAD_LEFT_REAR_STATUS 167|5@0 (byte 20 bits
-// 3-7), LEAD_RIGHT_REAR_STATUS 196|5@0 (byte 24 bits 0-4). Every other value (0 hidden, 1 gray box, 3-29, 30, 31) stays, LEAD_ALT
+// 3-7), LEAD_RIGHT_REAR_STATUS 196|5@0 (byte 24 bits 0-4). Every other value (0 hidden, 3-29 - a shape the camera already sends -, 30, 31) stays, LEAD_ALT
 // (88|5: its 3 and 4 are cones) is not touched, and so are the distances, lateral positions, faults, VIBRATE, speed limit, the
 // counter and every other bit; the checksum is redone only when a cell changed. No host value goes in; without the flag or on any
 // other car the bytes are as before.
 // KOVA kova_caricons_1223b: 비트(각도 조향만, 설정 없이 지원 차면 kovapilot 이 시동마다 세움)면 차로 넘기는 카메라 0x162 다섯 칸의
-// KOVA kova_caricons_1223b: 흰 네모(2, 카메라가 따라가는 앞차) → 흰 승용(4)만; 회색 네모(1)는 그대로. 그 밖 값·ALT 칸·거리·옆 위치·경고·
+// KOVA kova_caricons_1223b·1223d: 흰 네모(2, 카메라가 따라가는 앞차) → 흰 승용(4) · 회색 네모(1) → 회색 승용(3)(1223d). 그 밖 값·ALT 칸·거리·옆 위치·경고·
 // KOVA kova_caricons_1223b: 진동·카운터·나머지 비트 그대로, 바뀐 칸이 있을 때만 체크섬 다시. 호스트 값 0.
-// KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A' — the driver picks the
-// pictures, applied while driving): the boxes now become the pictures the driver chose in the app (KovaParams '계기판 차량 표시 모양 (앞차)',
-// default 4 white car, and '계기판 차량 표시 모양 (주변 차)', default 0 = keep), read from the fresh host copy (hyundai_canfd_ldw_tx_kept,
-// less than HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US old): a white box (2) -> the white box picture, a gray box (1) -> the gray box
-// picture, each only when it is one of 3-12 (DBC VAL_ 354: 3/4 car, 5/6 truck, 7/8 person, 9/10 bicycle, 11/12 motorcycle;
-// 13/14 cones are not offered). No copy, a stale one or 0 / any other number: that box stays a box (the camera's byte). The flag
-// still comes every start on a supported car whatever the setting, so a change from 0 applies while driving. Everything else
-// as in kova_caricons_1223b (cells, other values, LEAD_ALT, checksum once).
-// KOVA kova_caricons_1223c: 흰 네모(2) → 사본의 흰 네모 그림, 회색 네모(1) → 사본의 회색 네모 그림(각각 3~12 일 때만, 사본이 150 ms 안
-// 새 것일 때만). 사본 없음·낡음·밖 번호면 네모 그대로. 비트는 설정과 상관없이 지원 차면 시동마다(주행 중 바로 반영).
+// KOVA kova_caricons_1223d (janpoo 12/23 21:43:07 글 1585276571076268043 '사용자 설정에서 다시 빼자 앞차 옆차 다 흰색 승용 잘 나와
+// 원래대로. 흰색 네모는 흰색 승용 회색 네모는 회색 승용으로 표시하고 만약 카메라에서 데이터가 차량모양에 맞게 나온다면 그대로 쓰고'):
+// back to this panda-only way (the kova_caricons_1223c host copy with the picture numbers and its two app settings are gone),
+// plus the gray box (1) -> gray car (3); a cell the camera already sends as a car shape (any value but 1 and 2) is used as it is.
+// KOVA kova_caricons_1223d: 앱 설정·콤마 사본 번호(1223c) 없이 판다 혼자, 회색 네모(1) → 회색 승용(3) 한 덩이 더함. 카메라가 이미 차 모양 등으로 보낸 칸은 그대로.
 #define HYUNDAI_CANFD_CCNC_162_CELLS 5U
 #define HYUNDAI_CANFD_CCNC_162_TYPE_MASK 0x1FU
-#define HYUNDAI_CANFD_CCNC_162_GRAY_BOX 1U   // DBC VAL_ 354 LEAD: 1 gray box
 #define HYUNDAI_CANFD_CCNC_162_WHITE_BOX 2U  // DBC VAL_ 354 LEAD: 2 white box (the car the camera follows)
-#define HYUNDAI_CANFD_CCNC_162_PICTURE_MIN 3U   // DBC VAL_ 354 LEAD: 3 gray car
-#define HYUNDAI_CANFD_CCNC_162_PICTURE_MAX 12U  // DBC VAL_ 354 LEAD: 12 white motorcycle
+#define HYUNDAI_CANFD_CCNC_162_WHITE_CAR 4U  // DBC VAL_ 354 LEAD: 4 white car
+#define HYUNDAI_CANFD_CCNC_162_GRAY_BOX 1U  // DBC VAL_ 354 LEAD: 1 gray box (KOVA kova_caricons_1223d)
+#define HYUNDAI_CANFD_CCNC_162_GRAY_CAR 3U  // DBC VAL_ 354 LEAD: 3 gray car (KOVA kova_caricons_1223d)
 static bool hyundai_canfd_ccnc_162_car_icons_enabled(void) {
   return safety_setup.hyundai_canfd_ccnc_car_icons;
 }
 
-// the five cells of out (5 bits from cell_shift in byte cell_byte): 2 white box -> white, 1 gray box -> gray, each only when it is
-// 3-12; every other value as is; true if one changed
-static bool hyundai_canfd_ccnc_162_car_icons(CANPacket_t *out, uint8_t white, uint8_t gray) {
+// the five cells of out (5 bits from cell_shift in byte cell_byte): 2 white box -> 4 white car, 1 gray box -> 3 gray car
+// (kova_caricons_1223d), every other value as is; true if one changed
+static bool hyundai_canfd_ccnc_162_car_icons(CANPacket_t *out) {
   static const uint8_t cell_byte[HYUNDAI_CANFD_CCNC_162_CELLS] = {8U, 14U, 17U, 20U, 24U};
   static const uint8_t cell_shift[HYUNDAI_CANFD_CCNC_162_CELLS] = {0U, 0U, 0U, 3U, 0U};
   bool changed = false;
@@ -423,15 +396,12 @@ static bool hyundai_canfd_ccnc_162_car_icons(CANPacket_t *out, uint8_t white, ui
     const uint32_t b = out->data[cell_byte[i]];
     const uint32_t mask = ((uint32_t)HYUNDAI_CANFD_CCNC_162_TYPE_MASK) << cell_shift[i];
     const uint32_t type = (b & mask) >> cell_shift[i];
-    uint32_t picture = 0U;
     if (type == HYUNDAI_CANFD_CCNC_162_WHITE_BOX) {
-      picture = white;
+      out->data[cell_byte[i]] = (uint8_t)((b & ~mask) | (((uint32_t)HYUNDAI_CANFD_CCNC_162_WHITE_CAR) << cell_shift[i]));
+      changed = true;
     }
-    if (type == HYUNDAI_CANFD_CCNC_162_GRAY_BOX) {
-      picture = gray;
-    }
-    if ((picture >= HYUNDAI_CANFD_CCNC_162_PICTURE_MIN) && (picture <= HYUNDAI_CANFD_CCNC_162_PICTURE_MAX)) {
-      out->data[cell_byte[i]] = (uint8_t)((b & ~mask) | (picture << cell_shift[i]));
+    if (type == HYUNDAI_CANFD_CCNC_162_GRAY_BOX) {  // KOVA kova_caricons_1223d: 회색 네모 → 회색 승용
+      out->data[cell_byte[i]] = (uint8_t)((b & ~mask) | (((uint32_t)HYUNDAI_CANFD_CCNC_162_GRAY_CAR) << cell_shift[i]));
       changed = true;
     }
   }
@@ -440,9 +410,9 @@ static bool hyundai_canfd_ccnc_162_car_icons(CANPacket_t *out, uint8_t white, ui
 
 // safety_fwd_replace (CCNC_0x162 part): the camera frame on its way to the car, only with a flag
 // KOVA kova_caricons_1223b: one function for both changes of this frame: (1) the VIBRATE bit (kova_ldwvib_1209, its condition and
-// change as before), (2) the white boxes of the five object cells (CANFD_CCNC_CAR_ICONS, also without (1)), then one checksum if
-// either changed.
-// KOVA kova_caricons_1223b: 0x162 한 함수 — ① 진동 비트(조건·동작 그대로) ② 흰 네모 칸(진동 꺼져 있어도) → 하나라도 바뀌면 체크섬 한 번.
+// change as before), (2) the white boxes - and since kova_caricons_1223d the gray boxes - of the five object cells (CANFD_CCNC_CAR_ICONS,
+// also without (1)), then one checksum if either changed.
+// KOVA kova_caricons_1223b: 0x162 한 함수 — ① 진동 비트(조건·동작 그대로) ② 흰·회색(1223d) 네모 칸(진동 꺼져 있어도) → 하나라도 바뀌면 체크섬 한 번.
 static bool hyundai_canfd_ldw_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   if (msg_matches(msg, 0x162U, 2U, 32U)) {
@@ -456,14 +426,8 @@ static bool hyundai_canfd_ldw_fwd_replace(const CANPacket_t *msg, CANPacket_t *t
       }
     }
     if (hyundai_canfd_ccnc_162_car_icons_enabled()) {
-      // KOVA kova_caricons_1223c: only with a fresh host copy, its two pictures (the vibration part above as before).
-      // KOVA kova_caricons_1223c: 사본이 150 ms 안 새 것일 때만 그 번호로(1→회색 네모 그림·2→흰 네모 그림), 위 진동은 글자 그대로.
-      const bool icons_fresh = safety.hyundai_ldw_host_seen &&
-                               (safety_get_ts_elapsed(safety_ts, safety.hyundai_ldw_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
-      if (icons_fresh) {
-        if (hyundai_canfd_ccnc_162_car_icons(&out, safety.hyundai_icons_host_white, safety.hyundai_icons_host_gray)) {
-          replaced = true;
-        }
+      if (hyundai_canfd_ccnc_162_car_icons(&out)) {
+        replaced = true;
       }
     }
     if (replaced) {
@@ -1483,7 +1447,7 @@ static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *
     replaced = hyundai_canfd_lfahda_fwd_replace(msg, to_send);
   } else if (msg->addr == 0x162U) {
     // KOVA kova_ldwvib_1209: the fifth named frame (fwd_replace_addr5), CCNC_0x162 towards the car. KOVA: 다섯째, 차로 가는 0x162
-    // KOVA kova_caricons_1223b: also the white boxes of its five object cells (CANFD_CCNC_CAR_ICONS). KOVA: 흰 네모 칸도 같은 함수에서
+    // KOVA kova_caricons_1223b·1223d: also the white and gray boxes of its five object cells (CANFD_CCNC_CAR_ICONS). KOVA: 흰·회색 네모 칸도 같은 함수에서
     replaced = hyundai_canfd_ldw_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
@@ -2072,8 +2036,6 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   }
   // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC): the kept CCNC_0x162 copy only with the flag, VIBRATE 0 or 1 and its
   // checksum (hyundai_canfd_ldw_host_valid); an invalid copy also ends the kept one.
-  // KOVA kova_caricons_1223c: or with CANFD_CCNC_CAR_ICONS (the copy with the two cluster pictures, every camera frame while one
-  // is chosen). KOVA kova_caricons_1223c: 그림 비트면 그림 번호 사본도 받음(같은 판정).
   // KOVA kova_ldwvib_1209: 0x162 사본은 비트 켬·진동 칸 0·1·체크섬 맞을 때만, 아니면 거절(들고 있던 것도 끝).
   if (safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0x162U, 0U)) {
     if (!hyundai_canfd_ldw_host_valid(msg)) {
@@ -2169,7 +2131,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
   const uint16_t HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD = 4096;  // KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지
-  const uint16_t HYUNDAI_PARAM_CANFD_CCNC_CAR_ICONS = 8192;  // KOVA kova_caricons_1223b: 계기판 흰 네모→흰 승용
+  const uint16_t HYUNDAI_PARAM_CANFD_CCNC_CAR_ICONS = 8192;  // KOVA kova_caricons_1223b·1223d: 계기판 흰 네모→흰 승용·회색 네모→회색 승용
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -2266,14 +2228,12 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // the turn signal frames on angle steering. KOVA kova_adrvhold2_1209: 깜빡이 비트·각도 조향일 때만.
   safety_setup.hyundai_canfd_adrv_blink_hold = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD) &&
                                                safety_setup.hyundai_canfd_spas_blinker && safety_setup.hyundai_canfd_angle_steering;
-  // KOVA kova_caricons_1223b (janpoo 12/23 14:55:38 'D', 15:56:39 '사용자 설정없이'): the cluster white box as a white car
-  // (hyundai_canfd_ccnc_162_car_icons), only on angle steering; kovapilot sets the bit every start on a supported car (no setting).
-  // KOVA kova_caricons_1223b: 계기판 흰 네모→흰 승용, 각도 조향일 때만(지원 차면 kovapilot 이 시동마다 세움, 설정 없음).
+  // KOVA kova_caricons_1223b (janpoo 12/23 14:55:38 'D', 15:56:39 '사용자 설정없이') + kova_caricons_1223d (21:43:07 '사용자 설정에서
+  // 다시 빼자'): the cluster white box as a white car and the gray box as a gray car (hyundai_canfd_ccnc_162_car_icons), only on
+  // angle steering; kovapilot sets the bit every start on a supported car (no setting).
+  // KOVA kova_caricons_1223b·1223d: 계기판 흰 네모→흰 승용·회색 네모→회색 승용, 각도 조향일 때만(지원 차면 kovapilot 이 시동마다 세움, 설정 없음).
   safety_setup.hyundai_canfd_ccnc_car_icons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_CCNC_CAR_ICONS) &&
                                               safety_setup.hyundai_canfd_angle_steering;
-  // KOVA kova_caricons_1223c: the flag stays set every start on a supported car whatever the two picture settings (so a change from
-  // 0 applies while driving); the pictures come only with the host copy (hyundai_canfd_ldw_tx_kept).
-  // KOVA kova_caricons_1223c: 비트는 설정과 상관없이 지원 차면 시동마다, 그림 번호는 호스트 사본으로만.
 
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||

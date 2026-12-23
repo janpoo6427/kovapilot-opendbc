@@ -89,16 +89,13 @@ class HyundaiSafetyFlags(IntFlag):
   # KOVA kova_caricons_1223b (janpoo 12/23 14:14:25 글 1585163651411615745 '네모 말고 최소 승용 형태', 14:55:38 글 1585174023539789946 'D',
   # 15:56:39 글 1585189378257461290 '사용자 설정없이 ... 흰색 네모인 경우는 바꿔서 보내게'): the camera CCNC_0x162 on its way to the car
   # shows a white box (the car the camera follows) in its five object cells (front, front left, front right, rear left, rear
-  # right) as a white car in the same place; a gray box stays a gray box (safety/modes/hyundai_canfd.h); only on angle steering.
+  # right) as a white car in the same place and - KOVA kova_caricons_1223d (janpoo 21:43:07 글 1585276571076268043 '흰색 네모는 흰색
+  # 승용 회색 네모는 회색 승용으로 … 카메라에서 데이터가 차량모양에 맞게 나온다면 그대로') - a gray box as a gray car; a cell the
+  # camera already sends as a car shape stays (safety/modes/hyundai_canfd.h); only on angle steering.
   # No setting: kovapilot sets it every start on a supported car (vehicle/cluster_car_icons.py). 8192 = the bit above
   # CANFD_ADRV_BLINK_HOLD (safetyParam UInt16: 16384 and 32768 left).
-  # KOVA kova_caricons_1223b: 계기판 0x162 다섯 칸의 흰 네모(카메라가 따라가는 앞차)를 같은 자리 흰 승용 그림으로, 회색 네모는 그대로
-  # (각도 조향만). 설정 없음 — 지원 차면 kovapilot 이 시동마다 세움.
-  # KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): still set every start
-  # on a supported car (whatever the settings); the boxes now become the two pictures the driver chose in the app (KovaParams
-  # engagement.cluster_white_box_icon default 4 / engagement.cluster_gray_box_icon default 0), carried by the CCNC_0x162 host copy
-  # (carcontroller.py vibrate_copies) and used by panda only while that copy is fresh (no copy: the boxes stay).
-  # KOVA kova_caricons_1223c: 비트는 그대로(지원 차면 시동마다), 네모는 운전자가 고른 그림 둘로(호스트 사본이 새 것일 때만).
+  # KOVA kova_caricons_1223b·1223d: 계기판 0x162 다섯 칸의 흰 네모(카메라가 따라가는 앞차)를 같은 자리 흰 승용 그림으로, 회색 네모는
+  # 회색 승용으로(1223d), 카메라가 이미 차 모양으로 보낸 칸은 그대로(각도 조향만). 설정 없음 — 지원 차면 kovapilot 이 시동마다 세움.
   CANFD_CCNC_CAR_ICONS = 8192
 
 

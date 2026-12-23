@@ -587,12 +587,6 @@ typedef struct {
   // KOVA kova_ldwvib_1209 (ALT_EXP_LANE_DEPARTURE_HAPTIC): the kept host CCNC_0x162 copy, only its VIBRATE
   // KOVA kova_ldwvib_1209: 들고 있는 0x162 사본의 진동 칸만
   bool hyundai_ldw_host_seen;          // a valid host CCNC_0x162 copy was kept
-  // KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): the two cluster
-  // pictures of the same kept copy (its LEAD and LEAD_LEFT cells, hyundai_canfd_ldw_tx_kept), in the two padding bytes before
-  // hyundai_ldw_host_ts so the two safety copies keep their size (2048 B MPU region, see hyundai_can_main_seen).
-  // KOVA kova_caricons_1223c: 들고 있는 0x162 사본의 그림 번호 둘(흰 네모·회색 네모) — 시각 칸 앞 빈 두 바이트 자리라 크기 그대로.
-  uint8_t hyundai_icons_host_white;    // the picture for a white box (copy LEAD 64|5; 3-12, else keep)
-  uint8_t hyundai_icons_host_gray;     // the picture for a gray box (copy LEAD_LEFT 112|5; 3-12, else keep)
   uint32_t hyundai_ldw_host_ts;        // the last one
   uint8_t hyundai_ldw_host_vibrate;    // its VIBRATE (bits 52-54)
   // KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A) (CANFD_ADRV_BLINK_HOLD): the newest camera ADRV_0x1ea and the
@@ -685,13 +679,12 @@ typedef struct {
   // KOVA kova_buildfail_1210: 칸은 그대로, 끝 빈 칸에 둠(hyundai_canfd_spas_blinker 뒤면 4 B 늘어 두 사본이 판다 MPU 칸을 넘음).
   bool hyundai_canfd_adrv_blink_hold;
   // KOVA kova_caricons_1223b (janpoo 12/23 14:55:38 글 1585174023539789946 'D', 15:56:39 글 1585189378257461290 '사용자 설정없이'):
-  // CANFD_CCNC_CAR_ICONS on angle steering, the cluster white box as a white car (hyundai_canfd_ccnc_162_car_icons; no setting -
+  // CANFD_CCNC_CAR_ICONS on angle steering, the cluster white box as a white car and (kova_caricons_1223d, 21:43:07 글 1585276571076268043) the gray box as a gray
+  // car (hyundai_canfd_ccnc_162_car_icons; no setting -
   // kovapilot sets the bit every start on a supported car). In the last padding byte of this struct, so the two safety copies keep
   // their size (2048 B MPU region, see SafetyState hyundai_can_main_seen).
-  // KOVA kova_caricons_1223b: 계기판 흰 네모→흰 승용 비트(각도 조향일 때만, 지원 차면 kovapilot 이 시동마다 세움). 구조 끝 빈 바이트 자리라
+  // KOVA kova_caricons_1223b: 계기판 흰 네모→흰 승용·회색 네모→회색 승용(1223d) 비트(각도 조향일 때만, 지원 차면 kovapilot 이 시동마다 세움). 구조 끝 빈 바이트 자리라
   // 안전 사본 크기 그대로.
-  // KOVA kova_caricons_1223c: the boxes now become the driver's two pictures from the host copy (no copy: the boxes stay).
-  // KOVA kova_caricons_1223c: 이제 네모는 호스트 사본의 그림 번호 둘로(사본 없으면 네모 그대로).
   bool hyundai_canfd_ccnc_car_icons;
 } SafetySetup;
 
