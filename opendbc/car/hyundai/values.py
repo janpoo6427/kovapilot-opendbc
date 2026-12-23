@@ -94,6 +94,11 @@ class HyundaiSafetyFlags(IntFlag):
   # CANFD_ADRV_BLINK_HOLD (safetyParam UInt16: 16384 and 32768 left).
   # KOVA kova_caricons_1223b: 계기판 0x162 다섯 칸의 흰 네모(카메라가 따라가는 앞차)를 같은 자리 흰 승용 그림으로, 회색 네모는 그대로
   # (각도 조향만). 설정 없음 — 지원 차면 kovapilot 이 시동마다 세움.
+  # KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): still set every start
+  # on a supported car (whatever the settings); the boxes now become the two pictures the driver chose in the app (KovaParams
+  # engagement.cluster_white_box_icon default 4 / engagement.cluster_gray_box_icon default 0), carried by the CCNC_0x162 host copy
+  # (carcontroller.py vibrate_copies) and used by panda only while that copy is fresh (no copy: the boxes stay).
+  # KOVA kova_caricons_1223c: 비트는 그대로(지원 차면 시동마다), 네모는 운전자가 고른 그림 둘로(호스트 사본이 새 것일 때만).
   CANFD_CCNC_CAR_ICONS = 8192
 
 

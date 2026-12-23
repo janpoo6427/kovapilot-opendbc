@@ -231,6 +231,37 @@ def create_ccnc_vibrate_copy(CAN, dat):
   return CanData(CCNC_162_ADDR, bytes(out), CAN.ECAN)
 
 
+# KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623 '사용자 설정으로 네모상자인 경우에만 … 어떤 모양으로 표시할건지
+# 선택해서 반영되게', 18:11:40 글 1585223357798813769 'A' = while driving): with CANFD_CCNC_CAR_ICONS one copy of each new camera
+# CCNC_0x162 frame carries VIBRATE (0 or 1) and the two cluster pictures the driver chose: the copy's own LEAD cell (64|5, byte 8
+# bits 0-4) = the picture for a white box, its LEAD_LEFT cell (112|5, byte 14 bits 0-4) = the picture for a gray box (panda keeps
+# the copy, it never goes out; safety/modes/hyundai_canfd.h hyundai_canfd_ldw_tx_kept). 0 = keep the box; only 3-12 are pictures
+# (DBC VAL_ 354: 3/4 car, 5/6 truck, 7/8 person, 9/10 bicycle, 11/12 motorcycle).
+# KOVA kova_caricons_1223c: 그림 비트면 카메라 0x162 새 장마다 사본 하나 = 진동(0·1) + 사본 앞 칸(흰 네모 그림)·좌전 칸(회색 네모 그림).
+CCNC_162_HOST_WHITE_BYTE = 8  # the copy's LEAD cell (64|5)
+CCNC_162_HOST_GRAY_BYTE = 14  # the copy's LEAD_LEFT cell (112|5)
+CCNC_162_PICTURES = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+
+
+def ccnc_162_picture(value) -> int:
+  """A cluster picture number to send: one of 3-12, else 0 (keep the box)."""
+  return value if type(value) is int and value in CCNC_162_PICTURES else 0
+
+
+def create_ccnc_162_copy(CAN, dat, vibrate: bool, white: int, gray: int):
+  """The camera CCNC_0x162 bytes with VIBRATE 0 or 1, the two pictures in the copy's LEAD and LEAD_LEFT cells (0 or 3-12) and
+  the checksum redone, the camera counter and every other byte kept, towards the car (panda keeps it, it never goes out itself).
+  KOVA kova_caricons_1223c: 카메라 원 바이트 + 진동 0·1 + 그림 번호 둘 + 체크섬."""
+  out = bytearray(dat)
+  out[6] = (out[6] & ~0x70) | (CCNC_162_VIBRATE_BIT if vibrate else 0)
+  out[CCNC_162_HOST_WHITE_BYTE] = (out[CCNC_162_HOST_WHITE_BYTE] & ~0x1F) | ccnc_162_picture(white)
+  out[CCNC_162_HOST_GRAY_BYTE] = (out[CCNC_162_HOST_GRAY_BYTE] & ~0x1F) | ccnc_162_picture(gray)
+  chksum = hkg_can_fd_checksum(CCNC_162_ADDR, None, out)
+  out[0] = chksum & 0xFF
+  out[1] = (chksum >> 8) & 0xFF
+  return CanData(CCNC_162_ADDR, bytes(out), CAN.ECAN)
+
+
 # CCNC_0x161 ALERTS_2 values that ask the driver to hold the wheel (DBC VAL_ 353 ALERTS_2):
 # 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
 # hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).

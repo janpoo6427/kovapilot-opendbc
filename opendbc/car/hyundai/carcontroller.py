@@ -28,6 +28,7 @@ from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHan
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.hyundai.values import HyundaiSafetyFlags  # KOVA kova_caricons_1223c: CANFD_CCNC_CAR_ICONS (car_icons_enabled)
 from opendbc.car.kova_flags import KovaFlags, kova_flags
 from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
 from opendbc.car.interfaces import CarControllerBase
@@ -503,6 +504,14 @@ class CarController(CarControllerBase):
     # KOVA kova_ldwvib_1209: 차선 이탈 진동 비트(처음 쓸 때 읽음)·지금 진동 요청(update 가 정하고 fast_sends 가 0x162 사본에 씀)
     self.lane_departure_haptic = None
     self.ldw_vibrate = False
+    # KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): the panda flag
+    # CANFD_CCNC_CAR_ICONS of this start (read at the first use) and the two cluster pictures the driver chose (kovapilot card sets
+    # them every 0.1 s, KovaParams engagement.cluster_white_box_icon / cluster_gray_box_icon; 0 = keep the box, so 0 when card does
+    # not set them); vibrate_copies writes them into the CCNC_0x162 copy.
+    # KOVA kova_caricons_1223c: 그림 비트(처음 쓸 때 읽음)·운전자가 고른 그림 둘(card 가 0.1 s 마다, 기본 0 = 네모 그대로).
+    self.car_icons = None
+    self.cluster_white_icon = 0
+    self.cluster_gray_icon = 0
     # KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO,
     # read at the first use like stock_lfa_green, and the newest camera ADRV_0x1ea (nanos, raw bytes) for the camera cruise restart
     # (stock_hda_sync.py RESTART). KOVA kova_stockinfo_1209: 조향 중 순정 정보 비트(처음 쓸 때 읽음)·가장 새 카메라 0x1EA 원 바이트
@@ -599,6 +608,16 @@ class CarController(CarControllerBase):
                                         self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
     return self.lane_departure_haptic
 
+  def car_icons_enabled(self):
+    """KOVA kova_caricons_1223c: the panda flag CANFD_CCNC_CAR_ICONS (8192, kovapilot card sets it every start on a CAN FD angle
+    steering car with the camera CCNC_0x162) in this start's last safety config, read once (from the next start, like the flag).
+    KOVA kova_caricons_1223c: 그림 비트(이 시동의 안전 설정) — 없는 차는 그림 사본 0."""
+    if self.car_icons is None:
+      configs = list(self.CP.safetyConfigs)
+      self.car_icons = bool(self.flag_angle_steering and hyundaicanfd.lane_departure_haptic_supported(self.CP) and configs and
+                            int(configs[-1].safetyParam) & HyundaiSafetyFlags.CANFD_CCNC_CAR_ICONS)
+    return self.car_icons
+
   def steer_stock_info_enabled(self):
     """KOVA kova_stockinfo_1209 (janpoo 12/09 09:17·12:18 'A'·13:29 'master-jh, 실험실 없이 바로'): ALTERNATIVE_EXPERIENCE.STEER_STOCK_INFO on a CAN FD
     angle steering car, read once (from the next start, like the panda flag)."""
@@ -617,7 +636,23 @@ class CarController(CarControllerBase):
   def vibrate_copies(self, can_packets):
     """KOVA kova_ldwvib_1209: while kovapilot asks for the wheel vibration (ldw_vibrate, set in update), one copy towards the car
     of each camera CCNC_0x162 frame in these CAN packets with VIBRATE 1 (raw bytes, checksum redone), none of a camera frame
-    that vibrates itself. KOVA kova_ldwvib_1209: 진동 요청 동안 카메라 0x162 새 장마다 진동 1 사본(카메라가 이미 떨면 0)."""
+    that vibrates itself. KOVA kova_ldwvib_1209: 진동 요청 동안 카메라 0x162 새 장마다 진동 1 사본(카메라가 이미 떨면 0).
+    KOVA kova_caricons_1223c: with CANFD_CCNC_CAR_ICONS the one copy of each camera frame also carries the two cluster pictures
+    (create_ccnc_162_copy, VIBRATE 1 while asked and the camera does not vibrate, else 0), also without a vibration while a picture
+    is chosen; both 0 and no vibration: no copy (as before). Without the flag: as before.
+    KOVA kova_caricons_1223c: 그림 비트면 카메라 새 장마다 사본 하나 = 진동(요청·카메라 0 이면 1, 아니면 0) + 그림 둘,
+    둘 다 0 이고 진동 요청 없으면 사본 0, 비트 없는 차는 지금 그대로."""
+    if self.car_icons_enabled():
+      vibrate = bool(self.ldw_vibrate and self.lane_departure_haptic_enabled())
+      white, gray = hyundaicanfd.ccnc_162_picture(self.cluster_white_icon), hyundaicanfd.ccnc_162_picture(self.cluster_gray_icon)
+      copies = []
+      for _, packet in can_packets:
+        for address, dat, src in packet:
+          if address == hyundaicanfd.CCNC_162_ADDR and src == self.CAN.CAM and len(dat) == hyundaicanfd.CCNC_162_LEN:
+            frame_vibrate = vibrate and hyundaicanfd.ccnc_162_vibrate(dat) == 0
+            if frame_vibrate or white or gray:
+              copies.append(hyundaicanfd.create_ccnc_162_copy(self.CAN, dat, frame_vibrate, white, gray))
+      return copies
     if not self.ldw_vibrate or not self.lane_departure_haptic_enabled():
       return []
     return [hyundaicanfd.create_ccnc_vibrate_copy(self.CAN, dat) for _, packet in can_packets for address, dat, src in packet
@@ -677,7 +712,8 @@ class CarController(CarControllerBase):
     if green:
       sends += self.touch_copies(can_packets)
     # KOVA kova_ldwvib_1209: with LANE_DEPARTURE_HAPTIC the CCNC_0x162 vibration copies (vibrate_copies). KOVA: 진동 사본
-    if self.ldw_vibrate:
+    # KOVA kova_caricons_1223c: also while a cluster picture is chosen (the same copies carry it). KOVA: 그림 번호가 있어도
+    if self.ldw_vibrate or self.cluster_white_icon or self.cluster_gray_icon:
       sends += self.vibrate_copies(can_packets)
     # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): with CANFD_ADRV_BLINK_HOLD the ADRV_0x1ea copies
     # (adrv_hold_copies, 0 too). KOVA kova_adrvhold2_1209: 비트 켬이면 0x1EA 사본(0 도).

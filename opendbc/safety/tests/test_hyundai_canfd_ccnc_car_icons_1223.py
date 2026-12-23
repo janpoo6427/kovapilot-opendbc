@@ -9,6 +9,11 @@
 # departure haptic copy both changes and one checksum; without the flag, other cars, buses, ids and lengths: the camera bytes as
 # before. New tests only; the old safety tests are unchanged.
 # KOVA kova_caricons_1223b: 판다 쪽 계기판 흰 네모→흰 승용 새 시험(다섯 칸 2→4 만, 회색 1·그 밖 바이트·비트 그대로, 비트 없으면 지금 그대로).
+# KOVA kova_caricons_1223c (janpoo 12/23 17:59:13 글 1585220225354178623, 18:11:40 글 1585223357798813769 'A'): the boxes now become the
+# driver's two pictures only while the host copy is fresh (test_hyundai_canfd_ccnc_car_icons_1223c.py); here no copy is sent, so the
+# flag alone keeps every box (CAR_OF empty), and the two copy cases expect the copy's pictures. Only those expectations changed
+# (janpoo 12/05 A: the decided change); everything else as in kova_caricons_1223b.
+# KOVA kova_caricons_1223c: 사본 없으면 네모 그대로·사본 칸은 그 번호대로 — 바뀐 결정에 걸리는 기대만 고침.
 import random
 import unittest
 
@@ -26,7 +31,25 @@ CELLS = {"FF": 64, "LF": 112, "RF": 136, "LR": 163, "RR": 192}
 ALT = 88  # LEAD_ALT 88|5: 1-2 boxes, 3-4 cones - never changed
 CELL_MASK = sum(0x1F << b for b in CELLS.values())
 CHECKSUM_MASK = 0xFFFF
-CAR_OF = {2: 4}  # only the white box (the car the camera follows) -> white car; the gray box 1 and every other value stay
+CAR_OF: dict[int, int] = {}  # KOVA kova_caricons_1223c: without a host copy every box stays (kova_caricons_1223b: {2: 4})
+
+
+def expected_pictures(dat, white, gray):
+  """KOVA kova_caricons_1223c: the model with a fresh host copy carrying (white, gray): the five cells 2 -> white and 1 -> gray,
+  each only 3-12; checksum redone only if a cell changed."""
+  v = int.from_bytes(dat, "little")
+  nv = v
+  for bit in CELLS.values():
+    t = (v >> bit) & 0x1F
+    pic = white if t == 2 else gray if t == 1 else 0
+    if 3 <= pic <= 12:
+      nv = (nv & ~(0x1F << bit)) | (pic << bit)
+  if nv == v:
+    return dat
+  d = bytearray(nv.to_bytes(32, "little"))
+  chk = hkg_can_fd_checksum(0x162, None, d)
+  d[0], d[1] = chk & 0xFF, (chk >> 8) & 0xFF
+  return bytes(d)
 
 
 def cell(dat, bit):
@@ -182,7 +205,7 @@ class CarIconsCases:
       cells = [cell(camera, bit) for bit in CELLS.values()]
       changed += replaced
       gray_kept += (1 in cells and 2 not in cells and sent == camera)
-    self.assertEqual(changed, REAL_WHITE if self.FLAG_ON else 0)
+    self.assertEqual(changed, 0)  # KOVA kova_caricons_1223c: no host copy here, every box stays (kova_caricons_1223b: REAL_WHITE)
     self.assertEqual(gray_kept, REAL_GRAY_ONLY)  # gray boxes only: the bytes as the camera sent them, flag or not
 
   def test_every_value_of_each_cell(self):
@@ -194,7 +217,7 @@ class CarIconsCases:
         sent, replaced = self._camera(t, camera)
         t += 50_000
         self._check_cars(camera, sent, replaced)
-        self.assertEqual(replaced, self.FLAG_ON and value == 2, (name, value))
+        self.assertFalse(replaced, (name, value))  # KOVA kova_caricons_1223c: no host copy (kova_caricons_1223b: the flag and 2)
     for value in range(32):
       camera = ccnc_162(value, values=dict.fromkeys(CELLS, 0), alt=value)
       sent, replaced = self._camera(t, camera)
@@ -208,7 +231,7 @@ class CarIconsCases:
       camera = ccnc_162(7, values=values, alt=2)
       sent, replaced = self._camera(1_000_000, camera)
       self._check_cars(camera, sent, replaced)
-      self.assertEqual(replaced, self.FLAG_ON and white)
+      self.assertFalse(replaced, (values, white))  # KOVA kova_caricons_1223c: no host copy (kova_caricons_1223b: the flag and white)
 
   def test_gray_boxes_stay_gray(self):
     # gray boxes (1) on every cell, alone or with hidden (0) and standstill (30) cells: the bytes as the camera sent them, also
@@ -253,6 +276,8 @@ class CarIconsCases:
   def test_host_copies_judged_as_before(self):
     # the host 0x162 copy is only the lane departure haptic copy (VIBRATE 0/1, valid checksum, with that flag); a copy with
     # other cells (3/4) is judged the same, and its cells never reach the car
+    # KOVA kova_caricons_1223c: or with the pictures flag (the copy also carries the two pictures: its LEAD and LEAD_LEFT cells,
+    # here 4 from the last copy - so the white boxes show 4, as before). KOVA: 그림 비트면 사본도 받음(그 칸 = 그림 번호)
     first = ccnc_162(1, values=dict.fromkeys(CELLS, 1))
     self._camera(1_000_000, first)
     for values in ({}, dict.fromkeys(CELLS, 3), dict.fromkeys(CELLS, 4)):
@@ -260,7 +285,7 @@ class CarIconsCases:
       d[6] = (d[6] & 0x8F) | 0x10
       chk = hkg_can_fd_checksum(0x162, None, d)
       d[0], d[1] = chk & 0xFF, (chk >> 8) & 0xFF
-      self.assertEqual(self._copy(1_005_000, bytes(d)), self.HAPTIC_ON, values)
+      self.assertEqual(self._copy(1_005_000, bytes(d)), self.HAPTIC_ON or self.FLAG_ON, values)
     camera = ccnc_162(2, values=dict.fromkeys(CELLS, 2))
     sent, replaced = self._camera(1_020_000, camera)
     for name, bit in CELLS.items():
@@ -284,7 +309,9 @@ class CarIconsCases:
     sent, replaced = self._camera(1_020_000, camera)
     self.assertTrue(replaced)
     self.assertEqual((sent[6] >> 4) & 0x7, 1)
-    want = bytearray(expected_cars(camera) if self.FLAG_ON else camera)
+    # KOVA kova_caricons_1223c: the copy's own cells are its pictures (LEAD 27 = not one: the white box stays; LEAD_LEFT 5: the gray
+    # boxes show 5) (kova_caricons_1223b: expected_cars(camera), the white box 4)
+    want = bytearray(expected_pictures(camera, cell(d, CELLS["FF"]), cell(d, CELLS["LF"])) if self.FLAG_ON else camera)
     want[6] |= 0x10
     chk = hkg_can_fd_checksum(0x162, None, want)
     want[0], want[1] = chk & 0xFF, (chk >> 8) & 0xFF
