@@ -3,9 +3,10 @@ import numpy as np
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
+from opendbc.car import rate_limit  # KOVA kova_curvefix_1223: the step of apply_hyundai_angle_step_limits_vm
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torque_limits, apply_std_steer_angle_limits,
-                                 apply_steer_angle_limits_vm, common_fault_avoidance, MAX_LATERAL_ACCEL, MAX_LATERAL_JERK)
+                                 get_max_angle_delta_vm, common_fault_avoidance, MAX_LATERAL_ACCEL, MAX_LATERAL_JERK)
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
@@ -382,6 +383,27 @@ def get_hyundai_angle_safety_limits(v_ego_raw):
   return max_angle, max_angle_delta
 
 
+# KOVA kova_curvefix_1223 (janpoo 12/23 09:23:52 message 1585090531250278553 '2. A'): the vehicle model step of the CAN-FD angle
+# command without its lateral accel clip (apply_steer_angle_limits_vm of opendbc/car/lateral.py less that clip). The clip took the
+# factory steer ratio (VehicleModel(CP), 16.02 on the IONIQ 9) and no roll or angle offset, while controls clips the curvature to
+# 3.0 + roll * g with the learned vehicle (vehicleParameters: 17.7, an angle offset): 0851--18 07:26 it let 3.22 m/s^2 through where
+# controls asked 3.29, and cut the command (57.2 km/h: asked -47.4, sent -46.2 deg) all the 4 s the steering was at its limit. The
+# lateral accel policy stays controls' 3.0 + roll * g; every active command still stays inside the panda limit minus
+# ANGLE_SAFETY_MARGIN (get_hyundai_angle_safety_limits, the same sum as panda's) in apply_hyundai_angle_limits below. The lateral
+# jerk step (get_max_angle_delta_vm with HyundaiCanFDAngleParams), MAX_ANGLE_RATE 1.2 deg a frame, STEER_ANGLE_MAX and the measured
+# angle while inactive are those of apply_steer_angle_limits_vm. HyundaiCanFDAngleParams, the panda limits and panda are unchanged.
+# KOVA: 장푸님 '2. A' — 공장 조향비(16.02)·기울기 0 으로 셈해 3.22 에서 먼저 자르던 옆 가속 자름만 뺄(07:26 controls 3.29, 배운 조향비 17.7·오프셋).
+# 옆 가속 정책은 controls 3.0+기울기 그대로, 판다 끝 -0.5° 는 아래 5단계가 지킴. 저크 걸음·1.2°/장·175°·안 켜짐 때 실제 각·판다는 그대로.
+def apply_hyundai_angle_step_limits_vm(apply_angle, apply_angle_last, v_ego_raw, steering_angle, lat_active, VM):
+  v_ego_raw = max(v_ego_raw, 1)
+  limits = HyundaiCanFDAngleParams.ANGLE_LIMITS
+  max_angle_delta = min(get_max_angle_delta_vm(v_ego_raw, VM, HyundaiCanFDAngleParams), limits.MAX_ANGLE_RATE)
+  new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+  if not lat_active:
+    new_apply_angle = steering_angle
+  return float(np.clip(new_apply_angle, -limits.STEER_ANGLE_MAX, limits.STEER_ANGLE_MAX))
+
+
 def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measured_angle, lat_active, authority_allowed, VM=None,
                                measured_error=ANGLE_MAX_MEASURED_ERROR):
   # At the command limit the command is held there, not released. Past 175 + 8 degrees measured the
@@ -390,8 +412,8 @@ def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measure
   if angle_active:
     requested_angle = clip_one(requested_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX)
   if VM is not None:
-    requested_angle = apply_steer_angle_limits_vm(requested_angle, apply_angle_last, v_ego, measured_angle,
-                                                  angle_active, HyundaiCanFDAngleParams, VM)
+    # KOVA kova_curvefix_1223 (janpoo '2. A'): the step only, the lateral accel by the panda limit below. KOVA: 걸음만, 옆 가속은 아래 판다 한도
+    requested_angle = apply_hyundai_angle_step_limits_vm(requested_angle, apply_angle_last, v_ego, measured_angle, angle_active, VM)
   apply_angle = apply_std_steer_angle_limits(requested_angle, apply_angle_last, v_ego, measured_angle,
                                              angle_active, CarControllerParams.ANGLE_LIMITS)
   if angle_active:
