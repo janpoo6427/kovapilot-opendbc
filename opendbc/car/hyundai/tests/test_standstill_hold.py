@@ -83,27 +83,17 @@ class TestStandstillHoldFrame(unittest.TestCase):
     slope = slope_accel(pitch(10.2))
     hold = StandstillHold(-2.0)
     hold.update(True, True, -2.0, -2.0, slope)
-    last, frames = -2.0, []
-    while True:
-      frame = hold.update(False, True, 0.3, last, slope)
-      if frame is None:
-        break
-      frames.append(frame)
-      last = frame.accel
-      self.assertLess(len(frames), LAUNCH_MAX_FRAMES + 2)
-    self.assertTrue(all(f.stop_req for f in frames[:-1]))
-    self.assertFalse(frames[-1].stop_req)
-    self.assertGreaterEqual(frames[-1].accel + 1e-6, slope)
-    self.assertTrue(all(f.accel + 1e-6 < slope for f in frames[:-1]))
-    self.assertTrue(all(f.accel_raw == slope for f in frames))  # at least the slope while the planner asks 0.3
-    self.assertIsNone(hold.update(False, True, 0.3, last, slope))
+    # KOVA kova_stopgo3_1223 (janpoo 12/23 18:01 'A로하자'): no launch frames - the normal frame at once. KOVA: 놓는 장부터 보통 프레임
+    self.assertIsNone(hold.update(False, True, 0.3, -2.0, slope))
+    self.assertFalse(hold.held)
+    self.assertIsNone(hold.update(False, True, 0.3, -2.0, slope))
 
   def test_launch_time_limit(self):
     hold = StandstillHold(-2.0)
     hold.update(True, True, -2.0, -2.0, 1.0)
-    frames = [must(hold.update(False, True, 0.5, -2.0, 1.0)) for _ in range(LAUNCH_MAX_FRAMES)]
-    self.assertTrue(all(f.stop_req for f in frames[:-1]))
-    self.assertFalse(frames[-1].stop_req)
+    # KOVA kova_stopgo3_1223 (janpoo 12/23 18:01 'A로하자'): no launch frames (was at most LAUNCH_MAX_FRAMES). KOVA: 출발 프레임 없음
+    frames = [hold.update(False, True, 0.5, -2.0, 1.0) for _ in range(LAUNCH_MAX_FRAMES)]
+    self.assertTrue(all(f is None for f in frames))
 
   def test_launch_only_when_the_planner_accelerates(self):
     hold = StandstillHold(-2.0)

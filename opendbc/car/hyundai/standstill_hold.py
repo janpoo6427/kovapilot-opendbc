@@ -13,6 +13,11 @@ Here, on Hyundai CAN-FD angle steering cars with openpilot longitudinal (the rep
   meanwhile (decision 3 B: the brake lets go once the drive force holds the slope); at most LAUNCH_MAX_FRAMES.
   Without openpilot longitudinal (cruise off, standby or the driver's accelerator) the frame goes back to the normal one at
   once, kovapilot already waited for the accelerator.
+  Since kova_stopgo2_1223 (janpoo 2026-12-23 16:42:17 message 1585200864056975502 '추천대로' 3 A, 'the hill hold works like the
+  car's own'): no launch frames - the normal frame goes in the frame kovapilot lets go, also on an uphill (StopReq as
+  openpilot's, the jerk step from the held value); kovapilot no longer starts a hold with cruise off or in standby.
+  KOVA: (kova_stopgo2_1223, 장푸님 12/23 16:42:17 '추천대로' ③ A) 출발 때 '경사만큼 될 때까지 StopReq 더 쥠(최대 1초)' 뺌 — 놓는
+  그 장부터 보통 프레임(잡는 동안 −2.0+StopReq·판다 받는 범위 그대로).
 panda (safety/modes/hyundai_canfd.h hyundai_canfd_hold_frame_allowed) accepts the held frame without controls only while
 the car stands or rolls slower than 1.0 m/s, with StopReq and never with an acceleration above 0.
 
@@ -68,17 +73,9 @@ class StandstillHold:
       value = float(np.clip(self.hold_accel, accel_last - JERK_STEP, accel_last + JERK_STEP))
       return HoldFrame(self.hold_accel, value, True)
 
-    if self.held and long_active and slope > 0 and accel > 0:
-      self.launch_frames += 1
-      target = min(max(accel, slope), LAUNCH_ACCEL_MAX)
-      value = float(np.clip(target, accel_last - JERK_STEP, accel_last + JERK_STEP))
-      if value + 1e-6 < slope and self.launch_frames < LAUNCH_MAX_FRAMES:
-        return HoldFrame(target, value, True)
-      # reached the slope (or the time limit): this frame lets go, the next ones follow openpilot from here
-      self.held = False
-      self.launch_frames = 0
-      return HoldFrame(target, value, False)
-
+    # KOVA kova_stopgo2_1223 ③(ㄴ) (janpoo 12/23 16:42:17 '추천대로'): no launch frames any more (until then, held, longitudinal
+    # active, an uphill and openpilot accelerating: StopReq stayed until the sent value reached the slope, at most
+    # LAUNCH_MAX_FRAMES) - the normal frame at once. KOVA: 경사만큼 StopReq 더 쥠 뺌, 놓는 장부터 보통 프레임.
     self.held = False
     self.launch_frames = 0
     return None
