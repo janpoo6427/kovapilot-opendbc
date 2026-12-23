@@ -678,6 +678,13 @@ typedef struct {
   // padding instead of after hyundai_canfd_spas_blinker (4 more bytes there), see SafetyState hyundai_can_main_seen.
   // KOVA kova_buildfail_1210: 칸은 그대로, 끝 빈 칸에 둠(hyundai_canfd_spas_blinker 뒤면 4 B 늘어 두 사본이 판다 MPU 칸을 넘음).
   bool hyundai_canfd_adrv_blink_hold;
+  // KOVA kova_caricons_1223b (janpoo 12/23 14:55:38 글 1585174023539789946 'D', 15:56:39 글 1585189378257461290 '사용자 설정없이'):
+  // CANFD_CCNC_CAR_ICONS on angle steering, the cluster white box as a white car (hyundai_canfd_ccnc_162_car_icons; no setting -
+  // kovapilot sets the bit every start on a supported car). In the last padding byte of this struct, so the two safety copies keep
+  // their size (2048 B MPU region, see SafetyState hyundai_can_main_seen).
+  // KOVA kova_caricons_1223b: 계기판 흰 네모→흰 승용 비트(각도 조향일 때만, 지원 차면 kovapilot 이 시동마다 세움). 구조 끝 빈 바이트 자리라
+  // 안전 사본 크기 그대로.
+  bool hyundai_canfd_ccnc_car_icons;
 } SafetySetup;
 
 typedef struct {
