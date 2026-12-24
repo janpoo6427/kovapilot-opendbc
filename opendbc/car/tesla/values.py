@@ -240,6 +240,30 @@ GEN2_PAUSE_RESUME_TIME = 1.0  # s
 GEN2_PAUSE_RESUME_ANGLE_ACCEL = 300.0  # deg/s^2
 GEN2_PAUSE_FAULT_GRACE = 1.0  # s
 
+# KOVA kova_teslayield_1224 (장푸님 12/24 20:30:40 글 1585620724679184606 '툭 넘어가', 20:36:44 글 1585622252810928149 'A 해서
+# 시험해보고 알려줘', 21:56:08 글 1585642234206887969 '1. A1 2.A'): handing the wheel over on the Gen2 layout with GEN2_STEER_PAUSE
+# (carcontroller Gen2SteerYield). This EPS lets go by itself at the hands-on level 3, from about 2.4 Nm (12/24 logs: level 3 p10
+# 2.39-2.51 Nm), well before the 5 Nm above, and it hardly gives (0.08-0.39 deg/Nm), so a push builds up and the wheel jumps at the
+# release. Above GEN2_YIELD_START_TORQUE (filtered over GEN2_YIELD_TORQUE_TC) the request follows the driver by GEN2_YIELD_GAIN deg/s per
+# Nm (2.1 Nm: 20 deg/s; the angle limits cut it above about 85 km/h: 100 km/h 15.6, 120 km/h 12.3 deg/s), faded in between
+# GEN2_YIELD_SPEED_BP (m/s; below it no
+# follow: the hands-on torque there reaches the level 3 torque, A1). Below the start torque the driver share goes back within
+# GEN2_YIELD_RETURN_TIME (95 % with the hands off, every speed, where the limits let it); after a pause or hold steering starts at the
+# measured angle and goes back the same way (its rate not above the GEN2_PAUSE_RESUME_ANGLE_ACCEL take back). GEN2_YIELD_RETURN_MIN_RATE
+# is added to the return so the share ends at 0 (then the request is the model angle again: the same bytes as before).
+# KOVA kova_teslayield_1224: Gen2+쉼 비트 핸들 넘겨주기 — 이 EPS 는 손 감지 3(2.4 Nm 쯤, 12/24 기록 p10 2.39~2.51)에서 스스로 놓고 거의 안 휨
+# KOVA kova_teslayield_1224: (0.08~0.39 °/Nm) → 힘이 쌓였다가 툭. 0.1 s 거른 손 힘이 1.3 Nm 를 넘으면 넘은 1 Nm 당 초당 25° 로 운전자 쪽으로
+# KOVA kova_teslayield_1224: 따라감(2.1 Nm 에서 초당 20°, 시속 85 km 넘으면 각 한계가 자름 — 100 km/h 초당 15.6°·120 km/h 12.3°) ·
+# KOVA kova_teslayield_1224: 시속 50→60 km 사이 이어서 켜짐(그 밑 0, A1) ·
+# KOVA kova_teslayield_1224: 1.3 Nm 밑이면 1.5 s 에 95 % 돌아옴(모든 시속, 한계가 허락하는 만큼) · 쉼·붙듦 뒤엔 잰 각에서 같은 꼴로(옛 300 °/s²
+# KOVA kova_teslayield_1224: 되잡기보다 안 빠르게) · 돌아옴에 초당 0.5° 를 더해 몫이 0 에 닿음(그 뒤 요청 = 모델 각, 바이트 같음).
+GEN2_YIELD_START_TORQUE = 1.3  # Nm
+GEN2_YIELD_GAIN = 25.0  # deg/s per Nm above the start torque
+GEN2_YIELD_TORQUE_TC = 0.1  # s
+GEN2_YIELD_RETURN_TIME = 1.5  # s, 95 % (the return after letting go and the take back after a pause or hold)
+GEN2_YIELD_RETURN_MIN_RATE = 0.5  # deg/s
+GEN2_YIELD_SPEED_BP = (50 / 3.6, 60 / 3.6)  # m/s
+
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
 KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
