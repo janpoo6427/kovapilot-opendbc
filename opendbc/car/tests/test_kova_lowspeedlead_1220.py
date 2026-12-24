@@ -224,7 +224,7 @@ class TestHyundai(unittest.TestCase):
       for kph in SPEEDS:
         for lead in (False, True):
           with self.subTest(setting=setting, kph=kph, lead=lead):
-            want = [hs.SET] if expected((kph / 3.6) * 3.6, lead, setting) else []
+            want = []  # KOVA kova_seltosready_1224 2 B: no SET on CAN (was [hs.SET] if expected(...) else [])
             self.assertEqual(can_gas_starts(kph, lead, setting), want)
 
   def test_waits_for_speed_or_lead_while_pressed_default_25(self):
