@@ -13,6 +13,11 @@ from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
 from opendbc.car.hyundai.radar_scc_moved import car_fw_table, kept_for_start  # KOVA kova_seltos_engage_1220, kova_seltosfw_1224
 
 FRAME_FINGERPRINT = 100  # 1s
+# KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): with kova_obd_off the wait that the switch to
+# OBD multiplexing took (card 'Setting OBD multiplexing to True' ~ 'OBD multiplexing set successfully' on Cheol's Seltos starts:
+# 0.104~0.206 s, 6 of 9 at 0.104~0.105 s), the time the sendcan subscriber gets before the first query.
+# KOVA: OBD 다중화를 안 켜는 시동은 켜는 데 걸리던 만큼(약 0.1초) 기다린 뒤 질문.
+KOVA_OBD_MUX_WAIT = 0.1
 
 
 def load_interfaces(brand_names):
@@ -83,7 +88,8 @@ def can_fingerprint(can_recv: CanRecvCallable) -> tuple[str | None, dict[int, di
 
 # **** for use live only ****
 def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback,
-                cached_params: CarParamsT | None) -> tuple[str | None, dict, str, list[CarParams.CarFw], CarParams.FingerprintSource, bool]:
+                cached_params: CarParamsT | None,
+                kova_obd_off: bool = False) -> tuple[str | None, dict, str, list[CarParams.CarFw], CarParams.FingerprintSource, bool]:  # KOVA
   fixed_fingerprint = os.environ.get('FINGERPRINT', "")
   skip_fw_query = os.environ.get('SKIP_FW_QUERY', False)
   disable_fw_cache = os.environ.get('DISABLE_FW_CACHE', False)
@@ -101,11 +107,19 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
       carlog.warning("Getting VIN & FW versions")
       # enable OBD multiplexing for VIN query
       # NOTE: this takes ~0.1s and is relied on to allow sendcan subscriber to connect in time
-      set_obd_multiplexing(True)
+      # KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): kova_obd_off = this device measured the OBD
+      # port side flooding bus 1 at an earlier start (kovapilot addon/card.py): bus 1 stays on the harness, the same wait instead
+      # of the switch, the VIN query on bus 0 only and no OBD port query (fw_versions.py). Off: the calls as they were.
+      # KOVA: OBD 쪽 오류를 잰 장치는 OBD 다중화를 안 켬 — 같은 만큼 기다림 · VIN 은 버스 0 만 · OBD 쪽 질문 0. 끔이면 그대로.
+      kova = {"kova_obd_off": True} if kova_obd_off else {}
+      if kova_obd_off:
+        time.sleep(KOVA_OBD_MUX_WAIT)
+      else:
+        set_obd_multiplexing(True)
       # VIN query only reliably works through OBDII
-      vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0, 1))
-      ecu_rx_addrs = get_present_ecus(can_recv, can_send, set_obd_multiplexing)
-      car_fw = get_fw_versions_ordered(can_recv, can_send, set_obd_multiplexing, vin, ecu_rx_addrs)
+      vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0,) if kova_obd_off else (0, 1))  # KOVA kova_seltosobd_1224
+      ecu_rx_addrs = get_present_ecus(can_recv, can_send, set_obd_multiplexing, **kova)  # KOVA kova_seltosobd_1224: **kova
+      car_fw = get_fw_versions_ordered(can_recv, can_send, set_obd_multiplexing, vin, ecu_rx_addrs, **kova)  # KOVA: **kova
       cached = False
 
     exact_fw_match, fw_candidates = match_fw_to_car(car_fw, vin)
@@ -150,10 +164,14 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
 
 
 def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, alpha_long_allowed: bool,
-            is_release: bool, cached_params: CarParamsT | None = None, kova_radar_scc_moved: object = False):
+            is_release: bool, cached_params: CarParamsT | None = None, kova_radar_scc_moved: object = False,
+            kova_obd_off: bool = False):
   # KOVA kova_sorentolongimpl_1207: kova_radar_scc_moved = the radar rewired to bus 2, as kovapilot's check found it at an
   # earlier start (hyundai/radar_scc_moved.py); only the interfaces that take it get it (CarInterfaceBase.get_params)
-  candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, cached_params)
+  # KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): kova_obd_off = no OBD multiplexing (fingerprint);
+  # off calls fingerprint as it was. KOVA: OBD 다중화 건너뜀(끔이면 부르는 꼴 그대로).
+  candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, cached_params,
+                                                                          **({"kova_obd_off": True} if kova_obd_off else {}))
 
   if candidate is None:
     carlog.error({"event": "car doesn't match any fingerprints", "fingerprints": repr(fingerprints)})

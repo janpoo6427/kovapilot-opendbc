@@ -27,6 +27,24 @@ T = TypeVar('T')
 ObdCallback = Callable[[bool], None]
 
 
+# KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): the OBD port side. With OBD multiplexing on
+# pandad switches panda bus 1 from the harness to the OBD port; a device that measured that side flooding bus 1 with errors (panda
+# interruptRateCan2 at an earlier start, kovapilot addon/card.py) gets kova_obd_off: bus 1 stays on the harness and none of the
+# OBD port queries goes out, on the harness side either. The other queries go as they are, in the same order.
+# KOVA: OBD 쪽 = 다중화를 켠 버스 1(bus % 4 == 1). 그 쪽 오류를 잰 장치는 안 바꾸고 그 질문을 안 보냄(하네스 쪽 버스 1 로도), 나머지는 그대로.
+def kova_obd_port(bus: int, obd_multiplexing: bool) -> bool:
+  return bus % 4 == 1 and obd_multiplexing
+
+
+def kova_harness_send(can_send: CanSendCallable) -> CanSendCallable:
+  """can_send without the bus 1 frames (bus % 4 == 1) of a group meant for OBD multiplexing; the rest in the same order."""
+  def send(msgs: list) -> None:
+    kept = [m for m in msgs if m.src % 4 != 1]
+    if kept:
+      can_send(kept)
+  return send
+
+
 def chunks(l: list[T], n: int = 128) -> Iterator[list[T]]:
   for i in range(0, len(l), n):
     yield l[i:i + n]
@@ -170,7 +188,8 @@ def match_fw_to_car(fw_versions: list[CarParams.CarFw], vin: str, allow_exact: b
   return True, set()
 
 
-def get_present_ecus(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback) -> set[EcuAddrBusType]:
+def get_present_ecus(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback,
+                     kova_obd_off: bool = False) -> set[EcuAddrBusType]:  # KOVA kova_seltosobd_1224: kova_obd_off
   # queries are split by OBD multiplexing mode
   queries: dict[bool, list[list[EcuAddrBusType]]] = {True: [], False: []}
   parallel_queries: dict[bool, list[EcuAddrBusType]] = {True: [], False: []}
@@ -198,9 +217,13 @@ def get_present_ecus(can_recv: CanRecvCallable, can_send: CanSendCallable, set_o
 
   ecu_responses = set()
   for obd_multiplexing in queries:
-    set_obd_multiplexing(obd_multiplexing)
+    # KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): with kova_obd_off the OBD multiplexing group
+    # goes without the switch and without its bus 1 frames. KOVA: 다중화 무리는 안 바꾸고 버스 1 질문만 뺌.
+    send = kova_harness_send(can_send) if kova_obd_off and obd_multiplexing else can_send
+    if send is can_send:
+      set_obd_multiplexing(obd_multiplexing)
     for query in queries[obd_multiplexing]:
-      ecu_responses.update(get_ecu_addrs(can_recv, can_send, set(query), responses, timeout=0.1))
+      ecu_responses.update(get_ecu_addrs(can_recv, send, set(query), responses, timeout=0.1))  # KOVA kova_seltosobd_1224: send
   return ecu_responses
 
 
@@ -225,7 +248,8 @@ def get_brand_ecu_matches(ecu_rx_addrs: set[EcuAddrBusType]) -> dict[str, list[b
 
 
 def get_fw_versions_ordered(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, vin: str,
-                            ecu_rx_addrs: set[EcuAddrBusType], timeout: float = 0.1, progress: bool = False) -> list[CarParams.CarFw]:
+                            ecu_rx_addrs: set[EcuAddrBusType], timeout: float = 0.1, progress: bool = False,
+                            kova_obd_off: bool = False) -> list[CarParams.CarFw]:  # KOVA kova_seltosobd_1224: kova_obd_off
   """Queries for FW versions ordering brands by likelihood, breaks when exact match is found"""
 
   all_car_fw = []
@@ -238,7 +262,8 @@ def get_fw_versions_ordered(can_recv: CanRecvCallable, can_send: CanSendCallable
     if True not in brand_matches[brand]:
       continue
 
-    car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand=brand, timeout=timeout, progress=progress)
+    car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand=brand, timeout=timeout, progress=progress,
+                             **({"kova_obd_off": True} if kova_obd_off else {}))  # KOVA kova_seltosobd_1224: none when off (as it was)
     all_car_fw.extend(car_fw)
 
     # If there is a match using this brand's FW alone, finish querying early
@@ -250,7 +275,8 @@ def get_fw_versions_ordered(can_recv: CanRecvCallable, can_send: CanSendCallable
 
 
 def get_fw_versions(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback, query_brand: str | None = None,
-                    extra: dict[str, OfflineFwVersions] | None = None, timeout: float = 0.1, progress: bool = False) -> list[CarParams.CarFw]:
+                    extra: dict[str, OfflineFwVersions] | None = None, timeout: float = 0.1, progress: bool = False,
+                    kova_obd_off: bool = False) -> list[CarParams.CarFw]:  # KOVA kova_seltosobd_1224: kova_obd_off
   versions = VERSIONS.copy()
 
   if query_brand is not None:
@@ -287,6 +313,10 @@ def get_fw_versions(can_recv: CanRecvCallable, can_send: CanSendCallable, set_ob
   for addr_group in tqdm(addrs, disable=not progress):  # split by subaddr, if any
     for addr_chunk in chunks(addr_group):
       for brand, config, r in requests:
+        # KOVA kova_seltosobd_1224 (janpoo 12/24 22:13 'A로' — 정할 것 5 A): with kova_obd_off an OBD port request is
+        # neither switched to nor sent. KOVA: OBD 쪽 질문은 안 바꾸고 안 보냄.
+        if kova_obd_off and kova_obd_port(r.bus, r.obd_multiplexing):
+          continue
         # Toggle OBD multiplexing for each request
         if r.bus % 4 == 1:
           set_obd_multiplexing(r.obd_multiplexing)
