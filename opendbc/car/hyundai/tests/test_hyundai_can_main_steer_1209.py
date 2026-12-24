@@ -226,8 +226,8 @@ class TestStandbyMain(unittest.TestCase):
       car.gear = GearShifter.drive
       car.step(10)
       car.gear = GearShifter.park
-    self.assertEqual(car.starts(), [hs.MAIN] * cms.MAIN_UNFOLLOWED_LIMIT)
-    self.assertEqual(car.sac.main_unfollowed, cms.MAIN_UNFOLLOWED_LIMIT)
+    self.assertEqual(car.starts(), [hs.MAIN])  # KOVA kova_seltosready_1224 4 A: none at 0 km/h after an unfollowed (was [MAIN] * LIMIT)
+    self.assertEqual(car.sac.main_unfollowed, 1)  # KOVA kova_seltosready_1224 4 A (was cms.MAIN_UNFOLLOWED_LIMIT)
 
   def test_setting_turned_off_stops_the_automatic_cruise_standby(self):
     car = CanCar(MAIN_STEER | AE.STOCK_AUTO_CRUISE)
