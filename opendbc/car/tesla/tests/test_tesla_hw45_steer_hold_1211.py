@@ -231,14 +231,12 @@ class TestHW45SteerHoldCarControllerAndPanda(unittest.TestCase):
     def types(first, last):
       return {t for f, t in self.sent_types if first <= f <= last}
     # frames (card updates, 100 Hz): steering 26-65, override with the hold 66-95, the hold with the hands off 96-395 (the pause
-    # itself ends at 145) -> steering at once from 396; override 496-515, the hold to 545, the pause until 564 -> steering from 565
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): the pause was 1.0 s = 100 clear updates (195 / 614-615), now 0.5 s = 50
-    # KOVA kova_ilusteer_1222: 쉼 풀림 100 → 50 갱신(195·614 → 145·564)
+    # itself ends at 195) -> steering at once from 396; override 496-515, the hold to 545, the pause until 614 -> steering from 615
     self.assertEqual(types(40, 65), {1})
     self.assertEqual(types(66, 395), {0})
     self.assertEqual(types(397, 495), {1})
-    self.assertEqual(types(496, 564), {0})
-    self.assertEqual(types(567, 665), {1})
+    self.assertEqual(types(496, 614), {0})
+    self.assertEqual(types(617, 665), {1})
 
 
 if __name__ == "__main__":

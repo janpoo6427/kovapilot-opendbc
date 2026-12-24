@@ -232,24 +232,13 @@ GEN2_SWC_PAGE1_TIMEOUT_NS = 500_000_000
 # angle rate growing by GEN2_PAUSE_RESUME_ANGLE_ACCEL until the normal limits. The EPS reads EAC_INHIBITED while the driver
 # holds the wheel (it is back 0.06-0.53 s after hands-on < 3 on this car, RESULT 2-2): during the pause and up to
 # GEN2_PAUSE_FAULT_GRACE after the last override frame that is not a steering fault (no alert), later it is again.
-# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 1.0 Nm 이 0.5 s 이어지면
+# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 이 1.0 s 이어지면
 # KOVA kova_teslasoftovimpl_1211: 다시 잡음(판다는 그 첫 장에 이미 풂). 되돌릴 땐 지금 각에서 각속도를 300 °/s² 로 키워 감(보통 한계까지).
 # KOVA kova_teslasoftovimpl_1211: 잡는 동안 EPS 는 EAC_INHIBITED → 쉼 중·마지막 세게 잡은 장 뒤 1.0 s 까지는 조향 고장 아님(알림 0), 그 뒤엔 고장.
-# KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13, 1584869917650456627 '2.A 3.A 4.A'): the resume torque and time were 0.5 Nm and
-# 1.0 s; a hand resting on the wheel (0.5-1.3 Nm in the 12/22 Model Y L log) kept the pause through whole curves. Panda tesla.h ends
-# its pause below the same 1.0 Nm. Below GEN2_LOW_SPEED_PAUSE_SPEED openpilot also pauses first when |torque| >= GEN2_LOW_SPEED_PAUSE_TORQUE
-# holds GEN2_LOW_SPEED_PAUSE_TIME without a break (the EPS let go only at about 3.3 Nm there): the same pause as an override (alert,
-# fault grace, hold, resume), python only - panda always allows NONE. No setting, on every Gen2 car with the pause bit.
-# KOVA kova_ilusteer_1222 (장푸님 12/22 18:47:13 '2.A 3.A 4.A'): 다시 잡음 = 비틀림 1.0 Nm 밑 0.5 s(전엔 0.5 Nm·1.0 s — 손 얹은 힘
-# KOVA kova_ilusteer_1222: 0.5~1.3 Nm 에 커브 내내 쉼), 판다도 1.0 Nm 밑 · 시속 30 km 밑에서 비틀림 2.0 Nm 이상이 0.2 s 이어지면 콤마가 먼저
-# KOVA kova_ilusteer_1222: 쉼(EPS 는 약 3.3 Nm 에서야 놓음) = 세게 잡음과 같은 쉼(알림·고장 유예·붙듦·되잡기), 파이썬만(NONE 은 판다가 늘 허락) · 설정 없이 늘.
-GEN2_PAUSE_RESUME_TORQUE = 1.0  # Nm (KOVA kova_ilusteer_1222: 0.5 -> 1.0)
-GEN2_PAUSE_RESUME_TIME = 0.5  # s (KOVA kova_ilusteer_1222: 1.0 -> 0.5)
+GEN2_PAUSE_RESUME_TORQUE = 0.5  # Nm
+GEN2_PAUSE_RESUME_TIME = 1.0  # s
 GEN2_PAUSE_RESUME_ANGLE_ACCEL = 300.0  # deg/s^2
 GEN2_PAUSE_FAULT_GRACE = 1.0  # s
-GEN2_LOW_SPEED_PAUSE_SPEED = 30.0 / 3.6  # m/s, 30 km/h (KOVA kova_ilusteer_1222, carState.vEgo below this)
-GEN2_LOW_SPEED_PAUSE_TORQUE = 2.0  # Nm (KOVA kova_ilusteer_1222)
-GEN2_LOW_SPEED_PAUSE_TIME = 0.2  # s (KOVA kova_ilusteer_1222)
 
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).

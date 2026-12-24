@@ -221,15 +221,13 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
 
       // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): with param 8 the driver
       // override (hands-on level 3, above 5 Nm) pauses steering instead of disengaging: controls_allowed, lateral_engaged and
-      // longitudinal stay, ANGLE_CONTROL is blocked (tx hook) until a frame with hands-on < 3, EAC_AVAILABLE and |torque| < 1.0 Nm.
+      // longitudinal stay, ANGLE_CONTROL is blocked (tx hook) until a frame with hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm.
       // The fast override (EAC_INHIBITED with the high angle rate error) still disengages.
       // KOVA kova_teslasoftovimpl_1211: param 8 이면 세게 잡음(손 감지 3·5 Nm) = 해제 대신 조향만 쉼 — 허락·항시 조향·종방향 그대로, 손 감지 < 3 ∧
-      // KOVA kova_teslasoftovimpl_1211: EAC_AVAILABLE ∧ 비틀림 < 1.0 Nm 장까지 ANGLE 막음(tx 훅) · 빠른 급조향(EAC 오류 9)은 그대로 해제
+      // KOVA kova_teslasoftovimpl_1211: EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 장까지 ANGLE 막음(tx 훅) · 빠른 급조향(EAC 오류 9)은 그대로 해제
       const uint16_t TESLA_FLAG_GEN2_STEER_PAUSE = 8;
       if (GET_FLAG(safety_setup.current_safety_param, TESLA_FLAG_GEN2_STEER_PAUSE)) {
-        // KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '2.A'): ends below 1.0 Nm (was 0.5 Nm), the same raw values as carstate.py
-        // KOVA kova_ilusteer_1222: 1.0 Nm 밑에서 풂(전엔 0.5 Nm) — carstate.py 와 같은 raw 값
-        const int TESLA_GEN2_RESUME_TORQUE = 99;  // 0.01 Nm, |torque| < 1.0 Nm
+        const int TESLA_GEN2_RESUME_TORQUE = 49;  // 0.01 Nm, |torque| < 0.5 Nm
         const bool driver_override = (hands_on_level >= 3U) ||
                                      safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE);
         if (driver_override) {

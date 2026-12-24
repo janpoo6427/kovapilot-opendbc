@@ -305,11 +305,9 @@ def test_r2_pause_and_resume(long, always_on, event):
   assert not any(r.probe for r in ev)           # ANGLE blocked while paused
   assert s["blocked"] == 0
   if event in ("pause_met", "pause_hands"):
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): was 0.5 Nm and 99-100 / >= 100 (1.0 s), now 1.0 Nm and 49-50 / >= 50 (0.5 s)
-    # KOVA kova_ilusteer_1222: 0.5 Nm·100번째 → 1.0 Nm·50번째 갱신
-    assert s["panda_resume"] == 0               # panda: the first frame with hands-on < 3, EAC_AVAILABLE and |torque| < 1.0 Nm
-    assert 49 <= s["host_pause_end"] <= 50     # carstate: those held GEN2_PAUSE_RESUME_TIME (0.5 s, the 50th clear update)
-    assert s["host_first_angle"] is not None and s["host_first_angle"] >= 50
+    assert s["panda_resume"] == 0               # panda: the first frame with hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm
+    assert 99 <= s["host_pause_end"] <= 100    # carstate: those held GEN2_PAUSE_RESUME_TIME (1.0 s, the 100th clear update)
+    assert s["host_first_angle"] is not None and s["host_first_angle"] >= 100
   else:
     assert s["panda_resume"] is None and s["host_pause_end"] is None and s["host_first_angle"] is None
     assert s["probe_first_ok_after_release"] is None

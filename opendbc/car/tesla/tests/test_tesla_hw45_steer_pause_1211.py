@@ -125,9 +125,7 @@ class TestHW45SteerPause(unittest.TestCase):
     self.assertFalse(any(row[0].steeringDisengage for row in rows))
 
   def test_resume_needs_all_three_held(self):
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): the torque breaks were 0.5 / -0.5 Nm (resume below 0.5 Nm), now 1.0 / -1.0 Nm
-    # KOVA kova_ilusteer_1222: 깨는 비틀림 ±0.5 Nm → ±1.0 Nm(다시 잡음이 1.0 Nm 밑으로 바뀜)
-    breaks = {"torque_1.0": dict(CLEAR, EPAS3S_torsionBarTorque=1.0), "torque_-1.0": dict(CLEAR, EPAS3S_torsionBarTorque=-1.0),
+    breaks = {"torque_0.5": dict(CLEAR, EPAS3S_torsionBarTorque=0.5), "torque_-0.5": dict(CLEAR, EPAS3S_torsionBarTorque=-0.5),
               "inhibited": dict(CLEAR, EPAS3S_eacStatus=0, EPAS3S_eacErrorCode=3), "active": dict(CLEAR, EPAS3S_eacStatus=2),
               "hands_on_3": dict(CLEAR, EPAS3S_handsOnLevel=3)}
     for name, epas in breaks.items():

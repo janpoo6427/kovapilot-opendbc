@@ -60,9 +60,7 @@ class TestTeslaHW45SteerPause(TeslaHW45SteerPauseBase):
         self.assertTrue(self.safety.get_controls_allowed())
 
   def test_resume_needs_all_three(self):
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): the held torques were 0.5 / -0.5 Nm (panda 49), now 1.0 / -1.0 Nm (99)
-    # KOVA kova_ilusteer_1222: 쉼으로 남는 비틀림 ±0.5 Nm → ±1.0 Nm(판다 49 → 99)
-    held = [dict(hands_on_level=2, torque=1.0, eac_status=1), dict(torque=1.0, eac_status=1), dict(torque=-1.0, eac_status=1),
+    held = [dict(hands_on_level=2, torque=1.0, eac_status=1), dict(torque=0.5, eac_status=1), dict(torque=-0.5, eac_status=1),
             dict(torque=0.49, eac_status=0, eac_error_code=3), dict(torque=0.0, eac_status=2), dict(torque=0.0, eac_status=3),
             dict(hands_on_level=3, torque=0.0, eac_status=1)]
     for epas in held:
@@ -248,16 +246,14 @@ class TestTeslaHW45SteerPauseCarControllerAndPanda(unittest.TestCase):
     def types(first, last):
       return {t for f, t in self.sent_types if first <= f <= last}
     # frames (card updates, 100 Hz): steering 26-65, override 66-95, released but EAC_INHIBITED 96-125, clear from 126 ->
-    # steering again from update 175 (0.5 s = 50 clear updates); 6 Nm 276-295 -> again from 345; -5.5 Nm 446-455 -> 505
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): was 1.0 s = 100 clear updates (225 / 395 / 555), now 0.5 s = 50
-    # KOVA kova_ilusteer_1222: 다시 잡는 때 100 → 50 갱신(225·395·555 → 175·345·505)
+    # steering again from update 225 (1.0 s = 100 clear updates); 6 Nm 276-295 -> again from 395; -5.5 Nm 446-455 -> 555
     self.assertEqual(types(40, 65), {1})
-    self.assertEqual(types(66, 174), {0})
-    self.assertEqual(types(177, 275), {1})
-    self.assertEqual(types(276, 344), {0})
-    self.assertEqual(types(347, 445), {1})
-    self.assertEqual(types(446, 504), {0})
-    self.assertEqual(types(507, 605), {1})
+    self.assertEqual(types(66, 224), {0})
+    self.assertEqual(types(227, 275), {1})
+    self.assertEqual(types(276, 394), {0})
+    self.assertEqual(types(397, 445), {1})
+    self.assertEqual(types(446, 554), {0})
+    self.assertEqual(types(557, 605), {1})
 
 
 if __name__ == "__main__":

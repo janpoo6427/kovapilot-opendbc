@@ -13,8 +13,6 @@ from opendbc.car.tesla.values import GEN2_SWC_PAGE1_TIMEOUT_NS  # KOVA kova_tesl
 from opendbc.car import DT_CTRL  # KOVA kova_teslasoftovimpl_1211
 from opendbc.car.tesla.values import (GEN2_PAUSE_FAULT_GRACE, GEN2_PAUSE_RESUME_TIME, GEN2_PAUSE_RESUME_TORQUE,  # KOVA kova_teslasoftovimpl_1211
                                       TeslaSafetyFlags)
-from opendbc.car.tesla.values import (GEN2_LOW_SPEED_PAUSE_SPEED, GEN2_LOW_SPEED_PAUSE_TIME,  # KOVA kova_ilusteer_1222
-                                      GEN2_LOW_SPEED_PAUSE_TORQUE)
 from opendbc.car.tesla.stock_auto_cruise import AUTOSTEER_MENU_FRESH_NS, WHEEL_CANCEL_NS  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.stock_auto_cruise import WHEEL_RELEASE_CANCEL_NS  # KOVA kova_teslaliftfix_1214
 
@@ -147,9 +145,6 @@ class CarState(CarStateBase):
     self.steer_pause_clear_frames = 0
     self.steer_override_age_frames = 0
     self.steer_pause_ended = False
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '3.A'): updates the low speed pause condition has held (0 during the pause)
-    # KOVA kova_ilusteer_1222: 저속 먼저 쉼 조건이 이어진 갱신 수(쉼 중엔 0)
-    self.steer_low_speed_frames = 0
     # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A'): the hold the car controller applied last step (CarControl.kovaSteerHold)
     # KOVA kova_teslasoftovimpl_1211 4차: carcontroller 가 지난 걸음에 건 붙듦
     self.steer_hold = False
@@ -235,21 +230,8 @@ class CarState(CarStateBase):
     (EAC_INHIBITED with the high angle rate error) still disengages. EAC_INHIBITED is no steering fault during the pause up to
     1.0 s after the last override frame.
     KOVA kova_teslasoftovimpl_1211: 세게 잡음(손 감지 3·5 Nm) = steeringDisengage 아님(해제·TACC 끔·항시 조향 끔 0) → 조향만 쉼, 손 감지 < 3 ∧
-    EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 1.0 s 면 다시 · 빠른 급조향(EAC 오류 9)은 지금처럼 해제 · 쉼 중 EAC_INHIBITED 는 세게 잡은 뒤 1.0 s 까지 고장 아님.
-    KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '2.A 3.A 4.A'): the resume is |torque| < 1.0 Nm held 0.5 s (GEN2_PAUSE_RESUME_*),
-    and below 30 km/h (carState.vEgo) |torque| >= 2.0 Nm held 0.2 s is an override too (counted only while not paused, a break
-    starts it again from 0). KOVA kova_ilusteer_1222: 다시 잡음 = 1.0 Nm 밑 0.5 s · 시속 30 km 밑 2.0 Nm 이상 0.2 s 도 세게 잡음(쉼 아닐 때만 셈,
-    깨지면 0 부터)."""
+    EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 1.0 s 면 다시 · 빠른 급조향(EAC 오류 9)은 지금처럼 해제 · 쉼 중 EAC_INHIBITED 는 세게 잡은 뒤 1.0 s 까지 고장 아님."""
     override = self.hands_on_level >= 3 or abs(ret.steeringTorque) > GEN2_STEER_DISENGAGE_TORQUE + 0.005
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '3.A'): low speed pause first - vEgo below 30 km/h and |torque| at least
-    # 2.0 Nm (half a 0.01 Nm step below: |raw| >= 200) on GEN2_LOW_SPEED_PAUSE_TIME / DT_CTRL updates in a row while not paused
-    # KOVA kova_ilusteer_1222: 저속 먼저 쉼 — 시속 30 km 밑 ∧ 비틀림 2.0 Nm 이상(0.01 Nm 반 칸 아래로 셈 = raw 200 이상)이 쉼 아닐 때 20 갱신 이어지면
-    low_speed = not self.steer_pause and ret.vEgo < GEN2_LOW_SPEED_PAUSE_SPEED and \
-      abs(ret.steeringTorque) >= GEN2_LOW_SPEED_PAUSE_TORQUE - 0.005
-    self.steer_low_speed_frames = self.steer_low_speed_frames + 1 if low_speed else 0
-    if self.steer_low_speed_frames >= round(GEN2_LOW_SPEED_PAUSE_TIME / DT_CTRL):
-      override = True
-      self.steer_low_speed_frames = 0
     self.steer_pause_ended = False
     if override:
       self.steer_pause = True
@@ -258,7 +240,7 @@ class CarState(CarStateBase):
     else:
       self.steer_override_age_frames += 1
       if self.steer_pause:
-        # half a 0.01 Nm step below 1.0 Nm: the same raw values as panda tesla.h (|raw| < 100) (KOVA kova_ilusteer_1222: was 0.5 Nm, |raw| < 50)
+        # half a 0.01 Nm step below 0.5 Nm: the same raw values as panda tesla.h (|raw| < 50)
         clear = eac_status == "EAC_AVAILABLE" and abs(ret.steeringTorque) < GEN2_PAUSE_RESUME_TORQUE - 0.005
         self.steer_pause_clear_frames = self.steer_pause_clear_frames + 1 if clear else 0
         if self.steer_pause_clear_frames >= round(GEN2_PAUSE_RESUME_TIME / DT_CTRL):
