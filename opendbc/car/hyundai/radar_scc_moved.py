@@ -15,36 +15,51 @@ car, and this one without the check result, gets the same CarParams as before.
 
 KOVA kova_seltos_engage_1220 (janpoo 2026-12-20 14:25 A, 14:41 A): the same check and the same moved path on the Kia Seltos
 (BOUND_CARS), a CAN car comma takes longitudinal on by disabling its radar. Its kept result is bound to the vehicle it was
-measured on (RadarSccKept: the car and the VIN); get_car keeps it only at a start of that car with that VIN read from the car
-(car_helpers.get_car), so a record of another car or vehicle, of an unknown VIN, of the 12/07 form (True) or none is not a
-check of this Seltos. Until this vehicle's check decided its wiring the Seltos rests openpilot longitudinal at the start: no
+measured on (RadarSccKept: the car and that start's ECU answer table, kova_seltosfw_1224 below); get_car keeps it only at a
+start of that car whose ECU answers make the same table (car_helpers.get_car), so a record of another car or vehicle, of
+unknown or other ECU answers, of the 12/07 form (True) or none is not a check of this Seltos. Until this vehicle's check
+decided its wiring the Seltos rests openpilot longitudinal at the start: no
 accel commands (no LONG in the panda param, so panda blocks them too) and no radar disable (CarInterface.init), the stock
 cruise as before; alphaLongitudinalAvailable stays as before, so the saved setting stays (selfdrived removes it otherwise).
 Decided stock: as before (openpilot longitudinal with the setting, the radar disabled). Decided moved: the Sorento's camera
 SCC path above (with the 0.5 s radar watch under openpilot longitudinal). The Sorento path and every other car are as before.
+(12/20 the vehicle was the VIN read from the car; kova_seltosfw_1224 replaced it with the ECU answers.)
 
 KOVA: 레이더 선을 카메라 쪽으로 옮긴 현대·기아 CAN 차. kovapilot이 시동마다 확인(판다가 차 모드로 바뀐 뒤 10초, 버스 2에만
 SCC11·SCC12·FCA11)해 저장하고, card가 그 값을 get_car에 넘김. 그런 차에만 기존 카메라 SCC 길(판다 param 8·크루즈를 버스 2에서
 읽음·순정 FCA11/FCA12 넘김·레이더 끄기 안 함)을 켜고 openpilot 종방향을 내놓음(켜기는 기존 설정). 다른 차·확인값 없는 차는
 CarParams가 지금과 같음.
-KOVA kova_seltos_engage_1220: 셀토스도 같은 확인·같은 길. 셀토스 확인값은 잰 차(차종·VIN)에 묶어 그 차·그 VIN 시동에만 씀(다른 차·
-다른 VIN·VIN 모름·옛 꼴·없음 = 미확인). 미확인이면 그 시동 콤마 종방향 쉼(가감속 송신·레이더 끄기 0, 순정 크루즈, 설정 칸은 그대로).
-순정 확인 = 지금처럼, 개조 확인 = 쏘렌토와 같은 카메라 SCC 길. 쏘렌토 길·다른 차는 그대로.
+KOVA kova_seltos_engage_1220: 셀토스도 같은 확인·같은 길. 셀토스 확인값은 잰 차(차종·그 시동 ECU 답 묶음)에 묶어 같은 차종·같은 묶음
+시동에만 씀(다른 차·다른 묶음·묶음 모름·옛 꼴·없음 = 미확인). 미확인이면 그 시동 콤마 종방향 쉼(가감속 송신·레이더 끄기 0,
+순정 크루즈, 설정 칸은 그대로). 순정 확인 = 지금처럼, 개조 확인 = 쏘렌토와 같은 카메라 SCC 길. 쏘렌토 길·다른 차는 그대로.
+(12/20 엔 같은 차 = VIN, kova_seltosfw_1224 가 ECU 답 묶음으로 바꿈.)
 
 KOVA kova_seltos_buscache_1220 (janpoo 2026-12-20 17:22 '설정이나 vin 없이 각 버스를 읽어', 17:54 '확인되면 저장하고 다음 시동때도
 써서 오류없이 시동되게 해야지. 만약 차량이 바꼈거나 재설치해서 CAN 오류가 난다면 다시 체크하면되고'): a Seltos (RX_HINT_CARS)
-whose kept moved result is not bound to this start's vehicle because a VIN is unknown (at this start or at the start it was
-measured on; two known VINs that differ stay another vehicle) reads its radar cruise messages where that check found them:
+whose kept moved result is not this start's vehicle's (its ECU answer table differs from this start's, or one of them is
+unknown) reads its radar cruise messages where that check found them:
 kept_for_start gives SccRxHint, the camera SCC receive path only (CAMERA_SCC: SCC11/SCC12/FCA11 read on bus 2, panda param 8,
 the cruise button copies comma sends on bus 2 where the moved SCC is). Nothing else: openpilot longitudinal rests as without it
 (no LONG, no accel commands, no radar disable) and alphaLongitudinalAvailable stays as without it. Only a moved record whose own
 2 s decision window was a clean bus 2 pattern goes on (RadarSccKept.rx_clean, kovapilot reads it from the record). A wrong one
 (another vehicle, a reinstall, other wiring) shows as the CAN error of the parser and panda's RX checks; the check of that start
 writes the new result and the next start is right. Nothing is retried within a start.
-KOVA kova_seltos_buscache_1220: VIN 을 몰라 차량에 못 묶는 셀토스 '개조' 확인값(그 2초 창이 깨끗한 버스 2 꼴)은 수신 경로만 씀(카메라
-SCC 읽기·판다 param 8). 종방향·alphaLongitudinalAvailable·레이더 끄기는 없을 때와 같음(쉼). 틀리면 CAN 오류가 보이고 그 시동
-확인이 새 값을 써 다음 시동에 맞음, 한 시동 안 다시 하기 0. 두 VIN 이 다 알려졌고 다르면 다른 차(그대로).
+(12/20 only while a VIN was unknown, two known VINs that differed stayed another vehicle; kova_seltosfw_1224 has no VIN.)
+KOVA kova_seltos_buscache_1220: 이 시동 차량에 못 묶는(ECU 답 묶음이 다르거나 모름) 셀토스 '개조' 확인값(그 2초 창이 깨끗한 버스 2
+꼴)은 수신 경로만 씀(카메라 SCC 읽기·판다 param 8). 종방향·alphaLongitudinalAvailable·레이더 끄기는 없을 때와 같음(쉼).
+틀리면 CAN 오류가 보이고 그 시동 확인이 새 값을 써 다음 시동에 맞음, 한 시동 안 다시 하기 0. (12/20 엔 VIN 모를 때만.)
+
+KOVA kova_seltosfw_1224 (janpoo 2026-12-24 20:48:22 'C안으로해', 20:26:18 'VIN 앞으로도 쓰지마'): the same vehicle is told by
+its ECU answers, not by the VIN (a Seltos answered none of 16 VIN queries at a start, while its 10 ECU answers were the same
+bytes at 4 starts, 12/24). car_fw_table turns a start's CarParams.carFw into a table (each entry's ECU name, address,
+subAddress, bus, request bytes, obdMultiplexing and fwVersion, the logging answers too, in any order), kept as the sha256 of its
+normalized JSON and its entry count; kovapilot writes it in the record (fw, fwCount) and get_car passes this start's table to
+kept_for_start. No ECU answers = unknown: no match, the start rests. The VIN is not read, compared or kept here.
+KOVA kova_seltosfw_1224: 같은 차 = VIN 대신 ECU 답 묶음(carFw → 표: 항목마다 ecu·주소·subAddress·버스·요청·OBD 다중화·답, logging
+답 포함, 순서 무관 → 정규화 JSON sha256 + 항목 수). kovapilot 이 기록에 쓰고 get_car 가 이 시동 표를 넘김. 빈 carFw = 모름(쉼). VIN 안 씀.
 """
+import hashlib
+import json
 from dataclasses import dataclass, field
 
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
@@ -61,8 +76,9 @@ RADAR_WATCH_SIGNALS = (("SCC11", "MainMode_ACC"), ("FCA11", "FCA_CmdAct"))
 # UNSUPPORTED_LONGITUDINAL), whose kept result is bound to the vehicle and which rest openpilot longitudinal until it decided.
 # KOVA: 12/07 차처럼 확인·옮김 길을 쓰되 확인값을 차량에 묶고 확인 전엔 콤마 종방향을 쉬는 차(셀토스만).
 BOUND_CARS = frozenset({str(CAR.KIA_SELTOS)})
-# KOVA kova_seltos_buscache_1220: the cars whose kept moved result may go on as the receive path only while a VIN is unknown.
-# KOVA: VIN 모를 때 확인값을 수신 경로로만 쓰는 차(셀토스만).
+# KOVA kova_seltos_buscache_1220: the cars whose kept moved result may go on as the receive path only when it is not this start's
+# vehicle's (kova_seltosfw_1224: its ECU answer table differs or is unknown; 12/20: while a VIN was unknown).
+# KOVA: 이 시동 차량 것이 아닌(묶음 다름·모름) 확인값을 수신 경로로만 쓰는 차(셀토스만).
 RX_HINT_CARS = frozenset({str(CAR.KIA_SELTOS)})
 
 
@@ -71,31 +87,56 @@ def _bound(car) -> bool:
 
 
 def known_vin(vin) -> bool:
-  """KOVA kova_seltos_engage_1220: a VIN read from the car (not the unknown one, not malformed)."""
+  """KOVA kova_seltos_engage_1220: a VIN read from the car (not the unknown one, not malformed). KOVA kova_seltosfw_1224: no
+  longer part of the binding (the ECU answers are); kept as it was for its 12/20 test. KOVA: 묶음에선 안 씀(12/20 시험이 봄)."""
   return isinstance(vin, str) and vin != VIN_UNKNOWN and is_valid_vin(vin)
 
 
 @dataclass(frozen=True)
+class FwTable:
+  """KOVA kova_seltosfw_1224: one start's ECU answers (car_fw_table): the sha256 hex of their normalized JSON and their count.
+  KOVA: 한 시동 ECU 답 묶음(정규화 JSON 의 sha256 hex + 항목 수)."""
+  sha256: str
+  count: int
+
+
+def car_fw_table(car_fw) -> FwTable | None:
+  """KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해', 20:26:18 'VIN 앞으로도 쓰지마'): the table a Seltos check result
+  is bound to, the one function kovapilot (the record) and get_car (this start) both use: per CarParams.carFw entry the ECU name
+  (str()), address, subAddress, bus, request bytes (hex), obdMultiplexing and fwVersion (hex), the logging answers (F18B dates)
+  too, sorted (any order), as JSON; a capnp log reader and opendbc's CarFw alike. No answers: None (unknown).
+  KOVA: carFw → 표(항목마다 ecu·주소·subAddress·버스·요청 hex·OBD 다중화·답 hex, logging 포함, 정렬), 빈 carFw = 모름(None)."""
+  items = sorted([str(f.ecu), int(f.address), int(f.subAddress), int(f.bus), [bytes(r).hex() for r in f.request],
+                  bool(f.obdMultiplexing), bytes(f.fwVersion).hex()] for f in (car_fw or ()))
+  if not items:
+    return None
+  text = json.dumps(items, separators=(",", ":"))
+  return FwTable(hashlib.sha256(text.encode()).hexdigest(), len(items))
+
+
+@dataclass(frozen=True)
 class RadarSccKept:
-  """KOVA kova_seltos_engage_1220: a bound car's kept check result (kovapilot KovaRadarSccCheck) with the car and the VIN it
-  was measured on; kovapilot passes it to get_car as kova_radar_scc_moved. moved False is a decided stock wiring.
+  """KOVA kova_seltos_engage_1220: a bound car's kept check result (kovapilot KovaRadarSccCheck) with the car and the vehicle
+  it was measured on; kovapilot passes it to get_car as kova_radar_scc_moved. moved False is a decided stock wiring.
+  KOVA kova_seltosfw_1224: the vehicle = that start's ECU answer table (fw, car_fw_table; None = unknown, a record without
+  one) instead of the VIN. KOVA: 그 시동 차량 = ECU 답 묶음(VIN 자리).
   KOVA kova_seltos_buscache_1220: rx_clean = the record's own 2 s decision window was a clean bus 2 pattern (kovapilot
   radar_scc_check.clean_moved_window); not part of the value (equality as before), only the receive hint reads it."""
   car: str
-  vin: str
+  fw: FwTable | None
   moved: bool
   rx_clean: bool = field(default=False, compare=False)
 
-  def of_vehicle(self, candidate, vin) -> bool:
-    """This start's candidate and VIN are the ones it was measured on (and the VIN was read from the car)."""
-    return _bound(self.car) and str(candidate) == self.car and known_vin(vin) and vin == self.vin
+  def of_vehicle(self, candidate, fw) -> bool:
+    """This start's candidate is its car and this start's ECU answer table is the one it was measured on (both known).
+    KOVA kova_seltosfw_1224: the table, not the VIN. KOVA: 같은 차종 ∧ 이 시동 표 앎 ∧ 저장 표와 같음."""
+    return _bound(self.car) and str(candidate) == self.car and bool(fw) and fw == self.fw
 
-  def rx_hint_for(self, candidate, vin) -> bool:
-    """KOVA kova_seltos_buscache_1220: not of this vehicle but maybe (a VIN unknown at this start or at the start it was
-    measured on): a moved result of this start's car (RX_HINT_CARS) with a clean decision window goes on as the receive
-    path only. Two known VINs that differ are another vehicle. KOVA: VIN 모름이면 같은 차종 개조 확인값(깨끗한 창)을 수신만."""
-    return (self.moved and self.rx_clean and str(self.car) in RX_HINT_CARS and str(candidate) == self.car and
-            not (known_vin(vin) and known_vin(self.vin) and vin != self.vin))
+  def rx_hint_for(self, candidate) -> bool:
+    """KOVA kova_seltos_buscache_1220: not of this vehicle but maybe: a moved result of this start's car (RX_HINT_CARS) with a
+    clean decision window goes on as the receive path only. KOVA kova_seltosfw_1224: no VIN or table condition (as the
+    receive path of the Seltos whose VIN is never read). KOVA: 같은 차종 개조 확인값(깨끗한 창)을 수신만, VIN·표 조건 없음."""
+    return self.moved and self.rx_clean and str(self.car) in RX_HINT_CARS and str(candidate) == self.car
 
 
 @dataclass(frozen=True)
@@ -106,15 +147,17 @@ class SccRxHint:
   car: str
 
 
-def kept_for_start(kova_radar_scc_moved, candidate, vin):
+def kept_for_start(kova_radar_scc_moved, candidate, fw):
   """KOVA kova_seltos_engage_1220, car_helpers.get_car after the fingerprint: a RadarSccKept goes on only at a start of its
   vehicle, else False (not this vehicle's check: the bound car then rests, every other car is as without it). The 12/07
   True / False goes on as it was. KOVA kova_seltos_buscache_1220: else, when RadarSccKept.rx_hint_for allows it, the
-  receive path only (SccRxHint); the bound car still rests openpilot longitudinal."""
+  receive path only (SccRxHint); the bound car still rests openpilot longitudinal.
+  KOVA kova_seltosfw_1224: fw = this start's ECU answer table (car_fw_table of its carFw), not the VIN.
+  KOVA: 넘기는 값 = 이 시동 ECU 답 표(VIN 아님)."""
   if isinstance(kova_radar_scc_moved, RadarSccKept):
-    if kova_radar_scc_moved.of_vehicle(candidate, vin):
+    if kova_radar_scc_moved.of_vehicle(candidate, fw):
       return kova_radar_scc_moved
-    return SccRxHint(kova_radar_scc_moved.car) if kova_radar_scc_moved.rx_hint_for(candidate, vin) else False
+    return SccRxHint(kova_radar_scc_moved.car) if kova_radar_scc_moved.rx_hint_for(candidate) else False
   return kova_radar_scc_moved
 
 

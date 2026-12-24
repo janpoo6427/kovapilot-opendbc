@@ -56,10 +56,13 @@ class TestKeptForStart(unittest.TestCase):
       value = kept(kept_vin, moved, rx_clean)
       got = kept_for_start(value, SELTOS, start_vin)
       with self.subTest(kept_vin=kept_vin, start_vin=start_vin, moved=moved, rx_clean=rx_clean):
-        if kept_vin == VIN_A and start_vin == VIN_A:
+        # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): the values are tables now: two equal known ones are this
+        # vehicle (VIN_UNKNOWN too), every other clean moved one is the receive hint (no VIN condition).
+        # was: only VIN_A/VIN_A this vehicle's, VIN_A/VIN_B False
+        if kept_vin == start_vin and kept_vin:
           self.assertIs(got, value)  # this vehicle's result: as before
-        elif moved and rx_clean and not (kept_vin == VIN_A and start_vin == VIN_B):
-          self.assertEqual(got, SccRxHint(SELTOS))  # a VIN unknown on one side: the receive path only
+        elif moved and rx_clean:
+          self.assertEqual(got, SccRxHint(SELTOS))  # not this vehicle's: the receive path only
         else:
           self.assertIs(got, False)  # as before: no check of this vehicle
     # another car's start, another car's record, the 12/07 values: as before
@@ -91,9 +94,10 @@ class TestReceivePathOnly(unittest.TestCase):
     for alpha_long in (False, True):
       # no FCA11 in the fingerprint (no camera SCC path for it): the same bytes as without
       self.assertEqual(hint_cp(alpha_long, "no_fca").to_bytes(), run_get_car(SELTOS, VIN_UNKNOWN, FINGERPRINTS["no_fca"], alpha_long).to_bytes())
-      # two known VINs that differ: another vehicle, as before
+      # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): two known VINs that differ change nothing now (no VIN
+      # condition): the receive path, as with a VIN unknown. was: the bytes without it (another vehicle)
       self.assertEqual(hint_cp(alpha_long, vin=VIN_B, value=kept(VIN_A)).to_bytes(),
-                       run_get_car(SELTOS, VIN_B, FINGERPRINTS["fca_bus2"], alpha_long).to_bytes())
+                       hint_cp(alpha_long, vin=VIN_B).to_bytes())
       # an unclean window or a stock record: as before
       for value in (kept(rx_clean=False), kept(moved=False)):
         self.assertEqual(hint_cp(alpha_long, value=value).to_bytes(),

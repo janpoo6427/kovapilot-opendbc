@@ -10,7 +10,7 @@ from opendbc.car.fw_versions import ObdCallback, get_fw_versions_ordered, get_pr
 from opendbc.car.mock.values import CAR as MOCK
 from opendbc.car.values import BRANDS
 from opendbc.car.vin import get_vin, is_valid_vin, VIN_UNKNOWN
-from opendbc.car.hyundai.radar_scc_moved import kept_for_start  # KOVA kova_seltos_engage_1220
+from opendbc.car.hyundai.radar_scc_moved import car_fw_table, kept_for_start  # KOVA kova_seltos_engage_1220, kova_seltosfw_1224
 
 FRAME_FINGERPRINT = 100  # 1s
 
@@ -161,8 +161,9 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
 
   CarInterface = interfaces[candidate]
   # KOVA kova_seltos_engage_1220 (janpoo 12/20 14:41 A): a check result bound to a vehicle (the Seltos, hyundai/radar_scc_moved.py)
-  # goes on only at a start of the car and the VIN it was measured on. KOVA: 차량에 묶인 확인값은 그 차·그 VIN 시동에만.
-  kova_radar_scc_moved = kept_for_start(kova_radar_scc_moved, candidate, vin)
+  # goes on only at a start of that vehicle. KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): the vehicle = this
+  # start's ECU answer table (car_fw_table), not the VIN. KOVA: 차량에 묶인 확인값은 같은 ECU 답 묶음 시동에만(VIN 안 씀).
+  kova_radar_scc_moved = kept_for_start(kova_radar_scc_moved, candidate, car_fw_table(car_fw))
   CP: CarParams = CarInterface.get_params(candidate, fingerprints, car_fw, alpha_long_allowed, is_release, docs=False,
                                           kova_radar_scc_moved=kova_radar_scc_moved)
   CP.carVin = vin
