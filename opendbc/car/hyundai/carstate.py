@@ -10,7 +10,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.radar_scc_moved import RadarSignalWatch, radar_scc_moved
 from opendbc.car.hyundai.spas_blinker import SPAS1_ADDR, SPAS2_ADDR, STALK_ADDR, SpasStock, stalk_state
 from opendbc.car.hyundai.stock_hda_road import lfa_frames
-from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
+from opendbc.car.hyundai.stock_hda_road import step_judged  # KOVA kova_cardlight_1225: was stock_hda_sync driver_main_off_supported
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
@@ -99,6 +99,10 @@ class CarState(CarStateBase):
     self.cruise_info = {}
     # KOVA: the driver turned the cruise MAIN off (driver_main_off_supported): cruise unavailable until the next MAIN press
     self.driver_main_off = False
+    # KOVA kova_cardlight_1225: this step's stock HDA answers (stock_hda_road.step_judged, update_canfd) and how many steps made them;
+    # the controller takes them only from a step it has not used yet (carcontroller.py). KOVA: 이 걸음 판정·걸음 수(컨트롤러가 읽음)
+    self.kova_hda_judged = None
+    self.kova_hda_step = 0
     # KOVA kova_canmain2_1210 (janpoo 12/10 09:29 '자동크루즈나 항시조향에 따라, 종방향이랑은 상관 없잖아', 09:42 승인 ①A·②A):
     # the openpilot MAIN of openpilot longitudinal CAN with HYUNDAI_CAN_MAIN_STEER (can_oplong_main.py), made at the first frame
     # (card sets the flag after the interface is made). KOVA kova_canmain2_1210: openpilot 종방향 CAN MAIN 상태(첫 장에서 만듦).
@@ -549,7 +553,12 @@ class CarState(CarStateBase):
     # befd9965) and sunnypilot (LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE main_cruise_enabled): the cluster draws the openpilot MAIN
     # (gray icons while it is on and cruise is not engaged, janpoo 11/29 22:06), so a press with the camera MAIN still off
     # (after ignition) also turns it off; before, that press kept openpilot cruise available while the cluster showed nothing.
-    if driver_main_off_supported(self.CP):
+    # KOVA kova_cardlight_1225 (janpoo 12/25 21:31:11 'A'): the stock HDA answers of this step, once (step_judged: the same values as
+    # driver_main_off_supported, stock_hda_road_enabled and stock_hands_off_clear_enabled); the controller of this step takes them from here.
+    # KOVA kova_cardlight_1225: 이 걸음 판정 셋을 한 번(같은 값) — 이 걸음 컨트롤러도 이 값.
+    self.kova_hda_judged = step_judged(self.CP)
+    self.kova_hda_step += 1
+    if self.kova_hda_judged.sync_supported:  # driver_main_off_supported(self.CP)
       if any(be.type == ButtonType.mainCruise and be.pressed for be in ret.buttonEvents):
         self.driver_main_off = not self.driver_main_off
       if self.driver_main_off:

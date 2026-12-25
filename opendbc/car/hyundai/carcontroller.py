@@ -23,8 +23,8 @@ from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, 
                                                 next_button_counter, stock_hda_sync_enabled)
 from opendbc.car.hyundai.stock_hda_sync import ADRV_1EA_ADDR, ADRV_1EA_LEN  # KOVA kova_stockinfo_1209: the camera 0x1EA for the restart
 from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHandsOffHold, create_lfa_hands_off_cleared,
-                                                create_nav_road_highway, lfa_hands_off, new_frame, stock_hands_off_clear_enabled,
-                                                stock_hda_road_enabled)
+                                                create_nav_road_highway, lfa_hands_off, new_frame,
+                                                step_judged)  # KOVA kova_cardlight_1225: was the two *_enabled
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
@@ -517,6 +517,7 @@ class CarController(CarControllerBase):
     self.lane_curvature_source = hyundaicanfd.LaneCurvatureSource(DT_CTRL)
     self.lfa_stock_nanos_last = 0
     self.lfa_hands_off_hold = LfaHandsOffHold()  # kova_beepfix_1204: the CCNC_0x161 copy chime check 0.3 s after the stock LFA
+    self.kova_hda_step = None  # KOVA kova_cardlight_1225: the CarState step whose stock HDA answers the last frame used
     self.nav_road_nanos_last = 0
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
     # CarParams after the controller exists, so the value here is the one before card set the flags.
@@ -943,6 +944,15 @@ class CarController(CarControllerBase):
       # KOVA kova_beepfix_1204: every controller frame, the newest stock LFA frame that asked for the hands-off warning
       self.lfa_hands_off_hold.update(getattr(CS, "lfa_stock_nanos", 0),
                                      getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])
+      # KOVA kova_cardlight_1225 (janpoo 12/25 21:31:11 'A'): the stock HDA answers of this step from the CarState that worked them out
+      # in this step (stock_hda_road.step_judged, the same values); asked here once when it has none, has another CarParams or was not
+      # updated since the last frame (a test stand-in or a controller frame without a CarState update).
+      # KOVA kova_cardlight_1225: 이 걸음 CarState 판정을 씀(같은 값) — 없거나·CarParams 다르거나·새 걸음이 아니면 여기서 한 번.
+      hda_judged = getattr(CS, "kova_hda_judged", None)
+      hda_step = getattr(CS, "kova_hda_step", None)
+      if hda_judged is None or hda_step is None or hda_step == self.kova_hda_step or getattr(CS, "CP", None) is not self.CP:
+        hda_judged = step_judged(self.CP)
+      self.kova_hda_step = hda_step
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)
       long_ready = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and CS.out.cruiseState.available)
       # KOVA: three cluster states from the openpilot state (janpoo 11/29 22:06 "active 상태와 enable 상태를 나누면"):
@@ -995,7 +1005,7 @@ class CarController(CarControllerBase):
         # kova_beepfix_1204 (janpoo 12/04 08:31 "A"): also up to 0.3 s after its newest frame that asked (LfaHandsOffHold): it
         # took the request down 1-2 CCNC_0x161 frames before the chime ended (rlog 000007d4 07:46:28.56, 07:49:05.58-.63)
         lfa_nanos_now = getattr(CS, "lfa_stock_nanos", 0)
-        stock_hands_off = bool(stock_hands_off_clear_enabled(self.CP) and (
+        stock_hands_off = bool(hda_judged.hands_off_clear_enabled and (  # KOVA kova_cardlight_1225: stock_hands_off_clear_enabled
           (lfa_nanos_now > 0 and 0 <= now_nanos - lfa_nanos_now <= LFA_HANDS_OFF_MAX_AGE_NS and
            lfa_hands_off(getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])) or
           self.lfa_hands_off_hold.held(now_nanos)))
@@ -1081,12 +1091,13 @@ class CarController(CarControllerBase):
       # longitudinal one copy of each new navigation road info frame with the highway road class.
       # CarParams.alternativeExperience is read here: the host sets it after the controller exists.
       lfa_nanos = getattr(CS, "lfa_stock_nanos", 0)
-      if CC.latActive and stock_hands_off_clear_enabled(self.CP) and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
+      # KOVA kova_cardlight_1225: hda_judged = stock_hands_off_clear_enabled / stock_hda_road_enabled of this step
+      if CC.latActive and hda_judged.hands_off_clear_enabled and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
         for lfa in getattr(CS, "lfa_stock_frames", None) or [CS.lfa_stock]:
           can_sends.append(create_lfa_hands_off_cleared(self.packer, self.CAN, lfa))
       self.lfa_stock_nanos_last = lfa_nanos
       nav_nanos = getattr(CS, "nav_road_nanos", 0)
-      if stock_hda_road_enabled(self.CP) and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
+      if hda_judged.road_enabled and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
         can_sends.append(create_nav_road_highway(self.packer, self.CAN, CS.nav_road))
       self.nav_road_nanos_last = nav_nanos
 

@@ -39,6 +39,8 @@ with the chime on, while its LFA still asked), 07:46:28.56 (1 frame) and 07:49:0
 took its request down 0.05 s and 0.12 s before the camera chime ended (the chime copies 14 ms and 27-77 ms after the last
 asking LFA frame). No panda change either.
 """
+from typing import NamedTuple
+
 from opendbc.car.hyundai.stock_hda_sync import stock_hda_sync_supported
 from opendbc.car.hyundai.values import HyundaiFlags
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
@@ -88,6 +90,30 @@ def _stock_hands_off_clear_supported(CP) -> bool:
 
 def stock_hands_off_clear_enabled(CP) -> bool:
   return stock_hands_off_clear_supported(CP) and bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_HANDS_OFF_CLEAR)
+
+
+# KOVA kova_cardlight_1225 (janpoo 12/25 21:31:11 'A'): card asked the three answers below in every 100 Hz step, each with its own key of
+# the CarParams fields (carstate once, carcontroller two or three times: 2.5 to 3.2 keys a step, about 11 us of the 0.57 ms step on the
+# worker replay). CarState now works them out once a step from one key of the five fields they depend on (step_judged) and the controller
+# of that step takes them from it: the same answers as the three functions, and a CarParams field changed between steps is followed at
+# the next step, as before.
+# KOVA kova_cardlight_1225: 판정 셋을 한 걸음 한 번, 다섯 칸 한 키로(값은 세 함수와 같음) — 걸음 사이 CarParams 바뀜은 다음 걸음에 따라감.
+class StepJudged(NamedTuple):
+  sync_supported: bool  # stock_hda_sync_supported (= driver_main_off_supported)
+  road_enabled: bool  # stock_hda_road_enabled
+  hands_off_clear_enabled: bool  # stock_hands_off_clear_enabled
+
+
+_STEP_JUDGED: dict[tuple, StepJudged] = {}
+
+
+def step_judged(CP) -> StepJudged:
+  """The three answers for these CarParams, worked out once per combination of the fields they depend on."""
+  key = (CP.brand, CP.flags, kova_flags(CP), CP.openpilotLongitudinalControl, CP.alternativeExperience)
+  judged = _STEP_JUDGED.get(key)
+  if judged is None:
+    judged = _STEP_JUDGED[key] = StepJudged(stock_hda_sync_supported(CP), stock_hda_road_enabled(CP), stock_hands_off_clear_enabled(CP))
+  return judged
 
 
 def new_frame(nanos, nanos_last, now_nanos) -> bool:
