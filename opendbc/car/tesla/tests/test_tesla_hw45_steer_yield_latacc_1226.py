@@ -4,14 +4,14 @@
 values.py GEN2_YIELD_LAT_JERK (the follow rate per Nm above the start torque) and GEN2_YIELD_LAT_ACCEL_MAX (the cap while the torque
 grows the share), with the vehicle model of the angle limits.
 (1) the numbers at 60/100/130 km/h: the rate and the cap = the analysis (kova_teslasway_1226 RESULT 4·5절) within 5 %
-(2) 60/100/130 km/h, 2 and 3 Nm for 0.5 s and 2 s: |share| <= the cap, its lateral accel <= 0.5 m/s^2, one step up <= the rate x (a - 1.3) x DT
+(2) 60/100/130 km/h, 2 and 3 Nm for 0.5 s and 2 s: |share| <= the cap, its lateral accel <= 0.6 m/s^2, one step up <= the rate x (a - 1.3) x DT
 (3) the filtered torque never above 1.3 Nm: the same 0x488 bytes as without the follow (60/100/130 km/h)
 (4) a pause at 100 km/h holding 8 deg, then letting go: the first ANGLE frame at the measured angle, the share not cut to the cap,
     95 % back within 1.5 s; pushing the same way above the cap after it: the share does not grow and is not cut
 (5) below 50 km/h no follow, 55 km/h below 65 km/h
 (6) the speed rising (the cap falling) while the share is at the cap: not cut, every sent frame within the frame limit
 (7) other Teslas and the bit off: no follow; the HW4.5 and the Model Y L: the follow with the controller's vehicle model
-KOVA kova_teslaswayfix_1226: 테슬라 Gen2 따라감 옆 가속 기준 시험 — (1) 빠르기·상한 = 분석 ±5 % (2) 몫 ≤ 상한·옆 가속 ≤ 0.5·한 걸음 ≤ 빠르기
+KOVA kova_teslaswayfix_1226: 테슬라 Gen2 따라감 옆 가속 기준 시험 — (1) 빠르기·상한 = 분석 ±5 % (2) 몫 ≤ 상한·옆 가속 ≤ 0.6·한 걸음 ≤ 빠르기
 (3) 거른 힘 1.3 Nm 안 넘으면 바이트 같음 (4) 쉼 뒤 되잡기 = 잰 각·상한으로 안 자름·1.5 s 95 % (5) 50 km 밑 0·55 < 65
 (6) 시속이 올라 상한이 줄어도 안 자름 (7) 다른 차·비트 끔 = 없음."""
 import math
@@ -30,8 +30,8 @@ from opendbc.car.vehicle_model import VehicleModel
 VM = VehicleModel(get_gen2_safety_CP())
 DT = 0.01
 RETURN_UPDATES = round(GEN2_YIELD_RETURN_TIME / DT)
-# the analysis numbers (kova_teslasway_1226 RESULT 4·5절): km/h -> (the rate in deg/s per Nm, the cap in deg)
-ANALYSIS = {60.0: (9.7, 4.9), 100.0: (4.3, 2.2), 130.0: (3.1, 1.6)}
+# the analysis numbers (kova_teslasway_1226 RESULT 4·5절, its caps x 0.6 / 0.5 for the 0.6 cap): km/h -> (the rate in deg/s per Nm, the cap in deg)
+ANALYSIS = {60.0: (9.7, 5.9), 100.0: (4.3, 2.6), 130.0: (3.1, 1.9)}
 
 
 def fade(v):
@@ -152,7 +152,7 @@ class TestTakeBack(unittest.TestCase):
         sent = [r[3] for r in rows if r[2] is not None]
         self.assertTrue(all(control_type(r[2]) == 1 for r in rows if r[2] is not None))
         self.assertLessEqual(abs(sent[0] - gap), frame_limit(kph) + 1e-6)  # the first ANGLE frame at the measured angle
-        self.assertGreater(rows[0][4], cap(kph / 3.6) + 4.0)  # the share is the measured one, not cut to the cap (2.2 deg)
+        self.assertGreater(rows[0][4], cap(kph / 3.6) + 4.0)  # the share is the measured one, not cut to the cap (2.6 deg)
         self.assertTrue(all(0.0 <= b <= a + 1e-9 for a, b in zip(sent, sent[1:], strict=False)))  # no jump, overshoot or sign flip
         self.assertLessEqual(sent[-1], 0.05 * gap)  # 95 % within the return time
 

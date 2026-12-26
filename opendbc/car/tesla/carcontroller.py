@@ -101,7 +101,7 @@ class Gen2SteerYield:
     if a > GEN2_YIELD_START_TORQUE and fade > 0.0:
       # KOVA kova_teslaswayfix_1226: the rate by the lateral jerk (not above GEN2_YIELD_GAIN); while the torque grows the share it is not
       # above the lateral accel cap (faded in), a larger share from before stays (only the return takes it back, no jump)
-      # KOVA kova_teslaswayfix_1226: 빠르기 = min(25, 옆 저크 1 m/s³ 각속도) · 키울 때만 상한 옆 0.5 m/s² × fade, 전부터 더 큰 몫은 안 자름
+      # KOVA kova_teslaswayfix_1226: 빠르기 = min(25, 옆 저크 1 m/s³ 각속도) · 키울 때만 상한 옆 0.6 m/s² × fade, 전부터 더 큰 몫은 안 자름
       rate = min(GEN2_YIELD_GAIN, self.lat_angle(GEN2_YIELD_LAT_JERK, v_ego_raw))
       before = self.share
       self.share += rate * (a - GEN2_YIELD_START_TORQUE) * fade * DT_CTRL * (1.0 if self.torque_f > 0.0 else -1.0)
