@@ -22,6 +22,7 @@ from opendbc.car.tesla.stock_set_speed_tick import PRESS_HOLDOFF_S, TeslaSetSpee
 from opendbc.car.tesla.values import (GEN2_YIELD_GAIN, GEN2_YIELD_RETURN_MIN_RATE, GEN2_YIELD_RETURN_TIME,  # KOVA kova_teslayield_1224
                                       GEN2_YIELD_SPEED_BP, GEN2_YIELD_START_TORQUE, GEN2_YIELD_TORQUE_TC)  # KOVA kova_teslayield_1224
 from opendbc.car.tesla.values import GEN2_YIELD_LAT_ACCEL_MAX, GEN2_YIELD_LAT_JERK  # KOVA kova_teslaswayfix_1226
+from opendbc.car.tesla.values import GEN2_YIELD_LOCK_QUIET_TIME  # KOVA kova_teslaswayfix_1226 가
 
 
 def get_safety_CP():
@@ -67,6 +68,12 @@ class Gen2SteerYield:
     # KOVA kova_teslaswayfix_1226: the vehicle model of the angle limits (CarController.VM; without it the Gen2 limits one, the same)
     # KOVA kova_teslaswayfix_1226: 옆 저크·옆 가속 → 각 환산 차 모형 = 각 한계와 같은 것
     self.VM = VM if VM is not None else VehicleModel(get_gen2_safety_CP())
+    # KOVA kova_teslaswayfix_1226 가: the side last followed (+1/-1, remembered after the share is 0 until the quiet time, 0 none), the lock
+    # (taken back against it: no new follow) and the steps in a row with the filtered torque at or below the start torque
+    # KOVA kova_teslaswayfix_1226 가: 따라간 쪽 · 잠금(반대로 되잡음 = 새로 안 따라감) · 거른 손 힘 1.3 Nm 밑 이어진 걸음 수
+    self.side = 0.0
+    self.locked = False
+    self.quiet_frames = 0
 
   def lat_angle(self, lat: float, v_ego_raw: float) -> float:
     """KOVA kova_teslaswayfix_1226: the wheel angle (deg) of a lateral accel lat (m/s^2) at this speed, or the angle rate (deg/s) of a
@@ -82,23 +89,42 @@ class Gen2SteerYield:
       self.torque_f += (torque - self.torque_f) * DT_CTRL / GEN2_YIELD_TORQUE_TC
       self.share = steering_angle - desired_angle
       self.take_back_rate = 0.0
+      self.side, self.locked, self.quiet_frames = 0.0, False, 0  # KOVA kova_teslaswayfix_1226 가: 쉼·붙듦이면 지움
       return None
     if not allowed:  # not steering or the stock latch: no share, the next engage as before
       self.share = 0.0
       self.torque_f = torque
       self.take_back_rate = None
+      self.side, self.locked, self.quiet_frames = 0.0, False, 0  # KOVA kova_teslaswayfix_1226 가: 조향 꺼짐이면 지움
       return None
     self.torque_f += (torque - self.torque_f) * DT_CTRL / GEN2_YIELD_TORQUE_TC
     a = abs(self.torque_f)
     fade = min(max((v_ego_raw - GEN2_YIELD_SPEED_BP[0]) / (GEN2_YIELD_SPEED_BP[1] - GEN2_YIELD_SPEED_BP[0]), 0.0), 1.0)
+    # KOVA kova_teslaswayfix_1226 가: the quiet time ends the lock and the remembered side; the torque above the start torque against the
+    # side locks; while it is against the share the share goes back at the hands-off rate (to 0 only, the take back cap below stays)
+    # KOVA kova_teslaswayfix_1226 가: 1.3 Nm 밑 1.0 s 넘게 = 잠금·기억한 쪽 풀림 · 따라간 쪽 반대 1.3 Nm 넘음 = 잠금 ·
+    # KOVA kova_teslaswayfix_1226 가: 몫 반대로 넘는 동안 손 뗀 때 빠르기로 0 까지
+    self.quiet_frames = 0 if a > GEN2_YIELD_START_TORQUE else self.quiet_frames + 1
+    quiet = self.quiet_frames > round(GEN2_YIELD_LOCK_QUIET_TIME / DT_CTRL)
+    if quiet:
+      self.locked = False
+    if self.share != 0.0:
+      self.side = 1.0 if self.share > 0.0 else -1.0
+    elif quiet:
+      self.side = 0.0
+    if a > GEN2_YIELD_START_TORQUE and fade > 0.0 and self.side != 0.0 and self.torque_f * self.side < 0.0:
+      self.locked = True
+    against = self.locked and a > GEN2_YIELD_START_TORQUE and self.share * self.torque_f < 0.0
     if self.share != 0.0:
       back = (GEN2_YIELD_RETURN_RATE * abs(self.share) + GEN2_YIELD_RETURN_MIN_RATE) * (1.0 - fade * min(a / GEN2_YIELD_START_TORQUE, 1.0))
+      if against:  # KOVA kova_teslaswayfix_1226 가: 손으로 안 늦춤
+        back = GEN2_YIELD_RETURN_RATE * abs(self.share) + GEN2_YIELD_RETURN_MIN_RATE
       if self.take_back_rate is not None:
         self.take_back_rate += GEN2_PAUSE_RESUME_ANGLE_ACCEL * DT_CTRL
         back = min(back, self.take_back_rate)
       step = min(back * DT_CTRL, abs(self.share))
       self.share = self.share - step if self.share > 0.0 else self.share + step
-    if a > GEN2_YIELD_START_TORQUE and fade > 0.0:
+    if a > GEN2_YIELD_START_TORQUE and fade > 0.0 and not self.locked:  # KOVA kova_teslaswayfix_1226 가: 잠금 동안 키움 0
       # KOVA kova_teslaswayfix_1226: the rate by the lateral jerk (not above GEN2_YIELD_GAIN); while the torque grows the share it is not
       # above the lateral accel cap (faded in), a larger share from before stays (only the return takes it back, no jump)
       # KOVA kova_teslaswayfix_1226: 빠르기 = min(25, 옆 저크 1 m/s³ 각속도) · 키울 때만 상한 옆 0.6 m/s² × fade, 전부터 더 큰 몫은 안 자름

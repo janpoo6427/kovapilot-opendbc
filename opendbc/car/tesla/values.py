@@ -284,6 +284,17 @@ GEN2_YIELD_LAT_JERK = 1.0  # m/s^3 per Nm above the start torque
 # KOVA kova_teslaswayfix_1226: 상한 0.5 → 0.6 — 0.5 면 옛 시험 (f) 60 km 8° 장면에서 4.85° 에 막혀 운전자가 1.6 Nm 로 버팀
 # KOVA kova_teslaswayfix_1226: (놓는 순간 0.0613 > 기준 0.0601), 0.6(5.81°) 이면 모든 장면 기준 안.
 GEN2_YIELD_LAT_ACCEL_MAX = 0.6  # m/s^2
+# KOVA kova_teslaswayfix_1226 가 (장푸님 12/26 11:29:17 글 1586209259060863100 '조향 양보에 대한 조건을 섞어보면', 12:09:59 글
+# 1586219501647560766 '응 넣어줘'): taking the wheel back hands it back only. When the filtered torque goes above the start torque against
+# the side last followed (the share's side, remembered after the share is 0 until the torque has been at or below the start torque for
+# GEN2_YIELD_LOCK_QUIET_TIME), the follow locks: no new share either way; while the torque is above the start torque against the share it
+# goes back at the hands-off rate (not slowed by the hand, the take back cap stays) to 0 and not past it; else the return as before. The
+# lock ends after GEN2_YIELD_LOCK_QUIET_TIME with the torque at or below the start torque, a pause, a hold or not steering clear it.
+# Not checked on the car.
+# KOVA kova_teslaswayfix_1226 가: 되잡으면 돌려주기만 — 따라간 쪽 반대로 거른 손 힘 1.3 Nm 넘으면 잠금: 어느 쪽으로도 새로 안 따라감 · 몫
+# KOVA kova_teslaswayfix_1226 가: 반대쪽 1.3 Nm 넘는 동안 손 뗀 때 빠르기로 0 까지만(넘어 반대로 0) · 1.3 Nm 밑 1.0 s 넘게 이어지면 풀림 ·
+# KOVA kova_teslaswayfix_1226 가: 쉼·붙듦·조향 꺼짐이면 지움 · 차량 미검증.
+GEN2_YIELD_LOCK_QUIET_TIME = 1.0  # s
 
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
