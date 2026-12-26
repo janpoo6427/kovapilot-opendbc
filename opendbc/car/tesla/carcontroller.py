@@ -21,6 +21,7 @@ from opendbc.safety import ALTERNATIVE_EXPERIENCE  # KOVA kova_teslasettingsimpl
 from opendbc.car.tesla.stock_set_speed_tick import PRESS_HOLDOFF_S, TeslaSetSpeedTick, tesla_set_speed_tick_enabled  # KOVA kova_teslatick_1219
 from opendbc.car.tesla.values import (GEN2_YIELD_GAIN, GEN2_YIELD_RETURN_MIN_RATE, GEN2_YIELD_RETURN_TIME,  # KOVA kova_teslayield_1224
                                       GEN2_YIELD_SPEED_BP, GEN2_YIELD_START_TORQUE, GEN2_YIELD_TORQUE_TC)  # KOVA kova_teslayield_1224
+from opendbc.car.tesla.values import GEN2_YIELD_LAT_ACCEL_MAX, GEN2_YIELD_LAT_JERK  # KOVA kova_teslaswayfix_1226
 
 
 def get_safety_CP():
@@ -53,13 +54,26 @@ def get_gen2_safety_CP():
 # KOVA kova_teslayield_1224: 시속에선 손을 얹은 만큼 느리게) · 쉼·붙듦 동안 = 잰 각 − 모델 각 → 지금 핸들 자리에서 같은 꼴로 다시 잡음(각속도는
 # KOVA kova_teslayield_1224: 옛 300 °/s² 되잡기보다 안 빠르게) · 몫 0 이면 요청 = 모델 각 그대로(바이트 같음) · 한계에 걸리면 보낸 만큼으로 묶음.
 GEN2_YIELD_RETURN_RATE = 3.5 / GEN2_YIELD_RETURN_TIME  # 1/s: e^-3.5 = 3 %, the torque filter and the hand coming off take the rest of 5 %
+# KOVA kova_teslaswayfix_1226 (장푸님 12/26 11:43:48 글 1586212911603392703 'A로 해보자'): the follow by the lateral motion it makes
+# (values.py GEN2_YIELD_LAT_JERK, GEN2_YIELD_LAT_ACCEL_MAX) with the vehicle model of the angle limits; the rest stays.
+# KOVA kova_teslaswayfix_1226: 따라감 빠르기·상한을 옆 저크·옆 가속으로(각 한계와 같은 차 모형), 그 밖(되돌림·거름·쉼·붙듦·bound)은 그대로.
 
 
 class Gen2SteerYield:
-  def __init__(self):
+  def __init__(self, VM: VehicleModel | None = None):
     self.share = 0.0  # deg
     self.torque_f = 0.0  # Nm
     self.take_back_rate: float | None = None  # deg/s, the cap while the share goes back after a pause or hold (None = no cap)
+    # KOVA kova_teslaswayfix_1226: the vehicle model of the angle limits (CarController.VM; without it the Gen2 limits one, the same)
+    # KOVA kova_teslaswayfix_1226: 옆 저크·옆 가속 → 각 환산 차 모형 = 각 한계와 같은 것
+    self.VM = VM if VM is not None else VehicleModel(get_gen2_safety_CP())
+
+  def lat_angle(self, lat: float, v_ego_raw: float) -> float:
+    """KOVA kova_teslaswayfix_1226: the wheel angle (deg) of a lateral accel lat (m/s^2) at this speed, or the angle rate (deg/s) of a
+    lateral jerk lat (m/s^3): get_max_angle_vm / get_max_angle_delta_vm with the same vehicle model, v = max(v_ego_raw, 1).
+    KOVA: 옆 가속(저크) → 핸들 각(각속도), 각 한계와 같은 셈."""
+    v = max(v_ego_raw, 1.0)
+    return float(np.degrees(self.VM.get_steer_from_curvature(lat / v ** 2, v, 0)))
 
   def update(self, torque: float, v_ego_raw: float, steering_angle: float, desired_angle: float, allowed: bool,
              paused: bool) -> float | None:
@@ -85,7 +99,16 @@ class Gen2SteerYield:
       step = min(back * DT_CTRL, abs(self.share))
       self.share = self.share - step if self.share > 0.0 else self.share + step
     if a > GEN2_YIELD_START_TORQUE and fade > 0.0:
-      self.share += GEN2_YIELD_GAIN * (a - GEN2_YIELD_START_TORQUE) * fade * DT_CTRL * (1.0 if self.torque_f > 0.0 else -1.0)
+      # KOVA kova_teslaswayfix_1226: the rate by the lateral jerk (not above GEN2_YIELD_GAIN); while the torque grows the share it is not
+      # above the lateral accel cap (faded in), a larger share from before stays (only the return takes it back, no jump)
+      # KOVA kova_teslaswayfix_1226: 빠르기 = min(25, 옆 저크 1 m/s³ 각속도) · 키울 때만 상한 옆 0.5 m/s² × fade, 전부터 더 큰 몫은 안 자름
+      rate = min(GEN2_YIELD_GAIN, self.lat_angle(GEN2_YIELD_LAT_JERK, v_ego_raw))
+      before = self.share
+      self.share += rate * (a - GEN2_YIELD_START_TORQUE) * fade * DT_CTRL * (1.0 if self.torque_f > 0.0 else -1.0)
+      cap = self.lat_angle(GEN2_YIELD_LAT_ACCEL_MAX, v_ego_raw) * fade
+      if abs(self.share) > cap and abs(self.share) > abs(before):
+        keep = abs(before) if before * self.share > 0.0 else 0.0
+        self.share = max(cap, keep) * (1.0 if self.share > 0.0 else -1.0)
     if self.take_back_rate is not None and (self.share == 0.0 or self.take_back_rate * DT_CTRL * CarControllerParams.STEER_STEP >
                                             CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE):
       self.take_back_rate = None
@@ -128,7 +151,8 @@ class CarController(CarControllerBase):
       any(cfg.safetyParam & TeslaSafetyFlags.GEN2_STEER_PAUSE for cfg in CP.safetyConfigs)
     # KOVA kova_teslayield_1224 (장푸님 12/24 20:36:44 'A'·21:56:08 '1. A1 2.A'): the driver share (Gen2SteerYield above), only with
     # the pause bit (other Teslas and the bit off: None, as before). KOVA kova_teslayield_1224: 운전자 몫 — 쉼 비트일 때만(그 밖 None = 그대로)
-    self.gen2_yield = Gen2SteerYield() if self.gen2_steer_hold_enabled else None
+    # KOVA kova_teslaswayfix_1226: + the vehicle model of the angle limits (self.VM above) / 각 한계와 같은 차 모형을 넘김
+    self.gen2_yield = Gen2SteerYield(self.VM) if self.gen2_steer_hold_enabled else None
     # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50):
     # the automatic cruise wheel press (stock_auto_cruise.py), only with ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE. card clears
     # stock_auto_cruise_allowed when the setting is turned off and sets auto_cruise_entry_blocked while openpilot could not engage.

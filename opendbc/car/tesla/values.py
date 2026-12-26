@@ -264,6 +264,22 @@ GEN2_YIELD_RETURN_TIME = 1.5  # s, 95 % (the return after letting go and the tak
 GEN2_YIELD_RETURN_MIN_RATE = 0.5  # deg/s
 GEN2_YIELD_SPEED_BP = (50 / 3.6, 60 / 3.6)  # m/s
 
+# KOVA kova_teslaswayfix_1226 (장푸님 12/26 10:55:37 글 1586200785501421729 '조향 도움 중 운전자 개입이 겹쳐 좌우로 심하게 흔들림',
+# 11:43:48 글 1586212911603392703 'A로 해보자'; 분석 kova_teslasway_1226 RESULT 3·4절): at speed the follow above was too quick and too
+# big for the lateral motion it makes (25 deg/s per Nm at every speed = a lateral jerk of 5.8 m/s^3 at 100 km/h and 8.0 at 130 km/h,
+# always cut by the angle limits): the car swerved, the model steered back 0.5-0.7 s later and the driver took the wheel the other way,
+# 1.5-2.2 s per swing. Now the follow rate is GEN2_YIELD_LAT_JERK of lateral jerk per Nm above the start torque (GEN2_YIELD_GAIN stays as
+# its top: 60 km/h 9.7, 100 km/h 4.3, 130 km/h 3.1 deg/s per Nm) and, while the torque grows it, the driver share is not above
+# GEN2_YIELD_LAT_ACCEL_MAX of lateral accel faded in like the follow (60 km/h 4.9, 100 km/h 2.2, 130 km/h 1.6 deg); a larger share from
+# before (after a pause or hold, or as the speed rises) is not cut, it goes back by the return only. Both with the vehicle model of the
+# angle limits (CarController.VM). Above that the EPS lets go at the hands-on level 3 and 5 Nm as before. Not checked on the car.
+# KOVA kova_teslaswayfix_1226: 고속 따라감을 옆 가속 기준으로 — 1.3 Nm 넘은 1 Nm 당 옆 저크 1 m/s³(시속 60 km 초당 9.7° · 100 km 4.3° ·
+# KOVA kova_teslaswayfix_1226: 130 km 3.1°, 25 는 위 한계로 남김) · 손 힘으로 키울 때만 몫 상한 옆 0.5 m/s²(60 km 4.9° · 100 km 2.2° ·
+# KOVA kova_teslaswayfix_1226: 130 km 1.6°, 50→60 km 이어서) · 전부터 더 큰 몫(쉼·붙듦 뒤·시속이 올라 상한이 준 때)은 안 자르고 되돌림으로만 ·
+# KOVA kova_teslaswayfix_1226: 각 한계와 같은 차 모형 · 그보다 세게 틀면 지금처럼 손 감지 3·5 Nm 에서 놓음 · 차량 미검증.
+GEN2_YIELD_LAT_JERK = 1.0  # m/s^3 per Nm above the start torque
+GEN2_YIELD_LAT_ACCEL_MAX = 0.5  # m/s^2
+
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
 KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
