@@ -563,6 +563,24 @@ static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
     } else {
       // not read here
     }
+  } else if (msg->addr == 0x12AU) {
+    // KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 16:00:04 글 1586277401766395997, 16:10:36 글 1586280052583305287 '승인'): without
+    // angle steering the newest camera LFA 0x12A (bus 2): valid (16 bytes, checksum), its time and whether its ActToiSta (bits 52-53)
+    // is 0, in the CAN fields of declarations.h (hyundai_can_host_main_seen) for hyundai_canfd_mdps_fwd_replace. An invalid one ends
+    // the last valid one. Not an RX check: a car without this frame steers as before.
+    // KOVA kova_ioniq5mdpslka_1226: 각도 아닌 꼴 — 카메라 0x12A(버스 2) 최신 장이 맞는지(16 B·검사값)·시각·요청(ActToiSta) 0 인지. 틀린 장이면
+    // 앞 장도 안 씀. rx check 아님(이 장이 없는 차도 조향 그대로).
+    if (msg->bus == 2U) {
+      const bool valid = msg_matches(msg, 0x12AU, 2U, 16U) &&
+                         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+      safety.hyundai_can_host_main_seen = valid;
+      if (valid) {
+        safety.hyundai_can_host_main_ts = safety_ts;
+        safety.hyundai_can_cluster_idle = ((msg->data[6] >> 4U) & 0x3U) == 0U;
+      }
+    }
+  } else {
+    // not read here
   }
 }
 
@@ -1434,6 +1452,40 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
   return replaced;
 }
 
+// KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 15:06:08 글 1586263830898671617 '1. A', 16:00:04 글 1586277401766395997 '차량에 특정
+// 짓지 않고 이 신호가 나오면 적용하는걸로 안되나?', 16:10:36 글 1586280052583305287 '승인'): while openpilot steers, the car MDPS frame
+// (0xEA, bus 0, 24 bytes) that panda forwards to the camera (ADRV, bus 2) says 'LKA steering active' (MDPS_LkaToiActvSta, bits
+// 48-49, 1) although the camera asked for no steering (its LFA 0x12A ActToiSta 0); the camera then shows 'lane change assist
+// check' (ADRV_0x1ea HDA_MODE2 5) 0.6 s later (IONIQ 5 rlog 00000006: 10 of 11 steering starts, off 0.1 s after the steering ends,
+// kova_ioniq5lca3_1226). For every car without angle steering (that mode sends its own mirror and does not forward this frame):
+// only when the car frame has the value 1 and a valid checksum and the newest camera LFA 0x12A is valid, less than
+// HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US old and asks no steering, the copy towards the camera gets 0 in those two bits and a new
+// checksum; the counter and every other byte stay the car's. Any other value (0, 2, 3), a camera request, no, an old or an invalid
+// camera frame, another id, bus or length, a relay malfunction (safety.h fwd_replace_copy): the car's bytes. Never 0 to 1.
+// KOVA kova_ioniq5mdpslka_1226: 콤마가 조향하면 MDPS 가 'LKA 조향 중'(1)을 알리고 판다가 그대로 카메라(ADRV)로 넘겨, 조향을 안 시킨
+// 카메라가 0.6초 뒤 '차로 변경 보조 점검'을 냄(아이오닉5 6번 주행 11번 중 10번). 각도 아닌 모든 차에서, 차 장이 1·검사값 맞음 ∧ 카메라
+// 0x12A 최신 장이 맞고 0.1초 안 ∧ 요청 0 일 때만 카메라로 가는 사본의 그 2비트를 0·검사값 다시(카운터·다른 바이트 그대로). 그 밖엔 차 것 그대로.
+#define HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US 100000U
+static bool hyundai_canfd_mdps_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  const bool cam_fresh = safety.hyundai_can_host_main_seen &&
+                         (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) < HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US);
+  if (!safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xEAU, 0U, 24U) && cam_fresh &&
+      safety.hyundai_can_cluster_idle && ((msg->data[6] & 0x3U) == 1U) &&
+      (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+    CANPacket_t out = *to_send;
+    out.data[6] = (uint8_t)(msg->data[6] & 0xFCU);
+    const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+    out.data[0] = (uint8_t)(chksum & 0xFFU);
+    out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+    for (uint8_t i = 0U; i < 24U; i++) {
+      to_send->data[i] = out.data[i];
+    }
+    replaced = true;
+  }
+  return replaced;
+}
+
 // safety_fwd_replace: the four named frames (hyundai_canfd_hooks fwd_replace_addr, fwd_replace_addr2, fwd_replace_addr3 and,
 // KOVA kova_lfagreen3_1208, fwd_replace_addr4)
 static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
@@ -1449,6 +1501,9 @@ static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *
     // KOVA kova_ldwvib_1209: the fifth named frame (fwd_replace_addr5), CCNC_0x162 towards the car. KOVA: 다섯째, 차로 가는 0x162
     // KOVA kova_caricons_1223b·1223d: also the white and gray boxes of its five object cells (CANFD_CCNC_CAR_ICONS). KOVA: 흰·회색 네모 칸도 같은 함수에서
     replaced = hyundai_canfd_ldw_fwd_replace(msg, to_send);
+  } else if (msg->addr == 0xEAU) {
+    // KOVA kova_ioniq5mdpslka_1226: the sixth named frame (fwd_replace_addr6), the car MDPS towards the camera. KOVA: 여섯째, 카메라로 가는 차 MDPS
+    replaced = hyundai_canfd_mdps_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
   }
@@ -2408,6 +2463,10 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_addr5 = 0x162U,
   .fwd_replace_rx_bus5 = 2U,
   .fwd_replace_host_bus5 = 0U,
+  // KOVA kova_ioniq5mdpslka_1226: the sixth, the car MDPS towards the camera (hyundai_canfd_mdps_fwd_replace), no host frame.
+  // KOVA kova_ioniq5mdpslka_1226: 여섯째 0xEA(버스 0 → 카메라), 호스트 사본 없음
+  .fwd_replace_addr6 = 0xEAU,
+  .fwd_replace_rx_bus6 = 0U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

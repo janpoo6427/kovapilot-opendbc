@@ -278,6 +278,11 @@ typedef struct {
   uint32_t fwd_replace_addr5;
   uint8_t fwd_replace_rx_bus5;
   uint8_t fwd_replace_host_bus5;
+  // KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 16:10:36 글 1586280052583305287 '승인'): a sixth received id (0 none), without a
+  // host frame: the mode changes the received frame's own bytes (safety_fwd_replace_source does not count it).
+  // KOVA kova_ioniq5mdpslka_1226: 여섯째 받은 이름(0 = 없음, 호스트 사본 칸 없음 — 받은 장 바이트만 바꿈).
+  uint32_t fwd_replace_addr6;
+  uint8_t fwd_replace_rx_bus6;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -528,6 +533,12 @@ typedef struct {
   // KOVA kova_teslabrakeresume_1220: the Tesla automatic cruise also keeps the last brake release while moving in hyundai_cam_hda_seen /
   // hyundai_cam_hda_ts below (tesla.h; the Hyundai CAN FD mode's camera LFAHDA_CLUSTER fields, never used by the Tesla mode otherwise).
   // KOVA kova_teslabrakeresume_1220: 테슬라 자동 크루즈가 달리며 브레이크 뗀 시각을 아래 hyundai_cam_hda_seen/_ts 에 같이 씀(새 칸 0 — 크기 그대로).
+  // KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 16:00:04 글 1586277401766395997 '차량에 특정 짓지 않고 이 신호가 나오면 적용', 16:10:36
+  // 글 1586280052583305287 '승인'): the Hyundai CAN FD mode without angle steering keeps the newest camera LFA 0x12A (bus 2) in three
+  // CAN fields it never uses otherwise (hyundai_canfd_rx_unchecked_hook, hyundai_canfd_mdps_fwd_replace): hyundai_can_host_main_seen =
+  // the newest one was valid (16 bytes, checksum), hyundai_can_host_main_ts = its time, hyundai_can_cluster_idle = its ActToiSta was 0
+  // (the camera asks no steering). No new field: the two safety copies keep their size (2048 B MPU region).
+  // KOVA kova_ioniq5mdpslka_1226: 각도 아닌 CAN-FD 가 카메라 0x12A 최신 장(맞는 장인지·시각·요청 0 인지)을 이 CAN 칸 셋에 같이 씀(새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)

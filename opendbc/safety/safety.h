@@ -329,7 +329,10 @@ static bool fwd_replace_wanted(const CANPacket_t *msg) {
   // KOVA kova_ldwvib_1209: or a fifth (fwd_replace_addr5 0 = none). KOVA kova_ldwvib_1209: 다섯째 이름도(0 = 없음).
   const bool fifth = (hooks->fwd_replace_addr5 != 0U) && (msg->addr == hooks->fwd_replace_addr5) &&
                      (msg->bus == hooks->fwd_replace_rx_bus5);
-  return (hooks->fwd_replace != NULL) && (first || second || third || fourth || fifth);
+  // KOVA kova_ioniq5mdpslka_1226: or a sixth (fwd_replace_addr6 0 = none, no host frame). KOVA kova_ioniq5mdpslka_1226: 여섯째 이름도(0 = 없음).
+  const bool sixth = (hooks->fwd_replace_addr6 != 0U) && (msg->addr == hooks->fwd_replace_addr6) &&
+                     (msg->bus == hooks->fwd_replace_rx_bus6);
+  return (hooks->fwd_replace != NULL) && (first || second || third || fourth || fifth || sixth);
 }
 
 // KOVA (SAFETY_FWD_REPLACE_HOOKS): the firmware asks safety_fwd_replace only when this is true; it only reads the setup
