@@ -23,6 +23,25 @@ GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
 # one lost frame (about 1.0 s) still reads fresh, two (1.5 s) do not
 # KOVA kova_teslasettingsimpl_1212 2부: 0x399 는 0.5초마다(잰 틈 최대 0.512 s) → 1.2 s 안에 오면 살아 있음(한 장 빠져도 살아 있음, 두 장이면 끊김)
 GEN2_BLINDSPOT_FRESH_NS = 1_200_000_000
+# KOVA kova_teslasyncfix_1226 (janpoo 12/26 09:16:53 message 1586175937265795073 '최대가 97인데 차량은 100으로 달리네?', 10:30:24 message
+# 1586194440807252052 '추천대로 적용해줘' = decision 2 B): carState.vEgoCluster is the number the cluster shows, DI_speed DI_uiSpeed (an
+# integer, 255 SNA) in the unit of the cluster and of the TACC number, DI_state DI_speedUnits (as cruiseState.speed below; DI_speed
+# DI_uiSpeedUnits reads 0 'DI_SPEED_MPH' on this km/h car all the time - rlogs 00000049 of 12/26 - so it is not used). The wheel speed
+# (vEgo) as before while that is missing, stale, SNA, in no known unit or outside the plausible window, and until it matched the wheel
+# speed while moving for CLUSTER_SPEED_CONFIRM_FRAMES updates:
+# the trust, window and switch over of the Hyundai CAN-FD cluster speed (hyundai/carstate.py canfd_cluster_speed, the same numbers).
+# Model Y HW4.5 rlogs 00000049 (12/26 08:56-09:43): the cluster 2.8 to 3.1 % over the wheel speed (96.2-97.0 -> 99-100, 131.6 -> 136).
+# KOVA kova_teslasyncfix_1226: vEgoCluster = 계기판 숫자(DI_uiSpeed, 단위 = TACC 숫자와 같은 DI_state DI_speedUnits — DI_uiSpeedUnits 는
+# 이 km/h 차에서 늘 0 'MPH' 라 안 씀). 없음·묵음·SNA·단위 모름·창 밖이면 지금처럼 vEgo,
+# 움직이며 100 걸음(1초) 맞아야 씀 — 현대 CAN-FD 계기판 속도와 같은 꼴·같은 숫자. 형수님 차 12/26 기록: 계기판 = 바퀴 +2.8~3.1 %.
+CLUSTER_SPEED_FRESH_NS = 500_000_000
+CLUSTER_SPEED_CONFIRM_FRAMES = 100
+CLUSTER_SPEED_CONFIRM_KPH = 10.
+CLUSTER_SPEED_MIN_DIFF_KPH = -3.
+CLUSTER_SPEED_MAX_DIFF_KPH = 7.
+CLUSTER_SPEED_MAX_DIFF_RATIO = 0.1
+DI_UI_SPEED_SNA = 255  # DBC VAL_ 599 DI_uiSpeed 255 "DI_UI_SPEED_SNA"
+DI_SPEED_UNITS_TO_MS = {"KPH": CV.KPH_TO_MS, "MPH": CV.MPH_TO_MS}  # DI_state DI_speedUnits (DBC VAL_ 646: 0 "MPH" 1 "KPH")
 
 
 class VehicleBusParser(CANParser):
@@ -118,6 +137,8 @@ class CarState(CarStateBase):
     # known). KOVA kova_modelyl_1218: Y L 도 같은 SNA 거름(제어 길이 이 속도를 씀, Y L 이 SNA 를 보내는지는 미확인)
     self.filter_speed_sna = self.filter_speed_sna or CP.carFingerprint == CAR.TESLA_MODEL_Y_L
     self.di_speed_valid = 0.0  # km/h, last DI_vehicleSpeed that was not SNA
+    # KOVA kova_teslasyncfix_1226: the updates DI_uiSpeed matched the wheel speed while moving (cluster_speed). KOVA: 계기판 숫자가 맞은 걸음 수
+    self.cluster_speed_frames = 0
 
     # KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): Gen2 driver buckle from the last
     # 0x3A1 page 0 frame and its time, and the stock DAS_steeringControlType of every frame of this update (carcontroller)
@@ -300,6 +321,28 @@ class CarState(CarStateBase):
         self.gen2_park_cancel_held = True
     return events
 
+  def cluster_speed(self, cp_party, ret: structs.CarState) -> float:
+    """KOVA kova_teslasyncfix_1226: carState.vEgoCluster - the cluster number (DI_speed DI_uiSpeed in DI_state DI_speedUnits, km/h or
+    mph) once it matched the
+    wheel speed while moving, else the wheel speed (vEgo, as before); the form of hyundai/carstate.py canfd_cluster_speed.
+    KOVA kova_teslasyncfix_1226: 계기판 숫자(움직이며 맞은 뒤), 아니면 vEgo(지금처럼) — 현대 CAN-FD 꼴."""
+    ui_speed = cp_party.vl["DI_speed"]["DI_uiSpeed"]
+    units = self.can_define.dv["DI_state"]["DI_speedUnits"].get(int(cp_party.vl["DI_state"]["DI_speedUnits"]), None)
+    to_ms = DI_SPEED_UNITS_TO_MS.get(units)
+    seen = cp_party.ts_nanos["DI_speed"]["DI_uiSpeed"]
+    fresh = seen > 0 and 0 <= cp_party._last_update_nanos - seen <= CLUSTER_SPEED_FRESH_NS
+    cluster_kph = ui_speed * to_ms * CV.MS_TO_KPH if to_ms is not None else 0.0
+    wheel_kph = ret.vEgoRaw * CV.MS_TO_KPH
+    diff_kph = cluster_kph - wheel_kph
+    plausible = CLUSTER_SPEED_MIN_DIFF_KPH <= diff_kph <= max(CLUSTER_SPEED_MAX_DIFF_KPH, CLUSTER_SPEED_MAX_DIFF_RATIO * wheel_kph)
+    if not (fresh and to_ms is not None and ui_speed != DI_UI_SPEED_SNA and plausible):
+      self.cluster_speed_frames = 0
+    elif wheel_kph >= CLUSTER_SPEED_CONFIRM_KPH:
+      self.cluster_speed_frames = min(self.cluster_speed_frames + 1, CLUSTER_SPEED_CONFIRM_FRAMES)
+    if self.cluster_speed_frames >= CLUSTER_SPEED_CONFIRM_FRAMES:
+      return ui_speed * to_ms
+    return ret.vEgo
+
   def update(self, can_parsers) -> structs.CarState:
     cp_party = can_parsers[Bus.party]
     cp_ap_party = can_parsers[Bus.ap_party]
@@ -316,6 +359,7 @@ class CarState(CarStateBase):
         self.di_speed_valid = di_speed
     ret.vEgoRaw = di_speed * CV.KPH_TO_MS
     ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
+    ret.vEgoCluster = self.cluster_speed(cp_party, ret)  # KOVA kova_teslasyncfix_1226: the cluster number. KOVA: 계기판 숫자
 
     # Gas pedal
     ret.gasPressed = cp_party.vl["DI_systemStatus"]["DI_accelPedalPos"] > 0
