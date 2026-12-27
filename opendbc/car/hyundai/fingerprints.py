@@ -472,6 +472,8 @@ FW_VERSIONS = {
       b'\xf1\x00ON  MFC  AT USA LHD 1.00 1.01 99211-S9100 181105',
       b'\xf1\x00ON  MFC  AT USA LHD 1.00 1.03 99211-S9100 200720',
       b'\xf1\x00ON  MFC  AT USA LHD 1.00 1.04 99211-S9100 211227',
+      # KOVA kova_palifw_1227: janpoo Palisade KOR camera (openpilot-log-2026-12-27.txt)
+      b'\xf1\x00LX2 MFC  AT KOR LHD 1.00 1.05 99211-S8100 190909',
     ],
   },
   CAR.HYUNDAI_VELOSTER: {
