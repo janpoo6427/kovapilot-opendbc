@@ -1159,13 +1159,16 @@ class CarController(CarControllerBase):
       if lka_steering:
         can_sends.extend(hyundaicanfd.create_adrv_messages(self.packer, self.CAN, self.frame))
       elif not angle_steering:
-        # KOVA kova_fcaicon_1229 (janpoo 12/29 10:08:44 글 1587276150751756449 '3', 10:14:20 글 1587277559333396552 '승인 A'): on a camera
-        # SCC car (the stock camera keeps running, no ECU is disabled) the camera's own AEB_SETTING 3 instead of 1, so the cluster does not
-        # show the orange FCA off lamp while openpilot does the longitudinal control; the other fields, the even frames and the bus stay.
-        # Radar SCC cars (init disables the radar for openpilot longitudinal) and HDA2 above keep 1.
-        # KOVA kova_fcaicon_1229: 카메라 SCC 차만 카메라 평소 값 3(계기판 주황 FCA 꺼짐 등 안 켬) — 레이더 SCC 차(레이더를 끔)·HDA2 는 1 그대로.
-        aeb_setting = hyundaicanfd.AEB_SETTING_ACTIVE_ASSIST if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else 0x1  # KOVA kova_fcaicon_1229
-        can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame, aeb_setting=aeb_setting))  # KOVA kova_fcaicon_1229
+        # KOVA kova_fcaicon_1229 (janpoo 12/29 10:08:44 글 1587276150751756449 '3', 10:14:20 글 1587277559333396552 '승인 A'): the camera's
+        # own AEB_SETTING 3 instead of 1, so the cluster does not show the orange FCA off lamp while openpilot does the longitudinal control;
+        # the other fields, the even frames and the bus stay. KOVA kova_fcaicon2_1229 (janpoo 12/29 12:11:38 글 1587307078060605683 '1. B',
+        # 13:33:43 글 1587327735221588102 '진행해'): every car of this non-HDA2, non-angle path - the camera SCC cars and the radar SCC cars too
+        # (init disables their radar for openpilot longitudinal, so their stock FCA is off and the cluster no longer says so; janpoo: the
+        # Sorento already shows no lamp, cause unverified). HDA2 above keeps 1.
+        # KOVA kova_fcaicon_1229·kova_fcaicon2_1229: 이 길의 모든 차(카메라 SCC·레이더 SCC)에 카메라 평소 값 3(계기판 주황 FCA 꺼짐 등 안 켬)
+        # — 레이더 SCC 차는 레이더를 꺼서 순정 긴급 제동이 꺼져 있어도 계기판이 안 알림(쏘렌토는 이미 안 보인다는 말씀, 까닭 미확인). HDA2 는 1 그대로.
+        can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame,  # KOVA kova_fcaicon2_1229
+                                                               aeb_setting=hyundaicanfd.AEB_SETTING_ACTIVE_ASSIST))  # KOVA kova_fcaicon2_1229
       if self.frame % 2 == 0:
         hold = None
         if angle_steering:

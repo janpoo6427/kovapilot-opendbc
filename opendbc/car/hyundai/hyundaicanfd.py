@@ -857,10 +857,11 @@ def create_spas_messages(packer, CAN, left_blink, right_blink):
 # KOVA kova_fcaicon_1229 (janpoo 12/29 10:08:44 글 1587276150751756449 '3. 콤마가 종방향제어를 한다면 경고 아이콘을 끄면되겠어',
 # 10:14:20 글 1587277559333396552 '승인 A'): AEB_SETTING of ADRV_0x160 is DBC VAL 1 "off" (the AEB disabled icon, the orange FCA
 # lamp on the cluster), 2 "warning only", 3 "active assist". The stock camera sends 3 (measured on the IONIQ 5 drives 12/28 a, b and
-# 12/29); carcontroller passes it on the camera SCC cars of the non-HDA2, non-angle CAN-FD path only. The default 0x1 is the stock
-# value, kept by HDA2 and radar SCC cars.
-# KOVA kova_fcaicon_1229: 카메라 평소 값 3('active assist')을 비 HDA2·비 각도 CAN-FD 길의 카메라 SCC 차만 넘김 —
-# 기본값 1(꺼짐 표시)은 순정 그대로(HDA2·레이더 SCC).
+# 12/29); carcontroller passes it on every car of the non-HDA2, non-angle CAN-FD path - the camera SCC cars (kova_fcaicon_1229) and,
+# since KOVA kova_fcaicon2_1229 (janpoo 12/29 12:11:38 글 1587307078060605683 '1. B', 13:33:43 글 1587327735221588102 '진행해'), the
+# radar SCC cars too. The default 0x1 is the stock value, kept by HDA2.
+# KOVA kova_fcaicon_1229·kova_fcaicon2_1229: 카메라 평소 값 3('active assist')을 비 HDA2·비 각도 CAN-FD 길의 모든 차(카메라 SCC·레이더
+# SCC)에 넘김 — 기본값 1(꺼짐 표시)은 순정 그대로(HDA2).
 AEB_SETTING_ACTIVE_ASSIST = 3  # KOVA kova_fcaicon_1229
 
 

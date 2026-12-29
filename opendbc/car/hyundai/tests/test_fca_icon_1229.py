@@ -7,7 +7,10 @@ cars without openpilot longitudinal send no ADRV_0x160.
 
 KOVA kova_fcaicon_1229: 비 HDA2·비 각도 CAN-FD 카메라 SCC 차에서 콤마가 가감속을 맡을 때 0x160 AEB_SETTING 1→3(카메라 평소 값). 다른 칸·짝수 장·
 버스 그대로, HDA2·레이더 SCC 차(콤마 가감속 때 레이더를 끔)는 1 그대로, 각도 조향·CAN 차·콤마 가감속 아닌 차는 0x160 을 안 보냄.
-바탕 바이트는 83478626e 함수로 잰 값."""
+바탕 바이트는 83478626e 함수로 잰 값.
+
+KOVA kova_fcaicon2_1229 (janpoo 12/29 12:11:38 글 1587307078060605683 '1. B', 13:33:43 글 1587327735221588102 '진행해'): the radar SCC cars
+send 3 too now (test_radar_scc_lfa_long_sends_active_assist; all five in test_fca_icon2_1229.py). 레이더 SCC 차도 이제 3."""
 import unittest
 
 from opendbc.can import CANPacker, CANParser
@@ -209,8 +212,9 @@ class TestFcaWarningLightController(unittest.TestCase):
     self.assertFalse(CP.openpilotLongitudinalControl)
     self.assertEqual(controller_0x160(CP), [])
 
-  def test_radar_scc_lfa_long_keeps_the_disabled_icon(self):
-    # a radar SCC CAN-FD car (init disables the radar for openpilot longitudinal): the stock value 1, the stock bytes
+  def test_radar_scc_lfa_long_sends_active_assist(self):  # KOVA kova_fcaicon2_1229: was test_radar_scc_lfa_long_keeps_the_disabled_icon
+    # a radar SCC CAN-FD car (init disables the radar for openpilot longitudinal): KOVA kova_fcaicon2_1229 (janpoo 12/29 12:11:38 '1. B',
+    # 13:33:43 '진행해') 3 like the camera SCC cars - was the stock value 1 with the stock bytes; only AEB_SETTING and the checksum change
     CP = self._params(CAR.KIA_SORENTO_4TH_GEN, canfd_fingerprint(False), fw(CAR.KIA_SORENTO_4TH_GEN), True)
     self.assertTrue(CP.flags & HyundaiFlags.CANFD_RADAR_SCC)
     self.assertFalse(CP.flags & HyundaiFlags.CANFD_CAMERA_SCC)
@@ -220,8 +224,16 @@ class TestFcaWarningLightController(unittest.TestCase):
     frames = controller_0x160(CP)
     self.assertEqual([s for s, _, _ in frames], list(range(0, FRAMES, 2)))
     self.assertEqual({b for _, b, _ in frames}, {CanBus(CP).ECAN})
-    self.assertEqual({d[3] & 3 for _, _, d in frames}, {1})
-    self.assertEqual([d for _, _, d in frames[:5]], BASE_0X160)
+    self.assertEqual({d[3] & 3 for _, _, d in frames}, {3})  # KOVA kova_fcaicon2_1229: was {1}
+    for stock, (_, _, d) in zip(BASE_0X160, frames[:5], strict=True):  # KOVA kova_fcaicon2_1229: was frames[:5] == BASE_0X160
+      self.assertEqual(d[2], stock[2])  # COUNTER
+      self.assertTrue(changed_bits(stock, d) <= AEB_SETTING_BITS | CHECKSUM_BITS)
+      self.assertEqual(d[3:], bytes([(stock[3] & ~3) | 3]) + stock[4:])
+    for values, valid in decode([(ADDR, d, b) for _, b, d in frames], CanBus(CP).ECAN):  # KOVA kova_fcaicon2_1229: checksum, counter
+      self.assertTrue(valid)
+      self.assertEqual(values["AEB_SETTING"], 3)
+      for name, value in OTHER_FIELDS.items():
+        self.assertEqual(values[name], value)
 
   def test_ioniq5_hda2_long_keeps_the_disabled_icon(self):
     CP = self._params(CAR.HYUNDAI_IONIQ_5, canfd_fingerprint(True), fw(CAR.HYUNDAI_IONIQ_5, adas=True), True)
