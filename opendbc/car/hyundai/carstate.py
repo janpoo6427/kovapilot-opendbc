@@ -42,6 +42,14 @@ SIDE_CELL_SIGNALS = (  # carState.sideCells field, CCNC_0x162 status, distance, 
 # filled); on LINK_CLASS 0 / 2 / 5 the icon was off in 99.5% or more and the rear cells were empty in every frame, also
 # with the blind-spot warning on (33,249 side frames).
 SIDE_CELLS_NAV_FRESH_NS = 1_000_000_000
+# KOVA kova_fcabeep_1230 (janpoo 12/30 18:08:22 '계기판에 전방 추돌 경보는 뜬것 같은데 경고음이 없었어', 21:24:43 'A'): on the IONIQ 9 only the stock
+# front camera's collision warning is carState.stockFcw: CCNC_0x161 ALERTS_1 1 (WARNING_ONLY_CAR_CENTER), from the cluster frame the camera
+# sends every 50 ms and this parser already reads (never part of CAN validity), fresh within 4 frames. IONIQ 9 rlogs 2026-12-28/29/30
+# (23 segments): ALERTS_1 was not 0 only at 18:07:28.52~29.47 on 12/30, that warning (20 frames, SOUNDS_1 3 FAST BEEP with it).
+# The braking values (EMERGENCY_BRAKING_*) leave stockAeb as it is. Every other car: stockFcw as before.
+# KOVA: 아이오닉 9 만 — 차 앞 카메라 충돌 '경고만'(CCNC_0x161 ALERTS_1 1)을 stockFcw 로. 이미 읽는 장(CAN 유효성에 안 듦), 4장(0.2 s) 안 새것만.
+STOCK_FCA_WARNING_ONLY_CAR_CENTER = 1
+STOCK_FCA_FRESH_NS = 200_000_000
 # KOVA: CAN-FD cluster speed. CRUISE_BUTTONS_ALT CLUSTER_SPEED is the integer km/h shown on the instrument cluster
 # (IONIQ 9 rlogs 2026-11-27/28, ECAN every 20 ms: 3.0 km/h over the wheel speed at 70 km/h, 3.35 at 80-89, 3.6 at 90).
 # It is trusted only after it matched the wheel speed while moving, and dropped (wheel speed again) when it is
@@ -137,6 +145,8 @@ class CarState(CarStateBase):
     # KOVA kova_seltos_engage_1220: with the car, so the Seltos's moved path has it too. KOVA: 셀토스 옮김 길도 감시.
     self.radar_signal_watch = (RadarSignalWatch() if CP.openpilotLongitudinalControl and
                                radar_scc_moved(CP.flags, CP.carFingerprint) else None)
+    # KOVA kova_fcabeep_1230: the stock camera collision warning as stockFcw on the IONIQ 9 only (STOCK_FCA_WARNING_ONLY_CAR_CENTER)
+    self.stock_fca_warning_car = CP.carFingerprint == CAR.HYUNDAI_IONIQ_9
 
     # KOVA kova_cpu50_1202: the flags update() and update_canfd() test in every 100 Hz step are tested once and again only
     # when CP.flags changed (card never changes them after the interface is made; some tests do). An IntFlag & costs an
@@ -211,6 +221,18 @@ class CarState(CarStateBase):
       cell.detected = cell.status == SIDE_CELL_DETECTED
       cell.distance = float(frame[distance])
       cell.lateral = float(frame[lateral])
+
+  @staticmethod
+  def stock_fca_warning(cp_cam) -> bool:
+    """KOVA kova_fcabeep_1230: the stock camera's collision warning only (CCNC_0x161 ALERTS_1 STOCK_FCA_WARNING_ONLY_CAR_CENTER) from
+    the frame this parser already reads; false when the parser has no CCNC_0x161 (it is never added here - reading vl would add it to
+    the CAN checks) or the frame is older than STOCK_FCA_FRESH_NS."""
+    if "CCNC_0x161" not in cp_cam.vl:
+      return False
+    seen = cp_cam.ts_nanos["CCNC_0x161"]["ALERTS_1"]
+    if not (seen > 0 and 0 <= cp_cam._last_update_nanos - seen <= STOCK_FCA_FRESH_NS):
+      return False
+    return int(cp_cam.vl["CCNC_0x161"]["ALERTS_1"]) == STOCK_FCA_WARNING_ONLY_CAR_CENTER
 
   def canfd_cluster_speed(self, cp, ret) -> float:
     """KOVA: vEgoCluster on CAN-FD from CRUISE_BUTTONS_ALT CLUSTER_SPEED, else the wheel speed (as before)."""
@@ -535,6 +557,8 @@ class CarState(CarStateBase):
 
     if self.flag_side_cells:
       self.update_side_cells(cp_cam, ret, cp)
+    if self.stock_fca_warning_car:  # KOVA kova_fcabeep_1230: IONIQ 9 only - the stock camera collision warning (stock_fca_warning)
+      ret.stockFcw = self.stock_fca_warning(cp_cam)
 
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
