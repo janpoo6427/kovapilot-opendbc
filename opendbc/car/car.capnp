@@ -544,6 +544,10 @@ struct CarControl {
     naviEventType @24: Int16;
     naviEventSpeed @25: Int16;  # kph target of the event (curve: sign is the direction, + right, - left) -> ACC_Event_Wunschgeschw
     leadLimiting @26: Bool;     # the lead sets the speed (plan source is a lead): the lead highlight goes before the km/h icon
+    # KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '가. A'): on a Hyundai/Kia CAN car whose radar was moved to bus 2
+    # (hyundai/radar_scc_moved.py) controlsd fills leadDistance above with the same meaning and this (kovapilot/hud/scc_lead.py);
+    # the car controller puts them in SCC11 (hyundai/scc_real_lead.py). Every other car leaves it 0.
+    leadRelSpeed @27: Float32;  # m/s, radarState leadOne.vRel while it has a lead (+ = the lead moves away), else 0
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

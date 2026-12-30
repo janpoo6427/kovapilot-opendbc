@@ -30,6 +30,7 @@ from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParam
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import KovaFlags, kova_flags
 from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
+from opendbc.car.hyundai.radar_scc_moved import radar_scc_moved  # KOVA kova_sorfixa_1230: the real lead in SCC11
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -585,6 +586,9 @@ class CarController(CarControllerBase):
     # STEER_TORQUE_LIMIT_*, set by kovapilot card after this controller is made - so read here, never only in __init__); None = stock.
     # KOVA kova_latdelay_1219: 조향 힘 한도(card 가 이 컨트롤러를 만든 뒤 비트를 실음 — 여기서 읽음), 없으면 순정.
     self.steer_torque_limit = torque_limit(self.CP)
+    # KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '가. A'): the moved-radar path (the same test as carstate.py's radar watch) sends
+    # the real lead in SCC11 (hyundaican.create_acc_commands real_lead). KOVA: 레이더 옮긴 차 꼴이면 SCC11 실제 앞차.
+    self.scc_real_lead = radar_scc_moved(flags, self.CP.carFingerprint)
 
   def stock_lfa_green_enabled(self):
     """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
@@ -892,7 +896,8 @@ class CarController(CarControllerBase):
       main_on = True if oplong_main is None else oplong_main.on
       can_sends.extend(hyundaican.create_acc_commands(self.packer, CC.enabled, accel, jerk, int(self.frame / 2),
                                                       hud_control, set_speed_in_units, stopping,
-                                                      CC.cruiseControl.override, use_fca, self.CP, main_on=main_on))
+                                                      CC.cruiseControl.override, use_fca, self.CP, main_on=main_on,
+                                                      real_lead=self.scc_real_lead))  # KOVA kova_sorfixa_1230
 
     # 20 Hz LFA MFA message
     if self.frame % 5 == 0 and self.CP.flags & HyundaiFlags.SEND_LFA.value:

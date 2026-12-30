@@ -1,5 +1,6 @@
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.scc_real_lead import scc11_lead_values  # KOVA kova_sorfixa_1230
 
 hyundai_checksum = mk_crc8_fun(CRC8J1850, init_crc=0xFD, xor_out=0xDF)
 
@@ -129,8 +130,10 @@ def create_lfahda_mfc(packer, enabled):
 # main_on is the openpilot MAIN of openpilot longitudinal CAN (can_oplong_main.py) for SCC11 MainMode_ACC (the cluster cruise
 # display); 1 without it as before.
 # KOVA kova_canmain2_1210: SCC11 MainMode_ACC = MAIN 상태(main_on, 기본 1 = 지금과 같음).
+# KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '가. A'): real_lead (the moved-radar path, carcontroller) puts the real lead of
+# hud_control in the SCC11 lead signals (scc_real_lead.py); False as before. KOVA: real_lead = 레이더 옮긴 차 꼴만 실제 앞차.
 def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, set_speed, stopping, long_override, use_fca, CP,
-                        main_on=True):
+                        main_on=True, real_lead=False):
   commands = []
 
   scc11_values = {
@@ -144,6 +147,8 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, se
     "ACC_ObjRelSpd": 0,
     "ACC_ObjDist": 1, # close lead makes controls tighter
     }
+  if real_lead:  # KOVA kova_sorfixa_1230: the real lead, or none (scc_real_lead.py)
+    scc11_values.update(scc11_lead_values(hud_control))
   commands.append(packer.make_can_msg("SCC11", 0, scc11_values))
 
   scc12_values = {
