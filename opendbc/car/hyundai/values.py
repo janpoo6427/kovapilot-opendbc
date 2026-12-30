@@ -215,6 +215,13 @@ class HyundaiKovaFlags(IntFlag):
   STEER_TORQUE_LIMIT_320 = 128
   STEER_TORQUE_LIMIT_352 = 256
   STEER_TORQUE_LIMIT_384 = 512
+  # KOVA kova_sorfixb_1230 (janpoo 12/30 16:46:11 message 1587738561023709340 'like the longitudinal decision, look at the CAN data
+  # and use the radar tracks by themselves when the conditions hold', 17:26:47 message 1587748775873609731): the Denso front radar
+  # tracks 0x500-0x507 with 8 bytes each were on bus 1 in this start's fingerprint of a CAN car (not CAN-FD) whose platform has
+  # no radar DBC (interface.py denso_radar_present). Set from the fingerprint only, nothing stored: radar points are then parsed
+  # (radar_interface.py, Denso path) and radarUnavailable is False. In kovaFlags as CANFD_RADAR_GROUP3, so HyundaiFlags stays stock.
+  # KOVA kova_sorfixb_1230: 시동 지문 버스 1 에 0x500~0x507 이 모두 8 B 인 CAN 차(레이더 DBC 없는 차종)만 — Denso 트랙을 풀고 radarUnavailable 거짓.
+  DENSO_RADAR = 1024
 
 
 @dataclass

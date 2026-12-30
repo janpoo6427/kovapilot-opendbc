@@ -3,6 +3,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (CANFD_ANGLE_LONGITUDINAL_PROFILE, CANFD_ANGLE_STEERING_PROFILE, CAR, DBC,
                                        HyundaiCanFDEcuDisableStrategy, HyundaiFlags, HyundaiSafetyFlags)
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
+from opendbc.car.hyundai.radar_interface import denso_radar_present  # KOVA kova_sorfixb_1230: the Denso front radar tracks
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags
 # KOVA kova_adrvonly2_1210: 우리 표시(각도 조향·종방향 후보·레이더 묶음 3·0x162·SPAS 깜빡이)는 kovaFlags 칸에서 세우고 읽음
 from opendbc.car.hyundai.values import HyundaiKovaFlags
@@ -271,6 +272,14 @@ class CarInterface(CarInterfaceBase):
       if 0x391 in fingerprint[0]:
         ret.flags |= HyundaiFlags.HAS_LDA_BUTTON.value
 
+      # KOVA kova_sorfixb_1230 (janpoo 12/30 16:46:11 message 1587738561023709340 'like the longitudinal decision, look at the CAN
+      # data and use the radar tracks by themselves when the conditions hold', 17:26:47 message 1587748775873609731): the Denso
+      # front radar tracks (2018-2019 Sorento UM DNMWR006, carrot 86bc2346) when this start's fingerprint has 0x500-0x507 on bus 1,
+      # each with 8 bytes, on a platform without a radar DBC (radar_interface.py denso_radar_present). Nothing stored.
+      # KOVA: 레이더 DBC 없는 CAN 차종에서 시동 지문 버스 1 에 0x500~0x507 이 모두 8 B 면 Denso 트랙 표시(저장 0).
+      if denso_radar_present(DBC[ret.carFingerprint], fingerprint.get(1, {})):
+        ret.kovaFlags |= HyundaiKovaFlags.DENSO_RADAR.value
+
     # Common lateral control setup
 
     ret.centerToFront = ret.wheelbase * 0.4
@@ -293,6 +302,9 @@ class CarInterface(CarInterfaceBase):
     # Common longitudinal control setup
 
     if ret.kovaFlags & HyundaiKovaFlags.CANFD_RADAR_GROUP3:
+      ret.radarUnavailable = False
+    # KOVA kova_sorfixb_1230: the Denso front radar tracks (above); nothing below in _get_params sets radarUnavailable again
+    elif ret.kovaFlags & HyundaiKovaFlags.DENSO_RADAR:
       ret.radarUnavailable = False
     else:
       ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]

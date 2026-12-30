@@ -8,6 +8,7 @@ from opendbc.car.hyundai.values import DBC
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import kova_flags
+from opendbc.car.carlog import carlog  # KOVA kova_sorfixb_1230: one log line when the Denso radar tracks are not used
 
 RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 32
@@ -53,6 +54,50 @@ SCC_MAX_DIST = 150.0  # m
 SCC_MAX_DIST_JUMP = 3.0  # m
 SCC_MAX_SPEED_JUMP = 1.0  # m/s
 
+# KOVA kova_sorfixb_1230 (janpoo 2026-12-30 16:46:11 message 1587738561023709340 'like the longitudinal decision, look at the CAN
+# data and use the radar tracks by themselves when the conditions hold', 17:26:47 message 1587748775873609731): the Denso DNMWR006
+# front radar of the 2018-2019 Kia Sorento UM (carrot 86bc2346, ajouatom/openpilot PR 447): eight tracked object slots 0x500-0x507,
+# 8 bytes, 20 Hz, on bus 1 (DBC: opendbc/dbc/generator/hyundai/hyundai_kia_denso_front_radar.py). Used when this start's
+# fingerprint has them (interface.py, kovaFlags DENSO_RADAR), nothing stored. As carrot: 0x507 ends a cycle, a slot is an object
+# with OBJECT_STATE 3, 0.2 < dRel < 325 m and |yRel| <= 6 m, yRel = -LAT_DIST. On the 12/30 Sorento drives (kova_sorradar_1230,
+# 4 routes, 57 min, bus 1): OBJECT_STATE was only 0 (empty, then LONG_DIST raw 0xfff8 = 409.55 m every time) or 3, and the 8 slots
+# came together (0x500 +-25 ms) in 100% of the cycles.
+# KOVA: 2019 쏘렌토 UM Denso 전방 레이더 트랙 8칸(버스 1, 0x500~0x507) — 시동 지문으로 알아서 씀(저장 0). 풀이는 carrot 꼴.
+DENSO_DBC = "hyundai_kia_denso_front_radar_generated"
+DENSO_BUS = 1
+DENSO_START_ADDR = 0x500
+DENSO_MSG_COUNT = 8
+DENSO_MSG_LEN = 8
+DENSO_ADDRS = range(DENSO_START_ADDR, DENSO_START_ADDR + DENSO_MSG_COUNT)
+DENSO_STATE_EMPTY = 0
+DENSO_STATE_CONFIRMED = 3
+DENSO_LONG_DIST_FACTOR = 0.00625  # m, the DBC factor: LONG_DIST raw = LONG_DIST / this
+DENSO_EMPTY_RAW = 0xfff8  # LONG_DIST raw of an empty slot (409.55 m)
+# With the DBC factors (0.00625 m, 0.015625 m/s, carrot) the 12/30 Sorento's distances and speeds read 1.25 times too large:
+# standing roadside objects went by at -vRel/vEgo mode 1.25 in every speed band (5-25 m/s, 3 routes; 0.9-1.1 only 0.3-1.8%) while
+# vEgo matched the GPS speed (0.998-1.005) (kova_sorradar_1230 3절). This makes them 0.005 m and 0.0125 m/s.
+# KOVA: 12/30 쏘렌토에서 거리·상대속도가 1.25배 크게 풀림(정지물 비 최빈 1.25, GPS 속도는 맞음) → 0.8 을 곱함.
+DENSO_SCALE = 0.8
+# LAT_DIST keeps the DBC factor (0.0625 m): in the 12/30 replay (kova_sorfixb_1230) the leads radard matched to a track had
+# track yRel = 0.52 (00000069), 1.15 (0000006a) and 1.00 (00000067) x the model lead's (fit), not the 1.25 of the distance; a
+# track picked by distance and speed alone gave 1.25-1.34 (not sure which one holds, so the DBC factor until a car check).
+# KOVA: 옆 눈금은 DBC 그대로 — 12/30 재생에서 radard 가 맞춘 트랙 기울기 0.52·1.15·1.00(1.25 아님), 거리·속도로만 고른 트랙은 1.25~1.34(미확인).
+DENSO_LAT_SCALE = 1.0
+DENSO_MIN_DIST = 0.2  # m, after DENSO_SCALE
+DENSO_MAX_DIST = 325.0  # m, after DENSO_SCALE: an empty slot (409.55 m x 0.8 = 327.64 m) stays out
+DENSO_MAX_LAT = 6.0  # m
+# Content check: the first DENSO_CHECK_CYCLES complete cycles (2 s) must all have OBJECT_STATE 0 or 3 in every slot and LONG_DIST
+# raw 0xfff8 in every 0 slot; no points while it is checked. Otherwise these frames are something else: no points for the rest of
+# the drive. A cycle without all 8 slots or with the CAN parser not valid: no points in that cycle. No radar error on this path
+# (no radar alert, no disengagement): radard keeps the model leads, a carlog line says why (once each).
+# KOVA: 켠 뒤 처음 40틀(2초) 꼴 점검(상태 0·3, 상태 0 이면 raw 0xfff8) — 어긋나면 그 주행 끝까지 트랙 0, 점검 동안도 0.
+# 글 빠짐·파서 무효면 그 틀 트랙 0. 이 길은 레이더 오류(알림·해제)를 안 냄.
+DENSO_CHECK_CYCLES = 40
+# Without a cycle for DENSO_IDLE_FRAMES card frames (100 Hz) empty radar data every DENSO_IDLE_PERIOD frames, so radard goes on
+# with the model leads (a cycle is due every 5 frames).
+DENSO_IDLE_FRAMES = 10
+DENSO_IDLE_PERIOD = 5
+
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 
 
@@ -75,6 +120,26 @@ def group3_present(fingerprint_bus: dict[int, int]) -> bool:
 
 def get_scc_can_parser(CP):
   return CANParser(DBC[CP.carFingerprint][Bus.pt], [("SCC_CONTROL", 50)], CanBus(CP).CAM)
+
+
+def get_denso_can_parser(CP):
+  """KOVA kova_sorfixb_1230: the Denso front radar tracks 0x500-0x507 on bus 1."""
+  return CANParser(DENSO_DBC, [(f"RADAR_TRACK_{addr:x}", 20) for addr in DENSO_ADDRS], DENSO_BUS)
+
+
+def denso_radar_present(dbc: dict, fingerprint_bus) -> bool:
+  """KOVA kova_sorfixb_1230: a platform without a radar DBC (a Mando radar DBC car stays as it is) whose fingerprint has 0x500-0x507
+  with 8 bytes each on bus 1 (on buses 0 and 2 the 0x500 and 0x507 of the 12/30 Sorento are other frames: 1 and 4 bytes).
+  KOVA: 레이더 DBC 없는 차종 + 지문 버스 1 에 0x500~0x507 모두 8 B."""
+  return (Bus.radar not in dbc and isinstance(fingerprint_bus, dict) and
+          all(fingerprint_bus.get(addr) == DENSO_MSG_LEN for addr in DENSO_ADDRS))
+
+
+def denso_slot_ok(state: int, long_dist: float) -> bool:
+  """KOVA kova_sorfixb_1230: the content check of one slot - OBJECT_STATE 3, or 0 with LONG_DIST raw 0xfff8."""
+  if state == DENSO_STATE_CONFIRMED:
+    return True
+  return state == DENSO_STATE_EMPTY and round(long_dist / DENSO_LONG_DIST_FACTOR) == DENSO_EMPTY_RAW
 
 
 class SccObject:
@@ -153,6 +218,8 @@ class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
     self.group3 = bool(kova_flags(CP) & HyundaiKovaFlags.CANFD_RADAR_GROUP3) and not CP.radarUnavailable
+    # KOVA kova_sorfixb_1230: the Denso front radar tracks of a CAN car (kovaFlags DENSO_RADAR, interface.py)
+    self.denso = not self.group3 and bool(kova_flags(CP) & HyundaiKovaFlags.DENSO_RADAR) and not CP.radarUnavailable
     # KOVA kova_stopaeb2_1206: the stock camera SCC object as one more group 3 point (SCC_TRACK_ID)
     self.scc = SccObject() if self.group3 and kova_flags(CP) & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE else None
     self.rcp_scc = get_scc_can_parser(CP) if self.scc is not None else None
@@ -163,11 +230,21 @@ class RadarInterface(RadarInterfaceBase):
       self.start_nanos: int | None = None
       self.last_nanos = 0
       self.idle_frames = 0
+    # KOVA kova_sorfixb_1230: the Denso front radar tracks (kovaFlags DENSO_RADAR, interface.py)
+    elif self.denso:
+      self.rcp = get_denso_can_parser(CP)
+      self.trigger_msg = DENSO_START_ADDR + DENSO_MSG_COUNT - 1
+      self.denso_checked = 0  # complete cycles that passed the content check
+      self.denso_off = False  # the content check failed: no points for this drive
+      self.denso_idle = 0
+      self.denso_logged: set[str] = set()
     else:
       self.rcp = None if CP.radarUnavailable else get_radar_can_parser(CP)
       self.trigger_msg = RADAR_START_ADDR + RADAR_MSG_COUNT - 1
 
   def update(self, can_strings):
+    if self.denso:
+      return self._update_denso_frame(can_strings)  # KOVA kova_sorfixb_1230
     if not self.group3:
       return super().update(can_strings)
 
@@ -197,6 +274,8 @@ class RadarInterface(RadarInterfaceBase):
   def _update(self, rcp, updated_messages):
     if self.group3:
       return self._update_group3(rcp, updated_messages)
+    if self.denso:
+      return self._update_denso(rcp, updated_messages)  # KOVA kova_sorfixb_1230
 
     ret = structs.RadarData()
     if not rcp.can_valid:
@@ -240,4 +319,68 @@ class RadarInterface(RadarInterfaceBase):
     if self.scc is not None and (scc := self.scc.point()) is not None:
       points.append(scc)
     ret.points = points
+    return ret
+
+  def _denso_log(self, reason: str, text: str) -> None:
+    """KOVA kova_sorfixb_1230: one carlog line for each reason in a drive."""
+    if reason not in self.denso_logged:
+      self.denso_logged.add(reason)
+      carlog.warning(f"hyundai Denso radar tracks: {text}")
+
+  def _update_denso_frame(self, can_strings):
+    """KOVA kova_sorfixb_1230: a cycle when 0x507 came. Without one for DENSO_IDLE_FRAMES frames: empty radar data every
+    DENSO_IDLE_PERIOD frames (no error)."""
+    self.updated_messages.update(self.rcp.update(can_strings))
+    if self.trigger_msg in self.updated_messages:
+      ret = self._update(self.rcp, self.updated_messages)
+      self.updated_messages.clear()
+      self.denso_idle = 0
+      return ret
+    self.denso_idle += 1
+    if self.denso_idle >= DENSO_IDLE_FRAMES and (self.denso_idle - DENSO_IDLE_FRAMES) % DENSO_IDLE_PERIOD == 0:
+      self.pts.clear()
+      self._denso_log("missing", f"no cycle for {self.denso_idle} frames, no points while missing")
+      return structs.RadarData()
+    return None
+
+  def _update_denso(self, rcp, updated_messages):
+    """KOVA kova_sorfixb_1230: the eight slots of one cycle (content check, then carrot's object rule with DENSO_SCALE)."""
+    ret = structs.RadarData()  # no radar error on this path
+    if self.denso_off:
+      return ret
+    missing = [addr for addr in DENSO_ADDRS if addr not in updated_messages]
+    if missing or not rcp.can_valid:
+      self.pts.clear()
+      self._denso_log("cycle", f"incomplete or invalid cycle (missing {[hex(a) for a in missing]}), no points in it")
+      return ret
+
+    slots = [(addr, rcp.vl[addr]) for addr in DENSO_ADDRS]
+    if self.denso_checked < DENSO_CHECK_CYCLES:
+      for addr, msg in slots:
+        if not denso_slot_ok(int(msg["OBJECT_STATE"]), msg["LONG_DIST"]):
+          self.denso_off = True
+          raw = round(msg["LONG_DIST"] / DENSO_LONG_DIST_FACTOR)
+          what = f"{hex(addr)} state {int(msg['OBJECT_STATE'])} raw {raw:#x}"
+          self._denso_log("check", f"content check failed in cycle {self.denso_checked + 1} ({what}), no points for this drive")
+          return ret
+      self.denso_checked += 1
+      return ret
+
+    for addr, msg in slots:
+      d_rel = msg["LONG_DIST"] * DENSO_SCALE
+      y_rel = -msg["LAT_DIST"] * DENSO_LAT_SCALE
+      v_rel = msg["REL_SPEED"] * DENSO_SCALE
+      if (int(msg["OBJECT_STATE"]) == DENSO_STATE_CONFIRMED and DENSO_MIN_DIST < d_rel < DENSO_MAX_DIST and
+          abs(y_rel) <= DENSO_MAX_LAT):
+        if addr not in self.pts:
+          self.pts[addr] = structs.RadarData.RadarPoint()
+          self.pts[addr].trackId = self.track_id
+          self.track_id += 1
+        self.pts[addr].dRel = d_rel
+        self.pts[addr].yRel = y_rel
+        self.pts[addr].vRel = v_rel
+      else:
+        self.pts.pop(addr, None)
+
+    ret.points = list(self.pts.values())
     return ret
