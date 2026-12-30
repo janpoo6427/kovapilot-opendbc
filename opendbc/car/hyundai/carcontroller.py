@@ -30,6 +30,7 @@ from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParam
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import KovaFlags, kova_flags
 from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
+from opendbc.car.hyundai.kova_steer_limit import low_allowance_params, low_allowance_torque  # KOVA kova_sorfixa_1230
 from opendbc.car.hyundai.radar_scc_moved import radar_scc_moved  # KOVA kova_sorfixa_1230: the real lead in SCC11
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
@@ -589,6 +590,9 @@ class CarController(CarControllerBase):
     # KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '가. A'): the moved-radar path (the same test as carstate.py's radar watch) sends
     # the real lead in SCC11 (hyundaican.create_acc_commands real_lead). KOVA: 레이더 옮긴 차 꼴이면 SCC11 실제 앞차.
     self.scc_real_lead = radar_scc_moved(flags, self.CP.carFingerprint)
+    # KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '나. A'): the low driver torque allowance of this start's limit (kova_steer_limit.py,
+    # a copy of the params with it), None where nothing changes. KOVA: 핸들 힘 150 밑 운전자 여유(안 바뀌는 차 None).
+    self.low_allowance_params = low_allowance_params(self.CP, self.params, self.steer_torque_limit)
 
   def stock_lfa_green_enabled(self):
     """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
@@ -716,6 +720,12 @@ class CarController(CarControllerBase):
     if self.steer_torque_limit is not None:
       apply_torque = raised_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
                                           self.steer_torque_limit)
+    # KOVA kova_sorfixa_1230 (janpoo 12/30 17:26:47 '나. A'): under STEER_THRESHOLD the driver limit with the low allowance, then the
+    # panda's check of this frame once more (kova_steer_limit.py); only the Hyundai/Kia CAN torque cars of panda 384 with M < 384.
+    # KOVA kova_sorfixa_1230: 핸들 힘 150 밑이면 여유 A 로 다시, 끝에 판다 줄로 한 번 더(최대 384 차·CAN-FD · 다른 브랜드 그대로).
+    if self.low_allowance_params is not None:
+      apply_torque = low_allowance_torque(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
+                                          self.low_allowance_params, self.steer_torque_limit, apply_torque)
 
     # >90 degree steering fault prevention
     self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, CC.latActive,
