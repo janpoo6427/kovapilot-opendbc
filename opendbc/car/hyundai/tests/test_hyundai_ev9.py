@@ -51,6 +51,13 @@ JANPOO_RADAR = (
 JANPOO_CAMERA = (
   b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.02 99211-DO100 241223',
 )
+# KOVA kova_ev9gt_1231: EV9 GT (janpoo 2026-12-31 15:24), the spaces those of the rows they copy (original bytes not known)
+GT_RADAR = (
+  b'\xf1\x00MV__ RDR -----      1.00 1.04 99110-DO700         ',
+)
+GT_CAMERA = (
+  b'\xf1\x00MV  MFC  AT KOR LHD 1.00 1.02 99211-DO700 241223',
+)
 # CarParams fields set from the platform name and specs only (EV9 3.1 m / 16.02 against IONIQ 9 3.13 m / 16.02)
 SPEC_FIELDS = {"carFingerprint", "wheelbase", "steerRatio", "centerToFront", "rotationalInertiaPerMass",
                "tireStiffnessFrontPerMass", "tireStiffnessRearPerMass"}
@@ -137,8 +144,8 @@ class TestKiaEV9Platform(unittest.TestCase):
     fws = FW_VERSIONS[CAR.KIA_EV9]
     self.assertEqual(set(fws), {(Ecu.fwdRadar, 0x7d0, None), (Ecu.fwdCamera, 0x7c4, None)})
     # the carrot rows, then janpoo's 2026-12-16 rows (kova_ev9fw_1216)
-    self.assertEqual(tuple(fws[(Ecu.fwdRadar, 0x7d0, None)]), CARROT_RADAR + JANPOO_RADAR)
-    self.assertEqual(tuple(fws[(Ecu.fwdCamera, 0x7c4, None)]), CARROT_CAMERA + JANPOO_CAMERA)
+    self.assertEqual(tuple(fws[(Ecu.fwdRadar, 0x7d0, None)]), CARROT_RADAR + JANPOO_RADAR + GT_RADAR)
+    self.assertEqual(tuple(fws[(Ecu.fwdCamera, 0x7c4, None)]), CARROT_CAMERA + JANPOO_CAMERA + GT_CAMERA)
 
   def test_exact_fingerprint(self):
     for radar in CARROT_RADAR:
