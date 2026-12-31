@@ -409,6 +409,38 @@ def ccnc_lca_icon(seen, change_available):
   return CCNC_LCA_ICON_BLOCKED if seen else CCNC_LCA_ICON_UNSEEN
 
 
+# KOVA kova_ev9hud_1231 (janpoo 12/31 16:42:23 '3. A' 1588099993711943712, 17:02:52 '승인' 1588105144787140650; carrot 26975661
+# hyundaicanfd.py:1505-1535): on the KIA_EV9 and the HYUNDAI_IONIQ_9 only (LANE_LINE_WARNING_CARS, written out: every other car sends
+# the same bytes) and only while openpilot steers (lateral_hud, as the lane lines above), the cluster lane line of a side
+#   1. blinks orange (4) and hidden (1), 0.5 s each, while kovapilot warns a lane departure on that side (hudControl.left/
+#      rightLaneDepart; while openpilot steers only with the lane departure haptic on and the driver turning the wheel towards the
+#      line, kovapilot lateral/lane_departure_haptic.py), carrot's (frame // 50) % 2 on the 100 Hz controller frame,
+#   2. else is orange (4) with a car in the blind spot on that side (CarState.left/rightBlindspot while its frame is fresh,
+#      blindspotFresh), over gray, white and green,
+#   3. else as before (gray 0, white 2, green 6 after the 1 s LcaIconHold, kova_lfapress2_1202).
+# 1 and 2 show at once over the held lines; the hold itself, the LCA icons and the lane change decision stay as they are. panda
+# passes 4 and 1 like 0, 2 and 6 (hyundai_canfd.h HYUNDAI_CANFD_CCNC_HOST_BITS byte 10 0x0F, byte 11 0x3C, lateral control only).
+# Yellow lines (janpoo 'A' = yellow only, carrot LaneLineCheck 0: lane color 2 of CAM_0x2a4 or CAM_0x362) are not drawn: the
+# IONIQ 9 rlog 00000874 (12/31, 12 segments) has neither frame on any bus and no EV9 drive has been seen, so no color was checked.
+# rlog 00000874: the right blind spot was on 12 times (63.0 s), each while openpilot steered; the camera and our copies drew only
+# 0, 2 or 6 then (14,400 frames a side); no lane departure warning in 71,979 carControl frames.
+# KOVA kova_ev9hud_1231: EV9·아이오닉 9 만 · 콤마 조향 중 쪽마다 ① 이탈 경고 = 주황(4)·꺼짐(1) 0.5초씩 깜빡 ② 아니면 그쪽 사각지대
+# 차 = 주황(4) ③ 아니면 지금대로(0·2·6, 1초 기다린 값). ①② 는 바로(기다린 값 위에 덮음) · LCA 아이콘·차로 변경 판단 손 0 · 노란 선 뺌.
+CCNC_LANE_LINE_HIDDEN = 1
+CCNC_LANE_LINE_ORANGE = 4
+LANE_LINE_BLINK_FRAMES = 50  # 0.5 s of 100 Hz controller frames (DT_CTRL)
+LANE_LINE_WARNING_CARS = frozenset({"KIA_EV9", "HYUNDAI_IONIQ_9"})
+
+
+def ccnc_lane_line_warned(line, depart, blindspot, frame):
+  """KOVA kova_ev9hud_1231: one side's cluster lane line; a departure blinks orange and hidden, else a blind spot car is orange."""
+  if depart:
+    return CCNC_LANE_LINE_ORANGE if (frame // LANE_LINE_BLINK_FRAMES) % 2 == 0 else CCNC_LANE_LINE_HIDDEN
+  if blindspot:
+    return CCNC_LANE_LINE_ORANGE
+  return line
+
+
 # KOVA kova_txfix_1202 (janpoo 12/02 05:16, decision 1 = B): a cluster LCA icon changes only after its new value has held for
 # LCA_ICON_HOLD_NS, so the icon no longer flickers and shows a change 1 s late. The model's lane change availability behind it
 # flickered: in rlog 000007c8 (14 segments) our copies switched the LCA icons 602 times (green and white 294, gray and white 160).

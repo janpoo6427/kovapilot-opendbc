@@ -1039,6 +1039,18 @@ class CarController(CarControllerBase):
           if hyundaicanfd.HOLD_LANE_LINES:
             lane_lines = self.lane_hold.update(now_nanos, (hyundaicanfd.ccnc_lane_line(lanes[0], lanes[2]),
                                                            hyundaicanfd.ccnc_lane_line(lanes[1], lanes[3])))
+          # KOVA kova_ev9hud_1231 (janpoo 12/31 '3. A'): on the EV9 and IONIQ 9 a lane departure warning blinks that line, a car in
+          # that blind spot draws it orange, at once over the held lines (hyundaicanfd.ccnc_lane_line_warned). (getattr: tests with
+          # SimpleNamespace hud or CarState.) KOVA kova_ev9hud_1231: 이탈 깜빡·사각지대 주황(바로, 기다린 값 위) — EV9·아이오닉 9 만
+          if self.CP.carFingerprint in hyundaicanfd.LANE_LINE_WARNING_CARS:
+            shown = lane_lines if lane_lines is not None else (hyundaicanfd.ccnc_lane_line(lanes[0], lanes[2]),
+                                                               hyundaicanfd.ccnc_lane_line(lanes[1], lanes[3]))
+            bsm_fresh = bool(getattr(CS.out, "blindspotFresh", False))
+            lane_lines = (
+              hyundaicanfd.ccnc_lane_line_warned(shown[0], bool(getattr(hud_control, "leftLaneDepart", False)),
+                                                 bsm_fresh and bool(getattr(CS.out, "leftBlindspot", False)), self.frame),
+              hyundaicanfd.ccnc_lane_line_warned(shown[1], bool(getattr(hud_control, "rightLaneDepart", False)),
+                                                 bsm_fresh and bool(getattr(CS.out, "rightBlindspot", False)), self.frame))
         else:
           self.lca_hold.reset()
           self.lane_hold.reset()
