@@ -32,6 +32,7 @@ from opendbc.car.kova_flags import KovaFlags, kova_flags
 from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
 from opendbc.car.hyundai.kova_steer_limit import low_allowance_params, low_allowance_torque  # KOVA kova_sorfixa_1230
 from opendbc.car.hyundai.radar_scc_moved import radar_scc_moved  # KOVA kova_sorfixa_1230: the real lead in SCC11
+from opendbc.car.hyundai.canfd_stop_form import StopForm, stop_form_enabled  # KOVA kova_longsm4_1231: the CAN-FD SCC stop form
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -583,6 +584,9 @@ class CarController(CarControllerBase):
     self.flag_angle_steering = bool(kova & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.flag_long_candidate = bool(kova & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    # KOVA kova_longsm4_1231 (janpoo 12/31 23:05:20, the parent's decision '정한 것' 3, 4): the CAN-FD SCC stop form of this start (kovaFlags
+    # CANFD_STOP_FORM, set by kovapilot card after this controller is made - so read here). KOVA: 정차 칸 꼴 비트(다음 시동부터, 여기서 읽음)
+    self.flag_stop_form = stop_form_enabled(self.CP)
     # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A'): the raised steering torque limit of this start (kovaFlags
     # STEER_TORQUE_LIMIT_*, set by kovapilot card after this controller is made - so read here, never only in __init__); None = stock.
     # KOVA kova_latdelay_1219: 조향 힘 한도(card 가 이 컨트롤러를 만든 뒤 비트를 실음 — 여기서 읽음), 없으면 순정.
@@ -1201,6 +1205,10 @@ class CarController(CarControllerBase):
         if angle_steering:
           hold = self.standstill_hold.update(bool(getattr(CC, "kovaStandstillHold", False)), bool(getattr(CC, "longActive", False)),
                                              accel, self.accel_last, slope_accel(getattr(CC, "orientationNED", [])))
+        # KOVA kova_longsm4_1231: the stop form (canfd_stop_form.py) with its bit, never with the hold frame (that frame as before).
+        # KOVA kova_longsm4_1231: 정차 칸 꼴 — 비트 있을 때만, 붙잡기 장은 그대로.
+        stop_form = (StopForm(float(CS.out.vEgo), float(getattr(CC, "kovaPlanJerk", 0.0)))
+                     if self.flag_stop_form and hold is None else None)
         if self.flag_long_candidate:
           if self.scc_counter is None:
             self.scc_counter = (int(CS.cruise_info.get("COUNTER", 0)) + 1) % 0x100
@@ -1211,11 +1219,12 @@ class CarController(CarControllerBase):
             set_speed_in_units, hud_control, CS.cruise_info, self.scc_counter, hold=hold,
             # KOVA kova_stopaeb2_1206 E1: down at jerk 10 while openpilot brakes for a standing lead it may hit
             emergency=bool(getattr(CC, "kovaStoppedLeadBrake", False)),
+            stop_form=stop_form,  # KOVA kova_longsm4_1231
           ))
         else:
           can_sends.append(hyundaicanfd.create_acc_control(self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping,
                                                            CC.cruiseControl.override, set_speed_in_units, hud_control,
-                                                           hold=hold))
+                                                           hold=hold, stop_form=stop_form))  # KOVA kova_longsm4_1231
         # with the hold frame the jerk step goes on from the value it sent
         self.accel_last = accel if hold is None else hold.accel
     else:

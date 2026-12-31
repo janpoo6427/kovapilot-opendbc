@@ -459,6 +459,11 @@ struct CarControl {
   # true; every other car ignores it.
   # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 — ② 로 차선 변경을 끝낸 뒤 모델이 끝낼 때까지 다시 안 잡음, 테슬라 Gen2 쉼 비트 차만 봄.
   kovaSteerHold @25: Bool;
+  # KOVA kova_longsm4_1231 (janpoo 12/31 23:05:20 message 1588196366163902517, the parent's decision 1588196963432529921 '정한 것' 3, 4):
+  # the plan's jerk now (longitudinalPlan.jerks[0], m/s^3) for the Hyundai/Kia CAN-FD SCC JerkUpperLimit with CarParams.kovaFlags
+  # CANFD_STOP_FORM (opendbc car/hyundai/canfd_stop_form.py); controlsd fills it only then, 0 otherwise.
+  # KOVA kova_longsm4_1231: 계획 jerk(지금) — 정차 칸 꼴 비트 차만 채움(그 밖 0).
+  kovaPlanJerk @26: Float32;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);

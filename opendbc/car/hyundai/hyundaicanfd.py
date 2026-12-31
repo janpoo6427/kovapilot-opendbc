@@ -6,6 +6,7 @@ from opendbc.car.hyundai.values import HyundaiFlags
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import kova_flags
+from opendbc.car.hyundai.canfd_stop_form import stop_form_values  # KOVA kova_longsm4_1231: the CAN-FD SCC stop form
 
 # MDPS_ADAS_AciFltSig_Lv2 (DBC VAL_ 234): 2 "Fault Except MDPS", the external-only fault
 MDPS_LV2_EXTERNAL_FAULT = 2
@@ -767,7 +768,8 @@ def create_lfahda_cluster(packer, CAN, enabled):
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
-def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control, hold=None):
+def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control, hold=None,
+                       stop_form=None):
   jerk = 5
   jn = jerk / 50
   if not enabled or gas_override:
@@ -794,6 +796,8 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
     "SET_ME_TMP_64": 0x64,
     "DISTANCE_SETTING": hud_control.leadDistanceBars,
   }
+  # KOVA kova_longsm4_1231: the stop form's fields (canfd_stop_form.py), None: nothing. KOVA: 정차 칸 꼴(없으면 그대로)
+  values.update(stop_form_values(stop_form, enabled, gas_override, stopping, a_raw))
   values.update(hold_frame_values(hold, jerk))
 
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
@@ -820,12 +824,13 @@ STOPPED_LEAD_JERK = 10.0  # m/s^3
 
 
 def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
-                                  stock_scc_control, counter=None, hold=None, emergency=False):
+                                  stock_scc_control, counter=None, hold=None, emergency=False, stop_form=None):
   """Replace only longitudinal actuation fields in a stock camera SCC frame.
 
   Reconstructing the complete decoded template preserves every DBC-defined
   object, warning, fault, and reserved field. CANPacker regenerates checksum.
   emergency (CarControl.kovaStoppedLeadBrake): down at STOPPED_LEAD_JERK.
+  stop_form (KOVA kova_longsm4_1231, canfd_stop_form.StopForm): the CAN-FD SCC stop form's fields, None: nothing.
   """
   jerk = 5
   jerk_step = jerk / 50
@@ -862,6 +867,8 @@ def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopp
     "NEW_SIGNAL_2": 0,
     "NEW_SIGNAL_8": 0,
   })
+  # KOVA kova_longsm4_1231: the stop form's fields (canfd_stop_form.py), None: nothing. KOVA: 정차 칸 꼴(없으면 그대로)
+  values.update(stop_form_values(stop_form, enabled, gas_override, stopping, accel_raw))
   values.update(hold_frame_values(hold, jerk))
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 

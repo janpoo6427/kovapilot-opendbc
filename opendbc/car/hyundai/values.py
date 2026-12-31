@@ -222,6 +222,11 @@ class HyundaiKovaFlags(IntFlag):
   # (radar_interface.py, Denso path) and radarUnavailable is False. In kovaFlags as CANFD_RADAR_GROUP3, so HyundaiFlags stays stock.
   # KOVA kova_sorfixb_1230: 시동 지문 버스 1 에 0x500~0x507 이 모두 8 B 인 CAN 차(레이더 DBC 없는 차종)만 — Denso 트랙을 풀고 radarUnavailable 거짓.
   DENSO_RADAR = 1024
+  # KOVA kova_longsm4_1231 (janpoo 12/31 23:05:20 message 1588196366163902517, the parent's decision 1588196963432529921 '정한 것' 3, 4, 7):
+  # the CAN-FD SCC stop form (canfd_stop_form.py), set by kovapilot card once per start with the setting cruise.car_stop_form (off by
+  # default) on the CAN-FD radar cars with openpilot longitudinal; nothing stored.
+  # KOVA kova_longsm4_1231: 정차 칸 꼴(설정 켬 ∧ CAN-FD 레이더 콤마 종방향 차, 시동마다 한 번 — 다음 시동부터).
+  CANFD_STOP_FORM = 2048
 
 
 @dataclass
